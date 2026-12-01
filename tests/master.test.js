@@ -8,6 +8,7 @@ const path = require('node:path');
 const vault = require('../js/core/vault.js');
 const store = require('../js/core/store.js');
 const { createSaveQueue, switchKey } = require('../js/core/savequeue.js');
+const master = require('../js/core/master.js');
 
 const ITER = vault.MIN_ITERATIONS; // keep tests fast; the app uses DEFAULT_ITERATIONS
 const PASS = 'orange-kettle-violin-42';
@@ -348,7 +349,157 @@ test('switch under fire: edits and failures at every point never leave the key a
   }
 });
 
+// ------------------------------------------------- a save that lands but is reported as failed (a timeout)
+
+/**
+ * The same page model with a host that can lie: `lands(n, snap)` true makes write n reach the disk and then
+ * report a timeout. `readable` says whether the stored copy can be read back (browser) or not (desktop).
+ */
+function lyingPage({ lands = () => false, fails = () => false, readable = false } = {}) {
+  const w = page({ failWrites: () => false });
+  w.uncertain = false;
+  w.unconfirmed = undefined;
+  w.waits = [];
+  w.queue = createSaveQueue({
+    snapshot: () => ({ seq: w.seq, text: store.serialize(w.state), key: w.key }),
+    seal: (snap) => (snap.key ? sealState(snap.key, snap.text) : snap.text),
+    write: async (stored, snap) => {
+      await tick();
+      w.writes += 1;
+      if (fails(w.writes, snap)) throw Object.assign(new Error('disk full'), { reason: 'host' });
+      w.bak = w.main;
+      w.main = stored;
+      if (lands(w.writes, snap)) throw Object.assign(new Error('timeout'), { reason: 'timeout' });
+    },
+    settled: (r) => {
+      if (r.ok) { w.saved = r.snap.seq; w.written = r.snap.key; } else if (master.mayHaveLanded(r.stage, r.error.reason)) w.uncertain = true;
+    },
+  });
+  const formOf = (text) => (store.isVaultEnvelope(text) ? JSON.parse(text).salt : 'plain');
+  w.formOf = formOf;
+  w.formFor = (key) => (key ? key.salt : 'plain');
+  Object.assign(w.ctx, {
+    uncertain: () => w.uncertain,
+    wait: async (ms) => { w.waits.push(ms); },
+    unconfirmed: (key) => { w.unconfirmed = key; },
+  });
+  if (readable) w.ctx.readBack = () => (w.next === undefined ? undefined : (formOf(w.main) === w.formFor(w.next) ? 'next' : 'other'));
+  w.switchTo = (next) => { w.next = next; w.uncertain = false; return switchKey(w.ctx, next); };
+  return w;
+}
+
+test('set: the first save lands but reports a timeout (desktop, no read-back): the old form is written twice before "nothing changed"', async () => {
+  const w = lyingPage({ lands: (n) => n === 2 });
+  assert.equal(await w.save(), true);
+  const key = await vault.createKey(PASS, ITER);
+  const outcome = await w.switchTo(key);
+  assert.equal(outcome, 'failed');
+  assert.equal(w.key, null, 'the previous form stays in use in memory');
+  assert.equal(w.formOf(w.main), 'plain', 'and it is what is stored');
+  assert.equal(w.formOf(w.bak), 'plain', 'in the backup copy too: the envelope that landed is gone from both');
+  assert.equal(w.writes, 4, 'the lying save, then two confirming saves');
+  assert.equal(w.unconfirmed, undefined, 'the new key is let go only now');
+});
+
+test('set: the same timeout where the stored copy can be read back (browser): the stored copy decides', async () => {
+  const w = lyingPage({ lands: (n) => n === 2, readable: true });
+  assert.equal(await w.save(), true);
+  const key = await vault.createKey(PASS, ITER);
+  assert.equal(await w.switchTo(key), 'done');
+  assert.equal(w.key, key, 'it was written, so the new key is the one in use');
+  assert.equal(store.isVaultEnvelope(w.main) && store.isVaultEnvelope(w.bak), true);
+  // And when the read-back shows the old form, nothing changed.
+  const v = lyingPage({ readable: true });
+  assert.equal(await v.save(), true);
+  v.queue = createSaveQueue({
+    snapshot: () => ({ seq: v.seq, text: store.serialize(v.state), key: v.key }),
+    seal: (snap) => (snap.key ? sealState(snap.key, snap.text) : snap.text),
+    write: async () => { await tick(); throw Object.assign(new Error('timeout'), { reason: 'timeout' }); },
+    settled: (r) => { if (!r.ok && master.mayHaveLanded(r.stage, r.error.reason)) v.uncertain = true; },
+  });
+  assert.equal(await v.switchTo(await vault.createKey(PASS, ITER)), 'failed');
+  assert.equal(v.key, null);
+  assert.equal(v.formOf(v.main), 'plain');
+});
+
+test('change and remove: a first save that lands but reports a timeout is undone by two saves under the old key', async () => {
+  for (const kind of ['change', 'remove']) {
+    const w = lyingPage({ lands: (n) => n === 2 });
+    const oldKey = await vault.createKey(PASS, ITER);
+    w.key = oldKey;
+    w.written = oldKey;
+    assert.equal(await w.save(), true);
+    const next = kind === 'change' ? await vault.createKey('a-completely-new-phrase-7', ITER) : null;
+    assert.equal(await w.switchTo(next), 'failed', kind);
+    assert.equal(w.key, oldKey, kind);
+    assert.equal(w.formOf(w.main), oldKey.salt, `${kind}: main is under the old key again`);
+    assert.equal(w.formOf(w.bak), oldKey.salt, `${kind}: and so is the backup`);
+    assert.equal((await openState(PASS, w.main)).notes[0].body, 'v0');
+  }
+});
+
+test('when the confirming saves cannot be written either, the outcome is unknown: old key in memory, new key not dropped', async () => {
+  const w = lyingPage({ lands: (n) => n === 2, fails: (n) => n > 2 });
+  const oldKey = await vault.createKey(PASS, ITER);
+  w.key = oldKey;
+  w.written = oldKey;
+  assert.equal(await w.save(), true);
+  const next = await vault.createKey('a-completely-new-phrase-7', ITER);
+  assert.equal(await w.switchTo(next), 'unknown');
+  assert.equal(w.key, oldKey, 'the previous key stays in use');
+  assert.equal(w.unconfirmed, next, 'the new key is kept: the stored copy may be under it');
+  assert.equal(w.formOf(w.main), next.salt, 'which here it is');
+  assert.ok(w.waits.length >= 4 && w.waits.every((ms, i) => i === 0 || ms >= w.waits[i - 1]), 'bounded tries with a growing pause');
+  assert.ok(w.writes <= 2 + 6, 'and they stop');
+  assert.equal(w.written, oldKey, 'the mark of the last confirmed copy is not left half-set');
+});
+
+test('a timeout on the second save: the change is in effect, and said to be waiting for the backup copy', async () => {
+  const w = lyingPage({ lands: (n) => n === 3 });
+  assert.equal(await w.save(), true);
+  const key = await vault.createKey(PASS, ITER);
+  assert.equal(await w.switchTo(key), 'backup-pending');
+  assert.equal(w.key, key);
+  assert.equal(store.isVaultEnvelope(w.main), true);
+});
+
+test('lands-but-reports-failure at every step, with and without read-back: memory and disk never end apart without saying so', async () => {
+  const keyA = await vault.createKey(PASS, ITER);
+  const keyB = await vault.createKey('a-completely-new-phrase-7', ITER);
+  for (const readable of [false, true]) {
+    for (const [from, to] of [[null, keyA], [keyA, keyB], [keyA, null]]) {
+      for (let lie = 2; lie <= 5; lie++) {
+        for (const alsoFail of [0, lie + 1, lie + 2]) {
+          const w = lyingPage({ lands: (n) => n === lie, fails: (n) => alsoFail !== 0 && n === alsoFail, readable });
+          w.key = from;
+          w.written = from;
+          assert.equal(await w.save(), true);
+          const outcome = await w.switchTo(to);
+          await w.queue.idle();
+          const label = `readable=${readable} lie=${lie} fail=${alsoFail} -> ${outcome}`;
+          if (outcome === 'done') {
+            assert.equal(w.key, to, label);
+            assert.equal(w.formOf(w.main), w.formFor(to), label);
+          } else if (outcome === 'backup-pending') {
+            assert.equal(w.key, to, label);
+            assert.equal(w.formOf(w.main), w.formFor(to), label);
+          } else if (outcome === 'failed') {
+            assert.equal(w.key, from, label);
+            assert.equal(w.formOf(w.main), w.formFor(from), `${label}: "nothing changed" is only said when the stored copy is in the old form`);
+          } else {
+            assert.equal(outcome, 'unknown', label);
+            assert.equal(w.key, from, label);
+            assert.equal(w.unconfirmed, to, label);
+          }
+        }
+      }
+    }
+  }
+});
+
 // -------------------------------------------------------------- static checks
+// The decisions themselves are tested directly in master-core.test.js, savequeue.test.js and store.test.js.
+// These checks pin how the page code uses them: the order of steps, and that nothing bypasses them.
 
 const root = path.join(__dirname, '..');
 const app = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
@@ -377,22 +528,15 @@ function consoleCalls(src) {
   return out;
 }
 
-test('no passphrase, key, envelope or note text in any console call', () => {
+test('every console call in the page code is a fixed label and an error name: never an error object, a passphrase, a key or text', () => {
   const calls = consoleCalls(app);
-  assert.ok(calls.length > 20);
-  for (const args of calls) {
-    assert.doesNotMatch(args, /pass|keyInfo|\bkey\b|\.value|blob|M\.|plain|body|titleOf|serialize|envelope|\.text\b|stored/i, args);
+  assert.ok(calls.length > 30);
+  const name = /^'[a-z ]+', (errName\((err|e)\)|err && err\.name|res\.error && res\.error\.name|reason \|\| \(err && err\.name\)|err instanceof PlatformError \? err\.reason : \(err && err\.name\))$/;
+  for (const args of calls) assert.match(args, name, args);
+  assert.doesNotMatch(app, /console\.(log|info|debug|warn|table|dir|trace)\b/);
+  for (const file of ['savequeue.js', 'vault.js', 'master.js', 'store.js']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(root, 'js', 'core', file), 'utf8'), /console\./, file);
   }
-  // In the master passphrase code and the save path every log line is a fixed label and an error name.
-  const savePath = slice(app, 'const VAULT_PREFIX', 'function schedulePersist()');
-  const strict = [...consoleCalls(masterCode), ...consoleCalls(savePath)];
-  assert.ok(strict.length >= 8);
-  for (const args of strict) {
-    assert.match(args, /^'[a-z ]+', (errName\((err|e)\)|res\.error && res\.error\.name|reason \|\| \(err && err\.name\))$/, args);
-  }
-  assert.doesNotMatch(masterCode, /console\.(log|info|debug|warn|table|dir)/);
-  assert.doesNotMatch(fs.readFileSync(path.join(root, 'js', 'core', 'savequeue.js'), 'utf8'), /console\./);
-  assert.doesNotMatch(fs.readFileSync(path.join(root, 'js', 'core', 'vault.js'), 'utf8'), /console\./);
 });
 
 test('the unlock screen is static markup filled with text nodes only', () => {
@@ -405,17 +549,16 @@ test('the unlock screen is static markup filled with text nodes only', () => {
     for (const prop of uses) assert.ok(['textContent', 'hidden', 'disabled', 'focus', 'addEventListener'].includes(prop), `${el}.${prop}`);
   }
   const screen = slice(html, '<div id="master-lock"', '<div id="boot"');
-  assert.match(screen, /^<div id="master-lock" class="masterlock" role="dialog" aria-modal="true" aria-labelledby="master-title" hidden>/);
   assert.match(screen, /<input id="master-pass" type="password" autocomplete="current-password" maxlength="1024">/);
-  assert.match(screen, /<button type="submit" class="btn-primary" id="master-unlock">Unlock<\/button>/);
-  assert.match(screen, /<button type="button" class="btn" id="master-retry" hidden>Try again<\/button>/);
-  assert.match(screen, /A forgotten master passphrase cannot be recovered\./);
   assert.equal((screen.match(/<input\b/g) || []).length, 1, 'one field: the passphrase');
   assert.doesNotMatch(screen, /\sstyle\s*=|\son[a-z]+\s*=|<script|<a\b|href=/i);
-  // It is outside the app shell, so the shell can be hidden and inert while it shows.
-  assert.ok(html.indexOf('<div id="master-lock"') > html.indexOf('</footer>'));
-  assert.match(slice(app, 'function showMasterScreen(mode)', 'function hideMasterScreen()'), /els\.app\.hidden = true;\n\s+els\.app\.inert = true;/);
-  assert.match(slice(app, 'function showMasterScreen(mode)', 'function hideMasterScreen()'), /document\.title = 'CyberPad';/);
+  const show = slice(app, 'function showMasterScreen(mode) {', 'function hideMasterScreen() {');
+  assert.match(show, /els\.app\.hidden = true;\n\s+els\.app\.inert = true;/);
+  assert.match(show, /document\.title = 'CyberPad';/);
+  // Every notice of the screen is a constant of the page code.
+  const modes = slice(app, 'const MASTER_MODES = {', '  const LOCK_FLAG');
+  for (const mode of ['start', 'locking', 'unsaved', 'partial', 'held', 'conflict', 'closed', 'nokeep']) assert.match(modes, new RegExp(`\\n    ${mode}: \\{`), mode);
+  assert.doesNotMatch(modes, /\$\{/, 'no notice is built from data');
 });
 
 test('the unlock screen and the Vault mark use the colour tokens only', () => {
@@ -424,7 +567,6 @@ test('the unlock screen and the Vault mark use the colour tokens only', () => {
   const used = new Set([...rules.matchAll(/var\(--([a-z-]+)\)/g)].map((m) => m[1]));
   for (const token of used) assert.ok(['void', 'panel', 'raise', 'line', 'ink', 'dim', 'hot', 'cool', 'warn', 'fs-s', 'fs-xs'].includes(token), token);
   assert.match(rules, /\.masterlock \{[^}]*z-index: 85;/, 'above the app, the toasts (60), the drop zone (70) and the boot screen (80)');
-  assert.match(html, /<span class="st st-vault" id="st-vault"[^>]* hidden>Vault on<\/span>/);
   assert.match(app, /els\.stVault\.hidden = !masterOn\(\);/);
 });
 
@@ -434,27 +576,31 @@ test('Alt+L is handled before the dialog and palette checks, and locks the whole
   assert.ok(altL > 0);
   assert.ok(altL < keys.indexOf('if (els.modal.open) return;'), 'before the dialog check');
   assert.ok(altL < keys.indexOf('if (els.palette.open) return;'), 'before the palette check');
-  assert.ok(altL < keys.indexOf('if (M.locked || M.locking) return;'), 'and before the locked-page check');
+  assert.ok(altL < keys.indexOf('if (appLocked()) return;'), 'and before the locked-page check');
   assert.match(keys, /if \(e\.altKey && !mod && !e\.shiftKey && e\.code === 'KeyL'\) \{ e\.preventDefault\(\); lockNow\(\); return; \}/);
   assert.equal(keys.split('KeyL').length - 1, 1, 'one handler for Alt+L');
   const lockNow = slice(app, 'function lockNow(reason) {', 'function commitEditor()');
-  assert.match(lockNow, /if \(masterOn\(\)\) return lockApp\(\);\n\s+return lockAll\(reason\);/);
+  assert.match(lockNow, /if \(appLocked\(\)\) return undefined;\n\s+if \(masterOn\(\)\) return lockApp\(\);\n\s+return lockAll\(reason\);/);
   assert.ok(app.includes("C('Vault', 'Lock CyberPad now', () => lockNow(), 'Alt L', masterOn()),"));
+  assert.match(app, /const appLocked = \(\) => M\.locked \|\| M\.locking \|\| M\.held;/);
 });
 
 test('the master commands are in Vault and nothing with an optional first parameter is passed bare', () => {
   assert.ok(app.includes("C('Vault', 'Set master passphrase…', () => setMasterPassphrase(), null, !masterOn()),"));
   assert.ok(app.includes("C('Vault', 'Change master passphrase…', () => changeMasterPassphrase(), null, masterOn()),"));
   assert.ok(app.includes("C('Vault', 'Remove master passphrase…', () => removeMasterPassphrase(), null, masterOn()),"));
-  const bare = /,\s*(lockNow|lockAll|lockApp|lockInPage|showMasterScreen|retryLockedSave|setMasterPassphrase|changeMasterPassphrase|removeMasterPassphrase|switchMasterKey|reloadLocked)\s*[,)]/.exec(app);
+  const bare = /,\s*(lockNow|lockAll|lockApp|lockInPage|showMasterScreen|retryLockedSave|setMasterPassphrase|changeMasterPassphrase|removeMasterPassphrase|switchMasterKey|reloadLocked|blockWindow|onStorageEvent|noteAfterUnlock|holdCovered|askAtStart)\s*[,)]/.exec(app);
   assert.equal(bare && bare[0], null, 'never handed over as a listener or callback: an Event would become the first argument');
-  assert.doesNotMatch(app, /addEventListener\([^,]+,\s*(lockNow|lockAll|lockApp|retryLockedSave|reloadLocked)\b/);
   assert.match(app, /els\.masterRetry\.addEventListener\('click', \(\) => \{ retryLockedSave\(\); \}\);/);
+  assert.match(app, /window\.addEventListener\('storage', \(e\) => \{ onStorageEvent\(e\); \}\);/);
+  // With a master passphrase the wording says what locks: the app, not only the encrypted notes.
+  assert.ok(app.includes("'Lock CyberPad when the window is hidden'"));
+  assert.ok(app.includes('`CyberPad now locks after ${S.settings.autoLockMinutes} min without activity.`'));
 });
 
-test('the lock path: editor, state, seal and save, then the reload; on failure the page is cleared and only the envelope kept', () => {
+test('the lock path: editor, state, seal and save, linked files, then the reload', () => {
   const lock = slice(app, 'async function lockApp() {', 'async function lockInPage() {');
-  const order = ["showMasterScreen('locking')", 'commitEditor();', 'await flushSeals();', 'await saveRound();', 'reloadLocked();', 'await lockInPage();'];
+  const order = ["showMasterScreen('locking')", 'commitEditor();', 'await flushSeals();', 'await saveRound();', 'await linkedFilesIdle(5000);', 'reloadLocked();', 'await lockInPage();'];
   let at = -1;
   for (const step of order) {
     const next = lock.indexOf(step, at + 1);
@@ -462,50 +608,80 @@ test('the lock path: editor, state, seal and save, then the reload; on failure t
     at = next;
   }
   assert.match(lock, /if \(clean\) \{ reloadLocked\(\); return; \}/, 'a reload only after a clean save');
-  assert.match(lock, /clean = res\.snap\.key !== null && !hasUnsavedChanges\(\);/, 'clean means: written encrypted, and nothing changed since');
+  assert.match(lock, /if \(!res\.ok \|\| res\.snap\.key === null\) break;/, 'a save that failed, or was not encrypted, is never clean');
+  assert.match(lock, /clean = !hasUnsavedChanges\(\);/);
+  assert.match(lock, /if \(outcome === 'failed' \|\| outcome === 'unknown'\) M\.changeNote = outcome;/, 'a change that failed while the lock waited is said after the unlock');
+  assert.match(slice(app, 'function linkedFilesIdle(ms) {', 'async function lockApp() {'), /Promise\.race\(\[files\.queue\.idle\(\), new Promise\(/, 'the wait for linked files is bounded');
   const reload = slice(app, 'function reloadLocked() {', 'function showMasterScreen(mode)');
   assert.match(reload, /markLockReload\(\);\n\s+location\.reload\(\);/);
   assert.equal(app.split('location.reload()').length - 1, 1, 'one reload, in one place');
   assert.doesNotMatch(app, /location\.(href|assign|replace|hash|search)\b/, 'the page never navigates and puts nothing in a URL');
+});
 
-  const inPage = slice(app, 'async function lockInPage() {', 'function wipePage() {');
-  assert.ok(inPage.indexOf('blob = await sealState(key, serializeState());') < inPage.indexOf('wipePage();'), 'sealed first, cleared after');
+test('a lock that cannot save: the envelope object is kept and the page cleared; a lock that cannot seal clears nothing', () => {
+  const inPage = slice(app, 'async function lockInPage() {', 'function holdCovered() {');
+  assert.match(inPage, /blob = await vault\.seal\(key, serializeState\(\), 'state'\);/, 'kept as the object from vault.seal: not subject to the stored-text limit');
+  assert.doesNotMatch(inPage, /makeVaultEnvelope|sealState\(/, 'so a state too large to store can still be unlocked');
+  assert.ok(inPage.indexOf("blob = await vault.seal(key, serializeState(), 'state');") < inPage.indexOf('wipePage();'), 'sealed first, cleared after');
+  assert.ok(inPage.indexOf('if (blob === null) { holdCovered(); return; }') < inPage.indexOf('wipePage();'), 'nothing is cleared when there is no sealed copy');
   assert.ok(inPage.indexOf('M.locked = true;') < inPage.indexOf('wipePage();'));
-  assert.match(inPage, /M\.keyInfo = null;/, 'the master key is dropped');
-  assert.match(inPage, /M\.blob = blob;/);
+  assert.match(inPage, /M\.keyInfo = null;/, 'the master key is dropped once the page is cleared');
   assert.doesNotMatch(inPage, /location\.reload|reloadLocked/, 'no reload while the changes are not stored');
 
-  const wipe = slice(app, 'function wipePage() {', 'async function retryLockedSave() {');
-  for (const cleared of ['S.notes = [];', 'S.activeId = null;', 'S.keys.clear();', 'S.plain.clear();', 'S.meta.clear();', "els.editor.value = '';", 'clearHl();', 'clearMirror();',
+  const held = slice(app, 'function holdCovered() {', 'function wipePage() {');
+  assert.doesNotMatch(held, /wipePage|S\.notes = |M\.keyInfo = null/, 'held: the notes and the key stay');
+  assert.match(held, /M\.held = true;/);
+  const submit = slice(app, 'async function onMasterSubmit(e) {', 'function wireMasterScreen() {');
+  assert.match(submit, /if \(M\.held\) \{\n\s+right = await isMasterPassphrase\(pass\);/, 'held: uncovered only by the current passphrase');
+  assert.match(submit, /const res = await master\.openEnvelope\(pass, M\.blob\);/, 'the kept envelope is opened as the object, never re-parsed from text');
+
+  const wipe = slice(app, 'function wipePage() {', 'function blockWindow(mode) {');
+  for (const cleared of ['M.gen += 1;', 'S.notes = [];', 'S.activeId = null;', 'S.keys.clear();', 'S.plain.clear();', 'S.meta.clear();', "els.editor.value = '';", 'clearHl();', 'clearMirror();',
     'els.preview', 'els.noteList', 'els.tagList', 'els.toasts', 'els.modal', 'els.paletteList', 'els.search', 'els.findInput', "document.title = 'CyberPad';", 'forgetFileState(n.id)', 'S.pendingDelete = null;']) {
     assert.ok(wipe.includes(cleared), `${cleared} is cleared`);
   }
-  const retry = slice(app, 'async function retryLockedSave() {', 'function restoreFromBlob(opened) {');
-  assert.match(retry, /await platform\.saveState\(M\.blob\);/, 'Try again writes the kept envelope, nothing else');
-  assert.match(retry, /if \(ok\) \{ reloadLocked\(\); return; \}/);
+  const blob = slice(app, 'async function writeLockedBlob() {', 'function restoreFromBlob(opened) {');
+  assert.match(blob, /const text = store\.makeVaultEnvelope\(M\.blob\);/, 'Try again writes the kept envelope, nothing else');
+  assert.ok(blob.indexOf('guardWrite();') < blob.indexOf('await platform.saveState(text);'));
+  assert.match(blob, /if \(M\.conflict \|\| !S\.storageOk\) return 'conflict';/, 'never written over another tab\'s copy');
+  assert.match(blob, /return 'too-large';/);
+  const retry = slice(app, 'async function retryLockedSave() {', 'async function writeLockedBlob() {');
+  assert.match(retry, /if \(result === 'saved'\) \{ reloadLocked\(\); return; \}/);
+  assert.match(retry, /'too-large': TOO_LARGE_SEALED,/, 'a state too large to store gets its own message');
 });
 
-test('while locking or locked nothing is rendered, announced, titled, imported or saved from the page', () => {
+test('while locking, locked or held nothing is rendered, announced, titled, opened, exported, imported or saved from a cleared page', () => {
   for (const fn of ['renderAll', 'renderEditor', 'renderList', 'renderTags', 'updateStatus']) {
     assert.match(app, new RegExp(`function ${fn}\\(\\) \\{\\n\\s+if \\(appLocked\\(\\)\\) return;`), fn);
   }
   assert.match(slice(app, 'function renderPreview(force = false) {', 'if (isLocked(note))'), /if \(appLocked\(\)\) return;/);
   assert.match(slice(app, 'function toast(message', 'els.toasts.append(t);'), /if \(appLocked\(\)\) return h\('div'\);/);
+  assert.match(slice(app, 'function showDialog({', 'hideSeltools();'), /if \(appLocked\(\)\) return Promise\.resolve\(null\);/, 'no dialog opens');
+  assert.match(slice(app, 'async function exportOut(', 'const res = await platform.exportFile'), /if \(appLocked\(\)\) return null;/);
   assert.match(slice(app, 'function saveRound() {', 'function saveNow() {'), /if \(M\.locked\) return Promise\.resolve\(NOT_SAVED\);/);
   assert.match(slice(app, 'snapshot() {', 'seal:'), /if \(M\.locked\) throw new Error\('locked'\);/, 'a cleared state is never serialized for a save');
-  assert.match(slice(app, 'async function importFiles(files) {', 'let lastId'), /if \(M\.locked \|\| M\.locking\) return;/);
-  // Every assignment to the window title is the fixed name, or sits in a function that does not run while locked.
-  const titles = [...app.matchAll(/document\.title = ([^;]+);/g)].map((m) => m[1]);
-  assert.ok(titles.includes("'CyberPad'"));
-  assert.ok(titles.length >= 4);
+  const afterPrint = slice(app, 'function afterPrint() {', 'async function exportBackup() {');
+  assert.match(afterPrint, /document\.title = note && !appLocked\(\) \?/, 'printing never puts a note name back in the title');
+  // Flows that wait on something re-check after the wait: the page may have been cleared meanwhile.
+  const imp = slice(app, 'async function importFiles(files) {', '  // ----');
+  assert.equal(imp.split('if (gone()) return;').length - 1, 2);
+  assert.match(imp, /if \(!count \|\| gone\(\)\) return;/);
+  const unlock = slice(app, 'async function onUnlockSubmit(e) {', '// ------------------------------------------------------ master passphrase');
+  assert.ok(unlock.indexOf('if (gen !== M.gen || appLocked() || noteById(note.id) !== note)') < unlock.indexOf('S.keys.set(note.id, keyInfo);'), 'a note unlock in flight restores no key or text after the page was cleared');
+  const seal = slice(app, 'async function sealWithNewPassphrase(', 'async function encryptActive()');
+  assert.equal(seal.split('if (gen !== M.gen) return null;').length - 1, 3);
+  assert.ok(seal.lastIndexOf('if (gen !== M.gen) return null;') < seal.indexOf('commit(keyInfo, cipher, text);'));
+  const bak = slice(app, 'async function exportEncryptedBackup() {', 'function unlockBackupDialog(');
+  assert.ok(bak.split('gen !== M.gen || appLocked()').length - 1 >= 4);
+  assert.match(slice(app, 'async function hashFile(file) {', '// JWT'), /if \(gen !== M\.gen \|\| appLocked\(\)\) return;/);
 });
 
-test('the boot animation is skipped on a lock reload, and the flag holds a constant and nothing else', () => {
+test('the lock flag holds one of a few constants, is read once, and skips the boot animation', () => {
   assert.match(slice(app, 'function bootSequence() {', 'const kb ='), /if \(M\.skipBoot \|\| !S\.settings\.boot \|\| reducedMotion\.matches\) \{ resolve\(\); return; \}/);
-  assert.match(app, /const lockFlag = takeLockFlag\(\);\n\s+M\.skipBoot = lockFlag !== null;/);
+  assert.match(app, /const lockFlag = takeLockFlag\(\);\n\s+M\.skipBoot = lockFlag\.skipBoot;/);
   const flag = slice(app, "const LOCK_FLAG = 'cyberpad.skipBoot';", 'function reloadLocked() {');
-  assert.match(flag, /try \{\n\s+sessionStorage\.setItem\(LOCK_FLAG, clip\.pending \? 'clip' : '1'\);\n\s+\} catch \(e\) \{/, 'only one of two constants is written, inside try/catch');
-  assert.match(flag, /try \{\n\s+const v = sessionStorage\.getItem\(LOCK_FLAG\);\n\s+if \(v !== null\) sessionStorage\.removeItem\(LOCK_FLAG\);\n\s+return v === '1' \|\| v === 'clip' \? v : null;\n\s+\} catch \(e\) \{/);
+  assert.match(flag, /try \{\n\s+sessionStorage\.setItem\(LOCK_FLAG, master\.encodeLockFlag\(\{ clip: clip\.pending, change: M\.changeNote \}\)\);\n\s+\} catch \(e\) \{/, 'only a constant from master.encodeLockFlag is written, inside try/catch');
+  assert.match(flag, /const v = sessionStorage\.getItem\(LOCK_FLAG\);\n\s+if \(v !== null\) sessionStorage\.removeItem\(LOCK_FLAG\);\n\s+return master\.decodeLockFlag\(v\);/);
   assert.equal(app.split('sessionStorage.').length - 1, 3, 'sessionStorage is used for this flag only');
   assert.equal(app.replace(flag, '').split('sessionStorage').length - 1, 0);
 });
@@ -513,59 +689,105 @@ test('the boot animation is skipped on a lock reload, and the flag holds a const
 test('audit: every write of the state to storage', () => {
   // platform.saveState: the save queue (sealed first when a master key is in use) and the kept envelope of a failed lock.
   const saves = [...app.matchAll(/platform\.saveState\(([^)]*)\)/g)].map((m) => m[1]);
-  assert.deepEqual(saves.sort(), ['M.blob', 'stored']);
-  const queue = slice(app, 'const saveQueue = window.NP.savequeue.createSaveQueue({', 'function afterSave(res) {');
+  assert.deepEqual(saves.sort(), ['stored', 'text']);
+  const queue = slice(app, 'const saveQueue = window.NP.savequeue.createSaveQueue({', 'function refusedWrite() {');
   assert.match(queue, /seal: \(snap\) => \(snap\.key \? sealState\(snap\.key, snap\.text\) : snap\.text\),/);
-  assert.match(queue, /if \(snap\.key && !stored\.startsWith\(VAULT_PREFIX\)\) throw new Error\('not sealed'\);\n\s+return platform\.saveState\(stored\);/);
+  assert.match(queue, /if \(snap\.key && !stored\.startsWith\(VAULT_PREFIX\)\) throw refusedWrite\(\);\n[^\n]*\n\s+if \(!S\.storageOk \|\| M\.blocked\) throw refusedWrite\(\);\n\s+guardWrite\(\);[^\n]*\n\s+return platform\.saveState\(stored\);/,
+    'last checks before storage: sealed when a key is in use, and not over another tab\'s change');
   assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\), key: M\.keyInfo \};/, 'the key is captured with the snapshot');
   assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\), key: snap\.key \};/, 'the storage-full retry is sealed under the same key');
   assert.match(app, /async function sealState\(keyInfo, text\) \{\n\s+return store\.makeVaultEnvelope\(await vault\.seal\(keyInfo, text, 'state'\)\);/);
-  // serializeState feeds only the queue and the lock's own seal.
-  assert.equal(app.split('serializeState()').length - 1, 3);
+  // serializeState feeds the queue, the lock's own seal and the size check before a passphrase is set.
+  assert.equal(app.split('serializeState()').length - 1, 4);
   assert.equal(app.split('store.serialize(').length - 1, 1);
   // quarantine: once, with the raw stored text read at start-up. Decrypted text has no path to it.
   assert.deepEqual([...app.matchAll(/platform\.quarantine\(([^)]*)\)/g)].map((m) => m[1]), ['loaded.main']);
   // localStorage in the page code: the theme name only.
   assert.deepEqual([...app.matchAll(/localStorage\.[A-Za-z]+\(([^)]*)\)/g)].map((m) => m[1]), ["'cyberpad.theme', setting"]);
-  // The decrypted state text stays inside openStateCopy.
-  const open = slice(app, 'async function openStateCopy(pass, envelope) {', 'function masterFailed() {');
-  assert.doesNotMatch(open, /console\.|toast\(|quarantine|saveState|textContent|localStorage|sessionStorage/);
-  assert.match(open, /res = await vault\.unlock\(pass, envelope, 'state'\);/);
-  assert.match(open, /if \(copy\.kind !== 'state' \|\| copy\.source !== 'main'\) return \{ state: null, unsupported: true \};/);
+  // Saving stops everywhere when storageOk goes off: the queue's only entry, and the kept envelope.
+  assert.match(slice(app, 'function saveRound() {', 'function saveNow() {'), /if \(!S\.storageOk\) \{ setSaveState\('error', 'Not saving'\); return Promise\.resolve\(NOT_SAVED\); \}/);
+  assert.equal(app.split('saveQueue.request()').length - 1, 1, 'one way into the queue');
 });
 
-test('start-up: an envelope is opened only through the unlock screen, before anything else is wired', () => {
+test('another tab: the event and the write itself both go through master.js, and a blocked window saves nothing', () => {
+  const ev = slice(app, 'function onStorageEvent(e) {', 'function guardWrite() {');
+  assert.match(ev, /master\.tabChange\(\{ newValue: e\.newValue, masterOn: masterOn\(\), masterEver: M\.ever, starting: M\.start !== null \}\)/);
+  assert.match(ev, /if \(verdict === 'block'\) \{ blockWindow\('conflict'\); return; \}/);
+  assert.match(ev, /toast\('Your notes were changed in another tab\. Reload this page before editing here, or one tab will overwrite the other\.', 'error'\);/, 'without a master passphrase anywhere: the warning as before');
+  const guard = slice(app, 'function guardWrite() {', 'async function retryLockedSave() {');
+  assert.match(guard, /if \(master\.writeAllowed\(M\.storedMark, master\.storedMark\(current\)\)\) return;\n\s+S\.storageOk = false;/);
+  assert.match(guard, /throw err;/);
+  const block = slice(app, 'function blockWindow(mode) {', 'function onStorageEvent(e) {');
+  assert.ok(block.indexOf('S.storageOk = false;') < block.indexOf('wipePage();'), 'saving goes off first');
+  assert.match(block, /M\.keyInfo = null;/);
+  assert.match(block, /M\.blob = null;/);
+  const init = slice(app, 'async function init() {', '\n  init();');
+  assert.ok(init.indexOf("window.addEventListener('storage'") < init.indexOf('await load();'), 'listening before the notes are read, also on the unlock screen');
+  assert.match(app, /if \(!platform\.isDesktop\) M\.storedMark = master\.storedMark\(res\.stored\);/, 'the mark follows this tab\'s own writes');
+});
+
+test('start-up: an envelope is opened only through the unlock screen, and a copy that is not the protected one is never saved unasked', () => {
   const load = slice(app, 'async function load() {', '// ------------------------------------------------------------ encryption');
   assert.match(load, /const picked = store\.pickStored\(loaded\.main, loaded\.backup\);/);
   assert.doesNotMatch(load, /store\.pickState\(|parseStored\(/, 'the plain-only chooser is not used at start-up');
   assert.ok(load.indexOf('await unlockAtStart(picked)') < load.indexOf('platform.quarantine('), 'nothing is set aside before the passphrase opens a copy');
-  assert.ok(load.indexOf('await unlockAtStart(picked)') < load.indexOf('S.notes = state.notes;'));
+  assert.match(load, /if \(picked\.downgraded\) \{ ask = source === 'backup' \? 'downgraded' : 'downgraded-empty';/);
+  assert.match(load, /if \(opened\.older\) ask = 'older';/);
+  // When there is something to ask, load() returns before settle() runs, with saving off.
+  const asking = slice(load, 'if (ask) {', 'return { source, ask: null');
+  assert.match(asking, /S\.storageOk = false;\n\s+return \{ source, ask, settle:/);
+  assert.ok(load.indexOf('const settle = async () => {') < load.indexOf('platform.quarantine('), 'setting aside happens only inside settle()');
+  assert.match(load, /if \(!kept && !platform\.isDesktop && store\.isVaultEnvelope\(loaded\.main\)\) \{\n\s+blockWindow\('nokeep'\);/, 'an encrypted copy that cannot be kept aside is never overwritten');
+
   const init = slice(app, 'async function init() {', '\n  init();');
   assert.ok(init.indexOf('wireMasterScreen();') < init.indexOf('await load();'));
   assert.ok(init.indexOf('await load();') < init.indexOf('wireEvents();'), 'no shortcut, palette or note list exists while the unlock screen waits');
   assert.ok(init.indexOf('await load();') < init.indexOf('renderAll();'));
-  assert.ok(init.indexOf('await load();') < init.indexOf('platform.onFlushRequest('));
   assert.ok(init.indexOf('await load();') < init.indexOf('files.started = true;'), '"Open with" files wait for the unlock');
-  // The same message for a wrong passphrase and damaged data, and the backoff of the note unlock.
+  const order = ['if (!(await askAtStart(started.ask))) { blockWindow(\'closed\'); return; }', 'first = await started.settle();', 'if (first.resave) persistNow();', 'startLinkedFiles(source);'];
+  let at = -1;
+  for (const step of order) { const next = init.indexOf(step, at + 1); assert.ok(next > at, step); at = next; }
+  const ask = slice(app, 'async function askAtStart(ask) {', '// ------------------------------------------------------------- rendering');
+  assert.match(ask, /return res === 'go';/, 'Esc, a closed dialog and "Close without changing anything" all change nothing');
+  assert.ok(ask.includes('Opened the older copy; it uses the previous passphrase.'));
+  assert.ok(ask.includes('The master passphrase is no longer set.'));
+
   assert.match(app, /const MASTER_WRONG = 'Wrong passphrase, or the saved notes are damaged\.';/);
-  const failed = slice(app, 'function masterFailed() {', 'function masterBlocked() {');
-  assert.match(failed, /if \(M\.fails >= 5\) M\.blockedUntil = Date\.now\(\) \+ Math\.min\(60000, 2000 \* 2 \*\* \(M\.fails - 5\)\);/);
   const submit = slice(app, 'async function onMasterSubmit(e) {', 'function wireMasterScreen() {');
-  assert.ok(submit.indexOf('masterBlocked()') < submit.indexOf('openStateCopy('), 'the wait is checked before any key is derived');
+  assert.ok(submit.indexOf('masterBlocked()') < submit.indexOf('master.openCopies('), 'the wait is checked before any key is derived');
+  assert.match(submit, /else \{ M\.backoff\.fail\(\); els\.masterError\.textContent = MASTER_WRONG; \}/, 'only a refused passphrase counts as a wrong attempt');
   assert.match(submit, /els\.masterPass\.value = '';/);
+  assert.equal(submit.split('refocusPass(els.masterPass);').length - 1, 2, 'after a refusal the field has focus with its text selected');
 });
 
-test('the master passphrase needs 12 characters, per-note stays at 8, and the change and remove dialogs ask for the current one', () => {
+test('set, change and remove: one place makes master keys, the current passphrase is checked first, and the result text comes from master.js', () => {
   assert.equal(store.MASTER_MIN_PASSPHRASE, 12);
   assert.equal(vault.MIN_PASSPHRASE, 8);
-  assert.match(app, /function newPassphraseFields\(idPrefix, minLength = vault\.MIN_PASSPHRASE, labelText = 'Passphrase'\) \{/);
+  assert.equal(masterCode.split('master.createMasterKey(').length - 1, 2, 'set and change');
+  assert.doesNotMatch(masterCode, /vault\.createKey\(/, 'no master key is made any other way');
   assert.equal(app.split("newPassphraseFields('mp', store.MASTER_MIN_PASSPHRASE").length - 1, 2);
   const change = slice(app, 'async function changeMasterPassphrase() {', 'async function removeMasterPassphrase() {');
-  assert.ok(change.indexOf('await checkCurrentMaster(current.input)') < change.indexOf('await switchMasterKey(keyInfo)'));
-  const remove = slice(app, 'async function removeMasterPassphrase() {', '// ------------------------------------------------------------- rendering');
-  assert.ok(remove.indexOf('if (!sure.checked)') < remove.indexOf('await switchMasterKey(null)'), 'plain text only after the explicit confirmation');
-  assert.ok(remove.indexOf('await checkCurrentMaster(current.input)') < remove.indexOf('await switchMasterKey(null)'));
+  assert.ok(change.indexOf('await checkCurrentMaster(current.input)') < change.indexOf('switchMasterKey(keyInfo)'));
+  assert.match(change, /if \(wrong\) return \{ refused: wrong, focus: current\.input \};/);
+  const remove = slice(app, 'async function removeMasterPassphrase() {', 'async function askAtStart(ask) {');
+  assert.ok(remove.indexOf('if (!sure.checked)') < remove.indexOf('switchMasterKey(null)'), 'plain text only after the explicit confirmation');
+  assert.ok(remove.indexOf('await checkCurrentMaster(current.input)') < remove.indexOf('switchMasterKey(null)'));
   assert.equal(app.split('switchMasterKey(null)').length - 1, 1, 'one place turns encryption off');
+  const run = slice(app, 'async function runMasterChange(', 'async function setMasterPassphrase() {');
+  assert.match(run, /const result = master\.switchResult\(action, got\);\n\s+if \(result\.keepOpen\) \{ err\.textContent = result\.text; return undefined; \}/);
+  assert.match(run, /if \(got\.focus\) refocusPass\(got\.focus\);/);
+  const sw = slice(app, 'async function switchMasterKey(next) {', 'function currentMasterField(id) {');
+  assert.match(sw, /window\.NP\.savequeue\.switchKey\(\{/);
+  for (const hook of ['uncertain: () => M.uncertain,', 'readBack: () => readBackForm(next),', 'wait: (ms) =>', 'unconfirmed: (key) =>']) assert.ok(sw.includes(hook), hook);
+  assert.match(app, /if \(master\.mayHaveLanded\(res\.stage, reasonOf\(res\.error\)\)\) M\.uncertain = true;/);
+  const set = slice(app, 'async function setMasterPassphrase() {', 'async function changeMasterPassphrase() {');
+  assert.ok(set.indexOf('store.fitsSealed(') < set.indexOf('showDialog({'), 'refused up front when the notes would not fit once sealed');
   const exp = slice(app, 'async function exportBackup() {', 'async function exportEncryptedBackup() {');
   assert.ok(exp.indexOf('if (masterOn())') < exp.indexOf('store.makeBackup('), 'the plain backup asks first when a master passphrase is set');
+});
+
+test('"Saved" only after the copy is written: a save in flight counts as pending', () => {
+  assert.match(slice(app, 'function pendingWrites() {', 'function queuedWrites() {'), /return queuedWrites\(\) \|\| saveQueue\.busy\(\);/);
+  assert.match(slice(app, 'function persistNow() {', 'const NOT_SAVED'), /if \(S\.storageOk && !M\.locked\) setSaveState\('writing'\);/);
+  assert.match(app, /setSaveState\('error', 'Too large'\);/);
 });

@@ -106,3 +106,9 @@ test('the master unlock screen is static, hidden at first, outside the app shell
   assert.match(screen, /<p class="form-error" id="master-error" role="alert"><\/p>/);
   assert.match(html, /<span class="st st-vault" id="st-vault" title="[^"<>]*" hidden>Vault on<\/span>/);
 });
+
+test('master.js is loaded once, after vault.js, store.js and savequeue.js, and before app.js', () => {
+  assert.equal(html.split('<script src="js/core/master.js"></script>').length - 1, 1);
+  for (const dep of ['js/core/vault.js', 'js/core/store.js', 'js/core/savequeue.js']) assert.ok(html.indexOf(dep) < html.indexOf('js/core/master.js'), dep);
+  assert.ok(html.indexOf('js/core/master.js') < html.indexOf('js/app.js'));
+});
