@@ -476,7 +476,7 @@
           return true;
         } catch (e) {
           if (e instanceof vault.VaultError) err.textContent = e.message;
-          else { console.error(e); err.textContent = failureText; }
+          else { console.error('seal failed', errName(e)); err.textContent = failureText; } // the name only: never the text being sealed
           if (onError) onError();
           btn.disabled = false;
           btn.textContent = submitLabel;
@@ -3798,14 +3798,18 @@
   /** Numbers only: the report text built for counting never leaves this function. */
   function pentestCounts(folder, lang) {
     const rep = pentest.buildReport({ details: { engagement: 'Preview' }, lang, now: new Date(), notes: pentestSources(folder) });
-    return { findings: rep.findings, notes: rep.notes, locked: rep.skippedLocked, leftOut: rep.leftOut, fromEncrypted: rep.fromEncrypted, failed: !!rep.error };
+    return { findings: rep.findings, notes: rep.notes, locked: rep.skippedLocked, leftOut: rep.leftOut, notRead: rep.notRead, fromEncrypted: rep.fromEncrypted, failed: !!rep.error };
   }
+
+  /** The report builder refused: its message is fixed text of the module and never holds note text or details. */
+  const pentestFailedMsg = (rep) => `The report was not created. ${rep.error}`;
 
   function pentestToast(rep, encrypted) {
     toast(`Report created with ${plural(rep.findings, 'finding')}.`
       + (encrypted ? ' Only the encrypted copy is saved.' : '')
       + (rep.skippedLocked > 0 ? ` ${rep.skippedLocked} locked note${rep.skippedLocked === 1 ? ' was' : 's were'} left out.` : '')
-      + (rep.leftOut > 0 ? ` ${rep.leftOut} finding${rep.leftOut === 1 ? '' : 's'} did not fit.` : ''));
+      + (rep.leftOut > 0 ? ` ${rep.leftOut} finding${rep.leftOut === 1 ? '' : 's'} did not fit.` : '')
+      + (rep.notRead > 0 ? ` ${rep.notRead} note${rep.notRead === 1 ? ' was' : 's were'} not read: the folder holds too much text for one report.` : ''));
   }
 
   async function pentestReportDialog() {
@@ -3858,6 +3862,7 @@
     else info = `${plural(counts.findings, 'finding')} in ${plural(counts.notes, 'note')}.`;
     if (counts.locked > 0) info += ` ${plural(counts.locked, 'locked note')} will be left out.`;
     if (counts.leftOut > 0) info += ` ${plural(counts.leftOut, 'finding')} will not fit in the report.`;
+    if (counts.notRead > 0) info += ` ${plural(counts.notRead, 'note')} will not be read: the folder holds too much text for one report.`;
 
     const pending = showDialog({
       title: 'Build pentest report',
@@ -3907,7 +3912,8 @@
     if (!res.encrypt) {
       const rep = build();
       // Text from an encrypted note must never reach a plain note: if the notes changed that way, stop.
-      if (rep.error || rep.fromEncrypted || !rep.findings) { toast(PENTEST_CHANGED_MSG, 'error'); return; }
+      if (rep.error) { toast(pentestFailedMsg(rep), 'error'); return; }
+      if (rep.fromEncrypted || !rep.findings) { toast(PENTEST_CHANGED_MSG, 'error'); return; }
       if (addNote(rep.body, undefined, folder)) pentestToast(rep, false);
       return;
     }
@@ -3917,6 +3923,7 @@
     let made = null; // numbers for the message
     let stale = false;
     let changed = false;
+    let failed = ''; // a fixed message from the report builder
     let over = false; // the dialog has gone: a seal that is still running must leave nothing behind
     const ok = await sealWithNewPassphrase({
       title: 'Encrypt the pentest report',
@@ -3929,14 +3936,16 @@
         if (over) return null;
         if (lockedSince()) { stale = true; return null; }
         const rep = build();
-        if (rep.error || !rep.findings) { changed = true; return null; }
-        made = { findings: rep.findings, skippedLocked: rep.skippedLocked, leftOut: rep.leftOut };
+        if (rep.error) { failed = pentestFailedMsg(rep); return null; }
+        if (!rep.findings) { changed = true; return null; }
+        made = { findings: rep.findings, skippedLocked: rep.skippedLocked, leftOut: rep.leftOut, notRead: rep.notRead };
         return rep.body;
       },
       commit: (keyInfo, cipher, plain) => { if (!over) sealed = { keyInfo, cipher, plain }; },
     });
     over = true;
     if (stale || (!ok && lockedSince())) { sealed = null; toast(PENTEST_LOCKED_MSG, 'error'); return; }
+    if (failed) { toast(failed, 'error'); return; }
     if (changed) { toast(PENTEST_CHANGED_MSG, 'error'); return; }
     if (!ok || !sealed || !made) { sealed = null; return; }
     if (addSealedNote(sealed, folder)) pentestToast(made, true);
