@@ -255,7 +255,7 @@ test('the page loads the tables, then the 4.0 scorer, then cvss.js, each once', 
 
 test('the calculator and the badge are wired for 4.0 (static checks)', () => {
   const app = read('js', 'app.js');
-  const start = app.indexOf('async function cvssDialog(initial)');
+  const start = app.indexOf('async function cvssDialog(initial, { readOnly = false, copyFrom = false } = {}) {');
   const dialog = app.slice(start, app.indexOf('// Subnets ---', start));
   assert.ok(start > 0 && dialog.length > 1000);
   assert.match(app, /const DEFAULT_CVSS4 = 'CVSS:4\.0\/AV:N\/AC:L\/AT:N\/PR:N\/UI:N\/VC:N\/VI:N\/VA:N\/SC:N\/SI:N\/SA:N';/);
@@ -269,7 +269,8 @@ test('the calculator and the badge are wired for 4.0 (static checks)', () => {
   // The dialog takes an optional first parameter: it is never passed bare as a listener or a command.
   const calls = app.split('\n').filter((l) => l.includes('cvssDialog') && !l.includes('async function cvssDialog'));
   assert.ok(calls.length >= 2);
-  for (const l of calls) assert.match(l, /\(\) => cvssDialog\(\)|cvssDialog\(sev\.dataset\.cvss\)/, l.trim());
+  // From the reference pane it opens read-only: the vector there is not in the editor's note.
+  for (const l of calls) assert.match(l, /\(\) => cvssDialog\(\)|cvssDialog\(sev\.dataset\.cvss\)|cvssDialog\(sev\.dataset\.cvss, \{ readOnly: true, copyFrom: refCopySource\(\) \}\)/, l.trim());
   const render = read('js', 'ui', 'render.js');
   assert.match(render, /`CVSS 4\.0 score \$\{r\.base\.toFixed\(1\)\} \(\$\{r\.baseSeverity\}\), \$\{r\.nomenclature\}`/);
   assert.match(render, /'data-cvss': vector/);

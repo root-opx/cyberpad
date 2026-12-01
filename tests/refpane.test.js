@@ -221,9 +221,9 @@ test('links and copies in the pane: a wiki link opens in the pane and creates no
   assert.ok(wire.length > 200);
   assert.match(wire, /const target = findNoteByTitle\(wiki\.dataset\.wiki\);\n\s+if \(target\) openRef\(target\.id\);\n\s+else toast\(/);
   assert.doesNotMatch(paneCode, /openOrCreateByTitle|addNote\(|toggleTaskLine/, 'nothing is created or changed from the pane');
-  assert.match(wire, /copyText\(copy\.parentElement\.querySelector\('code'\)\.textContent, !!\(note && note\.cipher\)\);/);
-  assert.match(app, /document\.addEventListener\('copy', \(\) => \{ noteSensitiveCopy\(refCopyIsSensitive\(\)\); \}\);/);
-  assert.match(slice(paneCode, 'function refCopyIsSensitive() {', 'function wireRef() {'), /if \(!note \|\| !note\.cipher \|\| isLocked\(note\)\) return false;/);
+  assert.match(wire, /if \(note\) copyText\(copy\.parentElement\.querySelector\('code'\)\.textContent, refCopySource\(\)\);/);
+  assert.match(app, /document\.addEventListener\('copy', \(\) => \{ noteSensitiveCopy\(selectionCopySource\(\)\); \}\);/);
+  assert.match(slice(paneCode, 'function refCopySource() {', 'function selectionCopySource() {'), /return note && note\.cipher && !isLocked\(note\) \? true : NOT_FROM_NOTE;/);
   assert.match(render, /title: exists \? `Open "\$\{n\.target\}"` : \(ctx\.readOnly \? `No note called "\$\{n\.target\}" yet` : `Create "\$\{n\.target\}"`\),/);
 });
 
@@ -240,4 +240,60 @@ test('the markup: one static pane, hidden at first, empty, with its four buttons
   }
   assert.equal(html.split('<script src="js/core/refpane.js"></script>').length - 1, 1);
   assert.ok(html.indexOf('js/core/refpane.js') < html.indexOf('js/app.js'));
+});
+
+// ---- review findings ----------------------------------------------------------
+
+test('from the pane the CVSS calculator is read-only: Close and Copy only, and nothing is written into the editor\'s note', () => {
+  const wire = paneCode.slice(paneCode.indexOf('function wireRef() {'));
+  assert.match(wire, /if \(sev\) \{ cvssDialog\(sev\.dataset\.cvss, \{ readOnly: true, copyFrom: refCopySource\(\) \}\); return; \}/);
+  assert.equal(paneCode.split('cvssDialog(').length - 1, 1, 'the only way to the calculator from the pane');
+  const dlg = slice(app, 'async function cvssDialog(initial, { readOnly = false, copyFrom = false } = {}) {', '// Subnets ---');
+  assert.match(dlg, /const editable = readOnly !== true && isEditable\(active\(\)\);/, 'an explicit option, not where focus is');
+  // Every write action hangs on `editable`: the target in the editor, the submit button, and the write after the dialog.
+  assert.match(dlg, /let target = null;\n\s+if \(editable\) target = /);
+  assert.match(dlg, /const actions = \[\{ label: 'Close', value: null \}\];\n\s+if \(editable\) actions\.push\(\{ label: target \? 'Update in note' : 'Insert at cursor', submit: true, className: 'btn-primary' \}\);/);
+  assert.match(dlg, /const result = await promise;\n\s+if \(!result \|\| !editable\) return;/);
+  const writes = dlg.slice(dlg.indexOf('const result = await promise;'));
+  assert.equal((dlg.match(/replaceRange\(|insertText\(/g) || []).length, (writes.match(/replaceRange\(|insertText\(/g) || []).length, 'no write before that check');
+  assert.match(dlg, /copyText\(state\.vector, copyFrom\)/);
+  // The other dialog the pane can open, the larger view of an image, has no write action at all.
+  const image = slice(app, 'async function showImageDialog(note, id, from) {', 'function removeUnusedImages() {');
+  assert.doesNotMatch(image, /replaceRange|insertText|persistNow|markChanged|note\.body\s*=|S\.plain\.set|submit: true/);
+  assert.deepEqual([...image.matchAll(/label: '([^']+)'/g)].map((m) => m[1]), ['Copy description', 'Close']);
+  // Nothing else in the pane opens a dialog.
+  assert.deepEqual([...new Set([...paneCode.matchAll(/\b(showDialog|confirmDialog|[a-zA-Z]+Dialog)\(/g)].map((m) => m[1]))].sort(), ['cvssDialog', 'showImageDialog']);
+});
+
+test('narrow screens: while the pane covers the editor, the editor never gets focus', () => {
+  assert.ok(paneCode.includes("const refCoversEditor = () => paneLayout().ref === 'over';"));
+  // F6 keeps focus in the pane.
+  assert.match(slice(paneCode, 'function cycleRefFocus() {', '/** Where text copied from the pane'), /if \(paneLayout\(\)\.ref === 'none'\) return false;\n\s+if \(refCoversEditor\(\)\) \{ els\.refScroll\.focus\(\); return true; \}/);
+  // Closing the palette or the note chooser (Esc, a choice, a click outside) gives focus back to the pane.
+  const close = slice(app, 'function closePalette() {', 'function runPaletteItem(i) {');
+  const toPane = close.indexOf('if (refCoversEditor()) { if (!els.modal.open) els.refScroll.focus(); return; }');
+  assert.ok(toPane > close.indexOf('els.palette.close();') && toPane < close.indexOf('els.editor.focus();'), 'before the editor is ever focused');
+  const late = slice(app, "els.palette.addEventListener('close', () => {\n      if (!els.palette.open) S.pal.pick = null;", '    });');
+  assert.ok(late.indexOf('if (refCoversEditor()) return;') > 0 && late.indexOf('if (refCoversEditor()) return;') < late.indexOf('els.editor.focus();'));
+  // Every other path (a note opened from the list, a dialog that closes) is caught by one guard on the editor pane.
+  assert.match(paneCode, /els\.editorPane\.addEventListener\('focusin', \(\) => \{ if \(refCoversEditor\(\)\) els\.refScroll\.focus\(\); \}\);/);
+  // Esc in the covering pane closes it, and only then does the editor get focus.
+  assert.match(paneCode, /if \(paneLayout\(\)\.ref === 'over'\) closeRef\(\{ focus: true \}\);/);
+  assert.match(slice(paneCode, 'function closeRef(', '/** Draws the pane'), /dropRef\(\);[\s\S]*els\.editor\.focus\(\);/);
+});
+
+test('a copy says "encrypted" only when the text comes from an encrypted note', () => {
+  assert.ok(app.includes("const NOT_FROM_NOTE = 'plain';"));
+  const sensitive = slice(app, 'function noteSensitiveCopy(force = false) {', 'async function clearClipboardNow() {');
+  const known = sensitive.indexOf('if (force === NOT_FROM_NOTE) return false;');
+  const rule = sensitive.indexOf('if (force !== true && (!note || !note.cipher || isLocked(note))) return false;');
+  assert.ok(known > 0 && rule > known && sensitive.indexOf('clip.pending = true;') > rule, 'no clear and no message for a copy known to be plain');
+  assert.ok(known > sensitive.indexOf('if (!S.settings.clearClipboard) return false;'));
+  // The conservative rule stays for everything else: the note in the editor decides, and true forces.
+  assert.match(slice(app, 'function copyText(text, fromEncrypted = false) {', 'const CLIP_CLEAR_MS'), /\(\) => \{ if \(!noteSensitiveCopy\(fromEncrypted\)\) toast\('Copied to the clipboard\.'\); \},/);
+  assert.match(app, /if \(copy\) \{ copyText\(copy\.parentElement\.querySelector\('code'\)\.textContent\); return; \}/, 'the preview: the editor\'s note decides');
+  assert.match(app, /document\.addEventListener\('cut', \(\) => \{ noteSensitiveCopy\(\); \}\);/);
+  const source = slice(paneCode, 'function selectionCopySource() {', 'function wireRef() {');
+  assert.match(source, /if \(!node\) return false;\n\s+if \(refOpen\(\) && els\.refPane\.contains\(node\)\) return refCopySource\(\);\n\s+if \(els\.modal\.open && els\.modal\.classList\.contains\('hex'\) && els\.modal\.contains\(node\)\) return NOT_FROM_NOTE;\n\s+return false;/);
+  assert.match(app, /copyText\(alt, note\.cipher \? true : NOT_FROM_NOTE\);/, 'an image description: by the note the image is in');
 });

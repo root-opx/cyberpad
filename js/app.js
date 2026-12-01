@@ -3038,9 +3038,16 @@
     renderRef();
   }
 
-  /** F6: between the editor and the pane. Returns whether there was a pane to move to. */
+  /** The pane is over the editor (narrow screens): the editor cannot be seen, so it must never get focus. */
+  const refCoversEditor = () => paneLayout().ref === 'over';
+
+  /**
+   * F6: between the editor and the pane. Returns whether there was a pane to move to. While the pane covers the
+   * editor there is nowhere else to go: focus stays in (or comes back to) the pane.
+   */
   function cycleRefFocus() {
     if (paneLayout().ref === 'none') return false;
+    if (refCoversEditor()) { els.refScroll.focus(); return true; }
     if (els.refPane.contains(document.activeElement)) {
       if (isEditable(active()) && !els.editor.hidden) els.editor.focus();
       else if (isLocked(active())) els.unlockPass.focus();
@@ -3050,14 +3057,24 @@
     return true;
   }
 
-  /** A copy made with the keyboard or the menu: true when the selection is in the pane and its note is encrypted. */
-  function refCopyIsSensitive() {
-    if (!refOpen()) return false;
+  /** Where text copied from the pane comes from (see copyText): true for an unlocked encrypted note, else NOT_FROM_NOTE. */
+  function refCopySource() {
     const note = noteById(ref.id);
-    if (!note || !note.cipher || isLocked(note)) return false; // a locked note shows no text of its own
+    return note && note.cipher && !isLocked(note) ? true : NOT_FROM_NOTE; // a locked note shows no text of its own
+  }
+
+  /**
+   * Where a copy made with the keyboard or the menu comes from: true when the selection is in the pane and its
+   * note is encrypted; NOT_FROM_NOTE when it is in the pane of a plain note or in the hex view (text of a file),
+   * whatever note is in the editor; false for everything else (then the note in the editor decides).
+   */
+  function selectionCopySource() {
     const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
     const node = sel && sel.rangeCount ? sel.anchorNode : null;
-    return !!node && els.refPane.contains(node);
+    if (!node) return false;
+    if (refOpen() && els.refPane.contains(node)) return refCopySource();
+    if (els.modal.open && els.modal.classList.contains('hex') && els.modal.contains(node)) return NOT_FROM_NOTE;
+    return false;
   }
 
   function wireRef() {
@@ -3090,15 +3107,21 @@
       const copy = t.closest('button[data-copy]');
       if (copy) {
         const note = noteById(ref.id);
-        // From an encrypted note the clipboard is cleared afterwards, whichever note is open in the editor.
-        copyText(copy.parentElement.querySelector('code').textContent, !!(note && note.cipher));
+        // From an encrypted note the clipboard is cleared afterwards, whichever note is open in the editor; from
+        // a plain note it is not, and nothing says "encrypted", also while an encrypted note is in the editor.
+        if (note) copyText(copy.parentElement.querySelector('code').textContent, refCopySource());
         return;
       }
       const sev = t.closest('button[data-cvss]');
-      if (sev) { cvssDialog(sev.dataset.cvss); return; }
+      // Read-only: from the pane the calculator can only be looked at and copied from. It never writes into the
+      // note in the editor, which is another note. (The larger view of an image has no write action at all.)
+      if (sev) { cvssDialog(sev.dataset.cvss, { readOnly: true, copyFrom: refCopySource() }); return; }
       const pic = t.closest('button[data-image]');
       if (pic) showImageDialog(noteById(ref.id), pic.dataset.image, pic);
     });
+    // A last guard for the narrow layout, where the pane covers the editor: whatever asks for focus in the editor
+    // pane (opening a note from the list, a dialog closing), focus goes to the pane, so nothing is typed unseen.
+    els.editorPane.addEventListener('focusin', () => { if (refCoversEditor()) els.refScroll.focus(); });
   }
 
   function renderBacklinks(note) {
@@ -3486,7 +3509,8 @@
     });
     imageUrls.end(slot);
     imageUrls.sweep();
-    if (res === 'copy' && !appLocked()) copyText(alt, !!note.cipher);
+    // From an encrypted note the clipboard is cleared afterwards; from a plain one (also in the reference pane, with an encrypted note in the editor) it is not.
+    if (res === 'copy' && !appLocked()) copyText(alt, note.cipher ? true : NOT_FROM_NOTE);
   }
 
   /**
@@ -5234,6 +5258,8 @@
     S.paletteSel = null;
     S.pal.pick = null;
     els.palette.close();
+    // The reference pane covers the editor (narrow screens): focus goes back to the pane, never to the hidden editor.
+    if (refCoversEditor()) { if (!els.modal.open) els.refScroll.focus(); return; }
     if (sel && !els.modal.open && isEditable(active())) {
       els.editor.focus();
       restoreEditorSelection(sel);
@@ -6202,7 +6228,10 @@
     let loadSeq = 0;
     let noteText = null; // the text of "Open strings as a note", handed over when the dialog closes
     // Everything that comes from the file. drop() lets go of all of it.
-    const st = { bytes: null, name: '', sha: '', page: 0, rows: [], mark: null, findAt: null, strings: [], total: 0, listed: [], shown: 0, selected: null };
+    // `mark` ({ from, to }, file offsets) stays while the pages are turned, so a match that crosses a page boundary
+    // is marked on both pages. `findAt` is the last match; `anchor` is where the next search starts when there is none.
+    const st = { bytes: null, name: '', sha: '', page: 0, rows: [], mark: null, findAt: null, anchor: null, strings: [], total: 0, listed: [], shown: 0, selected: null };
+    let noteWarned = false; // "notes are not being saved" was said once for Open strings as a note
 
     const btn = (label, onClick, cls = 'chip') => {
       const b = h('button', { type: 'button', class: cls }, label);
@@ -6232,7 +6261,7 @@
     const sizeEl = h('dd');
     const typeEl = h('dd');
     const shaEl = h('code', { class: 'hex-sha' });
-    const shaCopy = btn('Copy', () => { if (st.sha) copyText(st.sha); });
+    const shaCopy = btn('Copy', () => { if (st.sha) copyText(st.sha, NOT_FROM_NOTE); });
     const info = h('dl', { class: 'hex-info', hidden: true },
       h('dt', null, 'File'), nameEl, h('dt', null, 'Size'), sizeEl, h('dt', null, 'Type'), typeEl,
       h('dt', null, 'SHA-256'), h('dd', null, shaEl, shaCopy));
@@ -6240,16 +6269,16 @@
     // -- hex --------------------------------------------------------------
     const grid = h('div', { class: 'hex-grid', tabindex: '0', role: 'group', 'aria-label': 'Bytes of the file: offset, hex and text' });
     const pos = h('span', { class: 'hex-pos' });
-    const first = btn('First', () => showPage(0));
-    const prev = btn('Previous', () => showPage(Math.max(0, st.page - HX.LIMITS.pageBytes)));
-    const next = btn('Next', () => showPage(st.page + HX.LIMITS.pageBytes));
-    const last = btn('Last', () => showPage(HX.lastPageStart(size())));
+    const first = btn('First', () => turnTo(0));
+    const prev = btn('Previous', () => turnTo(Math.max(0, st.page - HX.LIMITS.pageBytes)));
+    const next = btn('Next', () => turnTo(st.page + HX.LIMITS.pageBytes));
+    const last = btn('Last', () => turnTo(HX.lastPageStart(size())));
     const offInput = textInput({ id: 'hex-offset', maxlength: HX.LIMITS.offsetChars, placeholder: '4096 or 0x1000' });
     const modeSel = h('select', { id: 'hex-mode', 'aria-label': 'Find as' }, h('option', { value: 'text' }, 'Text'), h('option', { value: 'hex' }, 'Hex bytes'));
     const patInput = textInput({ id: 'hex-pattern', maxlength: HX.LIMITS.patternChars, placeholder: 'flag{ or de ad be ef' });
     const hexErr = h('p', { class: 'form-error', role: 'alert' });
     const hexPanel = h('div', { class: 'hex-panel' },
-      h('div', { class: 'hex-tools' }, first, prev, next, last, pos, btn('Copy page', () => { if (st.rows.length) copyText(HX.dumpText(st.rows)); })),
+      h('div', { class: 'hex-tools' }, first, prev, next, last, pos, btn('Copy page', () => { if (st.rows.length) copyText(HX.dumpText(st.rows), NOT_FROM_NOTE); })),
       h('div', { class: 'hex-tools' },
         field('Go to offset', offInput), btn('Go', () => goTo()),
         field('Find', patInput), modeSel, btn('Find next', () => find(1)), btn('Find previous', () => find(-1))),
@@ -6262,7 +6291,7 @@
     const strErr = h('p', { class: 'form-error', role: 'alert' });
     const strStatus = h('p', { class: 'ctf-status', role: 'status' });
     const selLabel = h('span', { class: 'hex-pos' });
-    const copySel = btn('Copy selected string', () => { if (st.selected) copyText(st.selected.text); });
+    const copySel = btn('Copy selected string', () => { if (st.selected) copyText(st.selected.text, NOT_FROM_NOTE); });
     const asNote = btn('Open strings as a note', () => openAsNote());
     const flagsBtn = btn('Flags', () => showFlags());
     const flagsBox = h('div', { class: 'result-list ctf-results hex-flags' });
@@ -6293,6 +6322,7 @@
       st.rows = [];
       st.mark = null;
       st.findAt = null;
+      st.anchor = null;
       st.strings = [];
       st.total = 0;
       st.listed = [];
@@ -6316,7 +6346,8 @@
       if (strings && st.bytes && !st.strings.length && !strStatus.textContent) listStrings();
     }
 
-    async function load(file) {
+    /** `said` is shown in the status line once the file is on screen (several files were dropped). */
+    async function load(file, said = '') {
       if (closed || appLocked() || !file) return;
       const seq = ++loadSeq;
       drop(); // another file was chosen: the bytes of the one before go first
@@ -6338,7 +6369,7 @@
         bytes = new Uint8Array(buf);
       } catch (err) {
         console.error('hex view read failed', errName(err)); // the kind of error only: never the name or the bytes
-        if (!closed && seq === loadSeq) status.textContent = 'That file could not be read.';
+        if (!closed && seq === loadSeq) status.textContent = 'That could not be read. If it is a folder, drop one file instead.';
         return;
       }
       let sha = '';
@@ -6350,14 +6381,15 @@
       // The dialog closed (a lock closes it) or another file was chosen while this one was read: it is not kept.
       if (closed || seq !== loadSeq || gen !== M.gen || appLocked()) return;
       st.bytes = bytes;
-      st.name = String(file.name).slice(0, HX.LIMITS.nameChars);
+      // The name as it may be shown: printable ASCII only, anything else written as \uXXXX, at most 200 characters.
+      st.name = HX.displayName(typeof file.name === 'string' ? file.name : '');
       st.sha = sha;
       nameEl.textContent = st.name; // as text
       sizeEl.textContent = HX.formatSize(bytes.length);
       typeEl.textContent = `${HX.detectType(bytes).name} (from the first bytes; the extension is not trusted)`;
       shaEl.textContent = sha || 'not available in this browser context';
       shaCopy.hidden = !sha;
-      status.textContent = '';
+      status.textContent = said;
       info.hidden = false;
       tabs.hidden = false;
       view.hidden = false;
@@ -6365,13 +6397,19 @@
       showPage(0);
     }
 
-    /** Draws the page that holds `offset`: at most 256 rows are in the page at any time. */
-    function showPage(offset, mark = null) {
+    /** A page button: the mark stays (it may go on over the page boundary), and the next search starts from the page on screen. */
+    function turnTo(offset) {
+      st.findAt = null;
+      st.anchor = null;
+      showPage(offset);
+    }
+
+    /** Draws the page that holds `offset`: at most 256 rows are in the page at any time. `mark` replaces the mark; without it the mark stays. */
+    function showPage(offset, mark = st.mark) {
       if (!st.bytes) return;
       hexErr.textContent = '';
       st.page = Math.min(HX.pageStart(offset), HX.lastPageStart(size()));
       st.mark = mark;
-      if (!mark) st.findAt = null; // moving by hand: the next search starts from the page on screen
       st.rows = HX.formatRows(st.bytes, st.page, HX.LIMITS.pageRows);
       let marked = null;
       grid.replaceChildren(...st.rows.map((row) => {
@@ -6404,6 +6442,7 @@
       if (!r.ok) { hexErr.textContent = r.error; return; }
       showPage(r.value, { from: r.value, to: r.value + 1 });
       st.findAt = null;
+      st.anchor = r.value;
     }
 
     function find(direction) {
@@ -6413,7 +6452,7 @@
       if (!r.ok) { hexErr.textContent = r.error; return; }
       let from;
       if (st.findAt !== null) from = st.findAt + direction; // the next one, also when it overlaps the last one
-      else if (st.mark) from = st.mark.from;
+      else if (st.anchor !== null) from = st.anchor;         // after Go to offset or a click on a string
       else from = direction === 1 ? st.page : Math.min(size(), st.page + HX.LIMITS.pageBytes) - 1;
       const at = HX.findBytes(st.bytes, r.value, from, direction); // one bounded pass over the bytes
       if (at < 0) {
@@ -6422,6 +6461,8 @@
       }
       showPage(at, { from: at, to: at + r.value.length });
       st.findAt = at;
+      // A match that goes on over the end of the page is marked there too: say so, since only its start is on screen.
+      if (at + r.value.length > st.page + HX.LIMITS.pageBytes) hexErr.textContent = 'This match goes on at the top of the next page, where it is marked too.';
     }
 
     function listStrings() {
@@ -6490,6 +6531,7 @@
       showTab('hex');
       showPage(s.offset, { from: s.offset, to: s.offset + s.text.length * (s.kind === 'utf16' ? 2 : 1) });
       st.findAt = null;
+      st.anchor = s.offset;
       grid.focus();
     }
 
@@ -6506,14 +6548,14 @@
           h('code', { class: 'flag-code' }, f.flag),
           h('span', { class: 'flag-via' }, FLAG_VIA[f.via] || 'decoded'),
           btn(`0x${HX.hexAddr(s.offset)}`, () => jumpTo(s)),
-          btn('Copy', () => copyText(f.flag))));
+          btn('Copy', () => copyText(f.flag, NOT_FROM_NOTE))));
       }
       const head = h('p', { class: 'ctf-status', role: 'status' }, rows.length ? `${plural(rows.length, 'flag')} found in the strings.` : NO_FLAGS);
       if (hidden) head.append(` ${plural(hidden, 'decoded flag')} with other than plain characters ${hidden === 1 ? 'is' : 'are'} not shown.`);
       flagsBox.replaceChildren(head, ...rows);
     }
 
-    /** A printable name only: a note is text the user keeps, and the file's name is not trusted to be plain. */
+    /** The name as the dialog shows it (HX.displayName: printable ASCII only), or "a file" for one without a name. */
     function noteHeader() {
       const name = HX.isPrintable(st.name) && st.name ? st.name : 'a file';
       return `Strings from ${name} (${HX.formatSize(size())}${st.sha ? `, SHA-256 ${st.sha}` : ''})\n`;
@@ -6523,6 +6565,17 @@
       if (!st.listed.length) return;
       const out = HX.stringsToText(st.listed, store.LIMITS.body, noteHeader());
       if (!out.included) { strErr.textContent = 'These strings do not fit in one note.'; return; }
+      // Everything that would stop the note is checked while the dialog, and the strings in it, are still here.
+      if (appLocked() || gen !== M.gen) return;
+      if (S.notes.length >= store.LIMITS.notes) {
+        strErr.textContent = `You have reached ${store.LIMITS.notes} notes, so no note was made. The strings are still here: delete a note, then try again.`;
+        return;
+      }
+      if (!S.storageOk && !noteWarned) {
+        noteWarned = true;
+        strErr.textContent = 'Notes are not being saved in this session: a note made now is lost when this window closes. Choose Open strings as a note again to make it anyway.';
+        return;
+      }
       noteText = out;
       if (finishCurrentDialog) finishCurrentDialog('note'); // the note is made once the dialog, and the file with it, is gone
     }
@@ -6548,20 +6601,38 @@
     flagsBtn.disabled = true;
     moreBtn.hidden = true;
 
-    const takeDrop = (file) => { dropBox.classList.remove('over'); load(file); };
-    const pending = showDialog({
-      title: 'View a file as hex',
-      className: 'wide hex',
-      sensitive: true, // the bytes of a file may be secrets: any lock closes the dialog and drops them
-      initialFocus: '#hex-choose',
-      body: [dropBox, status, info, tabs, view],
-      actions: [{ label: 'Close', value: null, className: 'btn-primary' }],
-      onSubmit: () => undefined, // nothing in this dialog is submitted
-    });
-    hexDrop = takeDrop;
-    const res = await pending;
-    closed = true;
-    if (hexDrop === takeDrop) hexDrop = null;
+    /** A drop anywhere in the window while the dialog is open: one file is looked at, the first of several, and never a folder. */
+    const takeDrop = (files, folder) => {
+      dropBox.classList.remove('over');
+      if (closed) return;
+      const list = Array.isArray(files) ? files : [];
+      if (folder === true) {
+        ++loadSeq; // a read that is under way is for a file the user has just replaced
+        drop();
+        status.textContent = 'That is a folder. Drop one file, or use Choose a file.';
+        return;
+      }
+      if (!list.length) { status.textContent = 'Nothing that can be read was dropped. Drop one file, or use Choose a file.'; return; }
+      load(list[0], list.length > 1 ? `${list.length} files were dropped: this is the first one. The others were not read.` : '');
+    };
+    let res = null;
+    try {
+      // From here to the end of the dialog a dropped file comes to takeDrop. Whatever happens (also an error while
+      // the dialog opens), the finally below gives drops back to the window, so a later drop is never swallowed.
+      hexDrop = takeDrop;
+      res = await showDialog({
+        title: 'View a file as hex',
+        className: 'wide hex',
+        sensitive: true, // the bytes of a file may be secrets: any lock closes the dialog and drops them
+        initialFocus: '#hex-choose',
+        body: [dropBox, status, info, tabs, view],
+        actions: [{ label: 'Close', value: null, className: 'btn-primary' }],
+        onSubmit: () => undefined, // nothing in this dialog is submitted
+      });
+    } finally {
+      closed = true;
+      if (hexDrop === takeDrop) hexDrop = null;
+    }
     const note = res === 'note' ? noteText : null;
     drop(); // closed by hand or by a lock: the bytes and everything made from them go
     if (!note || gen !== M.gen || appLocked()) return;
@@ -6678,8 +6749,12 @@
     return at < 0 ? null : { vector, start: at, end: at + vector.length };
   }
 
-  async function cvssDialog(initial) {
-    const editable = isEditable(active());
+  /**
+   * `readOnly`: the calculator opened for a vector that is not in the editor's note (the reference pane). It then
+   * has Close and Copy only, and nothing is written anywhere. `copyFrom` says where a copied vector comes from (see copyText).
+   */
+  async function cvssDialog(initial, { readOnly = false, copyFrom = false } = {}) {
+    const editable = readOnly !== true && isEditable(active());
     let target = null;
     if (editable) target = initial ? locateVector(initial) : vectorInEditor();
     const v4 = cvss.v4;
@@ -6783,7 +6858,7 @@
     }
 
     input.addEventListener('input', () => update(true));
-    copyBtn.addEventListener('click', () => { if (state && !err.textContent) copyText(state.vector); else input.focus(); });
+    copyBtn.addEventListener('click', () => { if (state && !err.textContent) copyText(state.vector, copyFrom); else input.focus(); });
 
     const actions = [{ label: 'Close', value: null }];
     if (editable) actions.push({ label: target ? 'Update in note' : 'Insert at cursor', submit: true, className: 'btn-primary' });
@@ -8264,7 +8339,15 @@
     return t;
   }
 
-  /** `fromEncrypted`: the text came from an encrypted note other than the open one, so the clipboard is cleared all the same. */
+  /** Said of a copy whose text is known not to come from an encrypted note: a plain note in the reference pane, or a file in the hex view. */
+  const NOT_FROM_NOTE = 'plain';
+
+  /**
+   * `fromEncrypted`: true when the text came from an encrypted note other than the open one, so the clipboard is
+   * cleared all the same; NOT_FROM_NOTE when it is known not to come from an encrypted note, so no clear is
+   * scheduled and nothing says "encrypted" even while an encrypted note is in the editor; false (the default): the
+   * note in the editor decides, which is the conservative rule for everything copied from the editor or its dialogs.
+   */
   function copyText(text, fromEncrypted = false) {
     if (!navigator.clipboard) { toast('Copying is not available here. Select the text and press Ctrl+C.', 'error'); return; }
     navigator.clipboard.writeText(text).then(
@@ -8285,6 +8368,7 @@
   function noteSensitiveCopy(force = false) {
     const note = active();
     if (!S.settings.clearClipboard) return false;
+    if (force === NOT_FROM_NOTE) return false; // known not to come from an encrypted note: no clear, and no such message
     if (force !== true && (!note || !note.cipher || isLocked(note))) return false; // only a literal true forces (never an Event)
     const first = !clip.pending;
     clip.pending = true;
@@ -8611,6 +8695,7 @@
       if (!els.palette.open) S.pal.pick = null; // a late event of an earlier close must not end a chooser opened since
       const sel = S.paletteSel;
       S.paletteSel = null;
+      if (refCoversEditor()) return; // closePalette has put focus in the pane; the hidden editor never gets it
       if (sel && !els.palette.open && !els.modal.open && isEditable(active())) {
         els.editor.focus();
         restoreEditorSelection(sel);
@@ -8647,7 +8732,13 @@
       els.dropzone.hidden = true;
       if (appLocked()) return; // nothing is imported into a locked page
       // The hex view is open: the file is looked at there, and is never imported as a note.
-      if (hexDrop) { hexDrop(e.dataTransfer.files[0]); return; }
+      if (hexDrop) {
+        // Whether the first thing dropped is a folder is asked here: it can only be asked while the drop is handled.
+        const item = e.dataTransfer.items && e.dataTransfer.items[0];
+        const entry = item && typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+        hexDrop([...e.dataTransfer.files], !!(entry && entry.isDirectory === true));
+        return;
+      }
       const dropped = [...e.dataTransfer.files];
       // On the editor a picture joins the open note; everything else, and every drop elsewhere, is imported as before.
       if (e.target instanceof Node && els.editorPane.contains(e.target)) { dropOnEditor(dropped); return; }
@@ -8683,7 +8774,7 @@
     });
     window.addEventListener('beforeprint', prepareForPrint);
     window.addEventListener('afterprint', afterPrint);
-    document.addEventListener('copy', () => { noteSensitiveCopy(refCopyIsSensitive()); }); // true only for a selection in an encrypted reference note
+    document.addEventListener('copy', () => { noteSensitiveCopy(selectionCopySource()); }); // where the selection is decides (see selectionCopySource)
     document.addEventListener('cut', () => { noteSensitiveCopy(); });
     window.addEventListener('focus', () => { if (clip.pending && !clip.timer) clearClipboardNow(); });
     narrow.addEventListener('change', () => { setDrawer(false); renderRef(); });

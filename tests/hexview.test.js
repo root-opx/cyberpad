@@ -592,7 +592,9 @@ test('parseOffset: negative, past the end, junk and an empty file are refused wi
 });
 
 test('parseMinLength: a whole number from 4 to 32 as typed', () => {
-  for (const [text, value] of [['4', 4], ['32', 32], ['10', 10], [' 8 ', 8], ['04', 4]]) assert.deepEqual(HX.parseMinLength(text), { ok: true, value });
+  for (const [text, value] of [['4', 4], ['32', 32], ['10', 10], [' 8 ', 8], ['\t20', 20]]) assert.deepEqual(HX.parseMinLength(text), { ok: true, value });
+  // A leading zero is refused whatever the length: "04" and "004" get the same answer.
+  for (const text of ['04', '004', '08', '010', '00', '0004']) assert.deepEqual(HX.parseMinLength(text), { ok: false, error: 'Use a whole number from 4 to 32.' }, text);
   for (const text of ['3', '33', '0', '', ' ', '-4', '4.0', '1e1', 'four', '4 4', '100', '0x8', '４', '8\n', ' 8']) {
     assert.deepEqual(HX.parseMinLength(text), { ok: false, error: 'Use a whole number from 4 to 32.' }, text);
   }
@@ -663,7 +665,7 @@ test('the dialog is sensitive, so any lock closes and empties it, and nothing op
 });
 
 test('the size is checked before the file is read, and again on what was read', () => {
-  const load = slice(dialog, 'async function load(file) {', '/** Draws the page');
+  const load = slice(dialog, 'async function load(file, said = \'\') {', '/** A page button');
   const check = load.indexOf('if (typeof file.size !== \'number\' || !(file.size <= HX.LIMITS.fileBytes)) {');
   const read = load.indexOf('await file.arrayBuffer()');
   assert.ok(check > 0 && read > check, 'the check comes first');
@@ -683,12 +685,12 @@ test('the bytes live in one place and are dropped on close, on a lock and when a
   assert.match(drop, /for \(const el of \[grid, list, flagsBox\]\) el\.replaceChildren\(\);/);
   assert.match(drop, /for \(const el of \[nameEl, sizeEl, typeEl, shaEl, pos, selLabel, hexErr, strErr, strStatus\]\) el\.textContent = '';/);
   // Another file: the previous bytes go before the new file is even measured.
-  assert.match(slice(dialog, 'async function load(file) {', '/** Draws the page'), /const seq = \+\+loadSeq;\n\s+drop\(\);[^\n]*\n[^\n]*\n\s+if \(typeof file\.size/);
+  assert.match(slice(dialog, 'async function load(file, said = \'\') {', '/** A page button'), /const seq = \+\+loadSeq;\n\s+drop\(\);[^\n]*\n[^\n]*\n\s+if \(typeof file\.size/);
   // A read that finishes after the dialog closed, after a lock, or after another file was chosen keeps nothing.
   assert.match(dialog, /if \(closed \|\| seq !== loadSeq \|\| gen !== M\.gen \|\| appLocked\(\)\) return;\n\s+st\.bytes = bytes;/);
   // Close (by hand or by a lock, both resolve the dialog): everything goes, and the drop target with it.
-  const end = dialog.slice(dialog.indexOf('const res = await pending;'));
-  assert.match(end, /^const res = await pending;\n\s+closed = true;\n\s+if \(hexDrop === takeDrop\) hexDrop = null;\n\s+const note = res === 'note' \? noteText : null;\n\s+drop\(\);/);
+  const end = dialog.slice(dialog.indexOf('} finally {\n      closed = true;'));
+  assert.match(end, /^\} finally \{\n\s+closed = true;\n\s+if \(hexDrop === takeDrop\) hexDrop = null;\n\s+\}\n\s+const note = res === 'note' \? noteText : null;\n\s+drop\(\);/);
   assert.match(end, /if \(!note \|\| gen !== M\.gen \|\| appLocked\(\)\) return;/, 'no note is made on a locked or cleared page');
   // Nothing of the file is kept outside the dialog's own object.
   assert.doesNotMatch(dialog, /\bS\.[a-zA-Z]+ = |localStorage|sessionStorage|persistNow|schedulePersist|platform\./);
@@ -702,7 +704,8 @@ test('no element receives a blob or data URL, and the file reaches the page only
   assert.deepEqual([...new Set(made)].sort(), ['button', 'code', 'dd', 'div', 'dl', 'dt', 'input', 'label', 'mark', 'option', 'p', 'select', 'span']);
   // The name is set as text, and what the grid and the list show comes from the module's rows and strings.
   assert.match(dialog, /nameEl\.textContent = st\.name;/);
-  assert.match(dialog, /st\.name = String\(file\.name\)\.slice\(0, HX\.LIMITS\.nameChars\);/);
+  assert.match(dialog, /st\.name = HX\.displayName\(typeof file\.name === 'string' \? file\.name : ''\);/);
+  assert.equal((dialog.match(/file\.name/g) || []).length, 2, 'the name is read in that one line and goes nowhere else');
   assert.match(dialog, /st\.rows = HX\.formatRows\(st\.bytes, st\.page, HX\.LIMITS\.pageRows\);/, 'one page of rows at a time');
   assert.match(dialog, /if \(!s \|\| !HX\.isPrintable\(f\.flag\)\) \{ hidden\+\+; continue; \}/, 'a decoded flag that is not plain ASCII is not shown');
   // Only the kind of an error is logged: never the file's name or its bytes.
@@ -734,7 +737,8 @@ test('the command is registered in Tools and in CTF, wrapped in an arrow functio
 test('a file dropped while the hex view is open goes to it and is never imported as a note', () => {
   const wire = slice(app, 'let dragDepth = 0;', "document.addEventListener('keydown', onGlobalKeydown);");
   const drop = slice(wire, "window.addEventListener('drop', (e) => {", '    });');
-  const toHex = drop.indexOf('if (hexDrop) { hexDrop(e.dataTransfer.files[0]); return; }');
+  const toHex = drop.indexOf('if (hexDrop) {');
+  assert.match(drop.slice(toHex, drop.indexOf('const dropped')), /hexDrop\(\[\.\.\.e\.dataTransfer\.files\], !!\(entry && entry\.isDirectory === true\)\);\n\s+return;\n\s+\}/);
   const toImport = drop.indexOf('importFiles(dropped);');
   assert.ok(toHex > 0 && toImport > toHex, 'the hex view is asked first, and its branch returns');
   assert.ok(drop.indexOf('if (appLocked()) return;') < toHex, 'a locked page takes no drop at all');
@@ -743,7 +747,6 @@ test('a file dropped while the hex view is open goes to it and is never imported
   assert.ok(drop.indexOf('dropOnEditor(dropped)') > toHex, 'a drop on the editor is routed only after the hex view was asked');
   assert.doesNotMatch(dialog, /importFiles|els\.fileInput|els\.hashFileInput/);
   assert.match(dialog, /hexDrop = takeDrop;/);
-  assert.match(dialog, /const takeDrop = \(file\) => \{ dropBox\.classList\.remove\('over'\); load\(file\); \};/);
 });
 
 test('hexview.js is loaded once, before app.js, and the grid is styled with classes and tokens only', () => {
@@ -756,4 +759,107 @@ test('hexview.js is loaded once, before app.js, and the grid is styled with clas
   assert.match(rules, /\.hex-grid \{[^}]*font-family: var\(--mono\);/);
   assert.doesNotMatch(rules, /#[0-9a-fA-F]{3,8}\b|rgb\(|url\(/, 'tokens only, and nothing is fetched');
   assert.match(rules, /\.modal\.hex \[hidden\] \{ display: none; \}/);
+});
+
+// ---- review findings ----------------------------------------------------------
+
+test('displayName: a plain name as it is, anything else with every other code point written out', () => {
+  assert.equal(HX.displayName('report (final) v2.docx'), 'report (final) v2.docx');
+  assert.equal(HX.displayName('a\\b.txt'), 'a\\b.txt', 'a backslash in a plain name stays');
+  assert.equal(HX.displayName(''), '');
+  // A right-to-left override that would show "evilexe.png": the name is shown in the order it is stored.
+  assert.equal(HX.displayName('evil‮gnp.exe'), 'evil\\u202egnp.exe');
+  assert.equal(HX.displayName('pay‍load.txt'), 'pay\\u200dload.txt', 'a zero-width joiner');
+  assert.equal(HX.displayName('a​⁠﻿b'), 'a\\u200b\\u2060\\ufeffb');
+  assert.equal(HX.displayName('x\ud800y'), 'x\\ud800y', 'a lone high surrogate');
+  assert.equal(HX.displayName('x\udc00'), 'x\\udc00', 'a lone low surrogate');
+  assert.equal(HX.displayName('\ud83d'), '\\ud83d');
+  assert.equal(HX.displayName('😀.png'), '\\u{1f600}.png');
+  assert.equal(HX.displayName('caffè.txt'), 'caff\\u00e8.txt');
+  assert.equal(HX.displayName('pаypal.exe'), 'p\\u0430ypal.exe', 'a Cyrillic look-alike');
+  assert.equal(HX.displayName('a\nb\tc\u0000d\u007f'), 'a\\u000ab\\u0009c\\u0000d\\u007f');
+  // Once anything is written out, a real backslash is too, so the result can be read only one way.
+  assert.equal(HX.displayName('a\\u202eb‮'), 'a\\u005cu202eb\\u202e');
+  assert.notEqual(HX.displayName('a\\u202eb‮'), HX.displayName('a‮b‮'));
+});
+
+test('displayName: at most 200 characters of the name, and the result says so; always printable ASCII', () => {
+  const long = HX.displayName('n'.repeat(300));
+  assert.equal(long, `${'n'.repeat(200)}... (the first 200 of 300 characters)`);
+  assert.equal(HX.displayName('n'.repeat(200)), 'n'.repeat(200), 'exactly 200 is not cut');
+  const wide = HX.displayName('‮'.repeat(300));
+  assert.equal(wide, `${'\\u202e'.repeat(200)}... (the first 200 of 300 characters)`);
+  assert.ok(wide.length < 1300, 'bounded');
+  // A pair cut in half by the limit is written as the half that is left.
+  assert.ok(HX.displayName(`${'a'.repeat(199)}😀`).startsWith(`${'a'.repeat(199)}\\ud83d... (`));
+  let x = 7;
+  for (let round = 0; round < 300; round++) {
+    let name = '';
+    const n = 1 + (x % 40);
+    for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) & 0x7fffffff; name += String.fromCharCode((x >> 8) & 0xffff); }
+    assert.match(HX.displayName(name), /^[\x20-\x7e]*$/);
+    assert.ok(HX.isPrintable(HX.displayName(name)));
+  }
+  for (const bad of HOSTILE.filter((v) => typeof v !== 'string')) assert.equal(HX.displayName(bad), '');
+});
+
+test('a match that crosses a page boundary is marked on both pages', () => {
+  const b = new Uint8Array(3 * 4096);
+  b.set(bytesOf('crossing'), 4096 - 3);
+  const at = HX.findBytes(b, pattern('crossing', 'text'), 0, 1);
+  assert.equal(at, 4093);
+  const mark = { from: at, to: at + 8 };
+  const parts = (page) => HX.formatRows(b, page, 256).map((row) => HX.rowParts(row, mark.from, mark.to).ascii[1]).join('');
+  assert.equal(parts(0), 'cro', 'the start, at the end of the first page');
+  assert.equal(parts(4096), 'ssing', 'the rest, at the top of the next page');
+  assert.equal(parts(8192), '', 'and nowhere else');
+  assert.equal(HX.formatRows(b, 0, 256).map((row) => HX.rowParts(row, mark.from, mark.to).hex[1]).join(''), '63 72 6f');
+  // The dialog keeps the mark while the pages are turned, and starts the next search from the page on screen.
+  assert.match(dialog, /function showPage\(offset, mark = st\.mark\) \{/);
+  assert.match(dialog, /function turnTo\(offset\) \{\n\s+st\.findAt = null;\n\s+st\.anchor = null;\n\s+showPage\(offset\);\n\s+\}/);
+  for (const name of ['First', 'Previous', 'Next', 'Last']) assert.match(dialog, new RegExp(`btn\\('${name}', \\(\\) => turnTo\\(`));
+  assert.match(dialog, /const p = mark \? HX\.rowParts\(row, mark\.from, mark\.to\) : HX\.rowParts\(row\);/);
+  assert.match(dialog, /if \(at \+ r\.value\.length > st\.page \+ HX\.LIMITS\.pageBytes\) hexErr\.textContent = 'This match goes on at the top of the next page, where it is marked too\.';/);
+  assert.match(slice(dialog, 'function drop() {', 'function showTab(which) {'), /st\.mark = null;\n\s+st\.findAt = null;\n\s+st\.anchor = null;/, 'another file starts without a mark');
+});
+
+test('Open strings as a note: what would stop the note is checked before the dialog closes, and said in the dialog', () => {
+  const fn = slice(dialog, 'function openAsNote() {', "input.addEventListener('change'");
+  const close = fn.indexOf("if (finishCurrentDialog) finishCurrentDialog('note');");
+  assert.ok(close > 0);
+  const before = fn.slice(0, close);
+  assert.match(before, /if \(appLocked\(\) \|\| gen !== M\.gen\) return;/);
+  assert.match(before, /if \(S\.notes\.length >= store\.LIMITS\.notes\) \{\n\s+strErr\.textContent = `You have reached \$\{store\.LIMITS\.notes\} notes, so no note was made\. The strings are still here: delete a note, then try again\.`;\n\s+return;\n\s+\}/);
+  assert.match(before, /if \(!S\.storageOk && !noteWarned\) \{\n\s+noteWarned = true;\n\s+strErr\.textContent = 'Notes are not being saved in this session:[^']*';\n\s+return;\n\s+\}/);
+  assert.equal(fn.split('finishCurrentDialog(').length - 1, 1, 'one way out, after every check');
+  // The same limit is what addNote itself refuses on, so the check here is the real one.
+  assert.match(slice(app, 'function addNote(body, caretPos, ','const n = store.createNote(body);'), /if \(S\.notes\.length >= store\.LIMITS\.notes\) \{/);
+});
+
+test('hexDrop is given back in a finally, so no failure can leave it set and swallow later drops', () => {
+  const tail = dialog.slice(dialog.indexOf('let res = null;'));
+  assert.match(tail, /^let res = null;\n\s+try \{\n(\s+\/\/[^\n]*\n)*\s+hexDrop = takeDrop;\n\s+res = await showDialog\(\{/);
+  assert.match(tail, /\}\);\n\s+\} finally \{\n\s+closed = true;\n\s+if \(hexDrop === takeDrop\) hexDrop = null;\n\s+\}/);
+  assert.equal((app.match(/hexDrop = /g) || []).length, 3, 'declared null, set inside the try, cleared in the finally');
+  assert.ok(tail.indexOf('hexDrop = takeDrop;') > tail.indexOf('try {') && tail.indexOf('hexDrop = takeDrop;') < tail.indexOf('} finally {'));
+});
+
+test('several files dropped on the hex view: the first is shown and the dialog says so; a folder gets a clear message', () => {
+  const take = slice(dialog, 'const takeDrop = (files, folder) => {', 'let res = null;');
+  assert.match(take, /if \(folder === true\) \{\n\s+\+\+loadSeq;[^\n]*\n\s+drop\(\);\n\s+status\.textContent = 'That is a folder\. Drop one file, or use Choose a file\.';\n\s+return;\n\s+\}/);
+  assert.match(take, /if \(!list\.length\) \{ status\.textContent = 'Nothing that can be read was dropped\.[^']*'; return; \}/);
+  assert.match(take, /load\(list\[0\], list\.length > 1 \? `\$\{list\.length\} files were dropped: this is the first one\. The others were not read\.` : ''\);/);
+  assert.equal(take.split('load(').length - 1, 1, 'one file is read, whatever was dropped');
+  const load = slice(dialog, 'async function load(file, said = \'\') {', '/** A page button');
+  assert.match(load, /status\.textContent = said;/, 'said once the file is on screen');
+  assert.match(load, /status\.textContent = 'That could not be read\. If it is a folder, drop one file instead\.';/, 'a folder the browser did not name as one');
+  // Whether it is a folder is asked while the drop is handled, from the browser's own entry, never from the name.
+  const wire = slice(app, "window.addEventListener('drop', (e) => {", 'const dropped = [...e.dataTransfer.files];');
+  assert.match(wire, /const item = e\.dataTransfer\.items && e\.dataTransfer\.items\[0\];\n\s+const entry = item && typeof item\.webkitGetAsEntry === 'function' \? item\.webkitGetAsEntry\(\) : null;/);
+});
+
+test('copies from the hex view are text of a file: they never say "Copied from an encrypted note"', () => {
+  const copies = [...dialog.matchAll(/copyText\(([^\n]*?)\)[;)]/g)].map((m) => m[1]);
+  assert.equal(copies.length, 4);
+  for (const c of copies) assert.match(c, /, NOT_FROM_NOTE$/, c);
 });

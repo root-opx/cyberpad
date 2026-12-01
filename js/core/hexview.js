@@ -333,6 +333,7 @@
     if (typeof text !== 'string') return bad(msg);
     const t = unpad(text);
     if (t.length < 1 || t.length > 2) return bad(msg);
+    if (t[0] === '0') return bad(msg); // no leading zero: "04" and "004" are both refused, like "0"
     let value = 0;
     for (let i = 0; i < t.length; i++) {
       const c = t.charCodeAt(i);
@@ -498,6 +499,33 @@
     return { text: lines.join('\n'), included, omitted: list.length - included };
   }
 
+  /**
+   * A file's name as it may be shown. A name of printable ASCII (0x20 to 0x7E) is shown as it is. In any other name
+   * every code point outside that range is written as \uXXXX (or \u{XXXXX} above U+FFFF), and a backslash as
+   * \, so a direction override, a zero-width character or a look-alike letter cannot disguise the name. Only
+   * the first 200 characters are shown, and the result says how long the name is. The result is printable ASCII.
+   */
+  function displayName(name) {
+    if (typeof name !== 'string') return '';
+    const cut = name.length > LIMITS.nameChars;
+    const part = cut ? name.slice(0, LIMITS.nameChars) : name;
+    let out = part;
+    if (!isPrintable(part)) {
+      out = '';
+      for (let i = 0; i < part.length; i++) {
+        let cp = part.charCodeAt(i);
+        if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < part.length) {
+          const lo = part.charCodeAt(i + 1);
+          if (lo >= 0xdc00 && lo <= 0xdfff) { cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00); i++; }
+        }
+        if (printable(cp) && cp !== 0x5c) out += String.fromCharCode(cp);
+        else if (cp > 0xffff) out += `\\u{${cp.toString(16)}}`;
+        else out += `\\u${cp.toString(16).padStart(4, '0')}`; // a lone surrogate too: as its own code unit
+      }
+    }
+    return cut ? `${out}... (the first ${LIMITS.nameChars} of ${name.length} characters)` : out;
+  }
+
   /** A size for people: "1,234 bytes (1.2 KB)". */
   function formatSize(n) {
     if (!isIndex(n)) return '';
@@ -512,6 +540,6 @@
     formatRows, rowParts, dumpText, pageStart, lastPageStart,
     detectType, isUtf8Text,
     parsePattern, parseOffset, parseMinLength, parseFilter,
-    findBytes, extractStrings, filterStrings, stringsToText, isPrintable, formatSize, hexAddr,
+    findBytes, extractStrings, filterStrings, stringsToText, isPrintable, displayName, formatSize, hexAddr,
   };
 });
