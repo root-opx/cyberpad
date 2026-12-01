@@ -1567,6 +1567,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 
 /* ---------- CVSS calculator ---------- */
 .modal.cvss .modal-body { max-height: min(42rem, 72vh); overflow-y: auto; }
+.cvss-version { margin-bottom: 0.7rem; }
 .cvss-vector-row { display: flex; gap: 0.5rem; margin-bottom: 0.3rem; }
 .cvss-input, .net-input {
   flex: 1;

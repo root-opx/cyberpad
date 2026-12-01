@@ -4238,7 +4238,7 @@
       C('Security', 'Hash a file', () => els.hashFileInput.click()),
       C('Security', 'Decode JWT', decodeJwtDialog, null, editable),
       C('Security', 'Convert timestamp', timestampDialog, null, editable),
-      C('Security', 'CVSS 3.1 calculator', () => cvssDialog()),
+      C('Security', 'CVSS calculator (3.1 and 4.0)', () => cvssDialog()),
       C('Security', 'Subnet calculator (IPv4 and IPv6)', subnetDialog),
       C('Security', 'Build pentest report from this folder…', () => pentestReportDialog(), null, !!(note && note.folder)),
       sx('Hex encode', 'hexEncode'),
@@ -5410,6 +5410,7 @@
   // CVSS -----------------------------------------------------------------
 
   const DEFAULT_CVSS = 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N';
+  const DEFAULT_CVSS4 = 'CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N';
 
   /** A vector in the selection, or on the caret's line, with its range in the note. */
   function vectorInEditor() {
@@ -5441,7 +5442,8 @@
     const editable = isEditable(active());
     let target = null;
     if (editable) target = initial ? locateVector(initial) : vectorInEditor();
-    const input = h('input', { type: 'text', class: 'cvss-input', maxlength: cvss.MAX_VECTOR, autocomplete: 'off', 'aria-label': 'CVSS vector' });
+    const v4 = cvss.v4;
+    const input = h('input', { type: 'text', class: 'cvss-input', maxlength: Math.max(cvss.MAX_VECTOR, v4.MAX_VECTOR), autocomplete: 'off', 'aria-label': 'CVSS vector' });
     input.spellcheck = false;
     input.value = initial || (target && target.vector) || DEFAULT_CVSS;
     const copyBtn = h('button', { type: 'button', class: 'chip' }, 'Copy');
@@ -5449,42 +5451,23 @@
     const scoreNum = h('span', { class: 'cvss-score-num' });
     const scoreSev = h('span', { class: 'sev' });
     const sub = h('span', { class: 'cvss-sub' });
+    const picker = h('div', { class: 'cvss-picker' });
     const radios = new Map();
+    const versionRadios = new Map();
     let state = null; // last valid result
+    let shown = ''; // the version whose metrics the picker shows: '3.1' (also for a 3.0 vector) or '4.0'
 
-    const update = (fromInput) => {
-      let r;
-      try {
-        r = cvss.calculate(input.value);
-      } catch (e) {
-        if (!(e instanceof cvss.CvssError)) throw e;
-        err.textContent = e.message;
-        return;
-      }
-      err.textContent = '';
-      state = r;
-      if (!fromInput) input.value = r.vector;
-      for (const [k, opts] of radios) {
-        const cur = Object.prototype.hasOwnProperty.call(r.metrics, k) ? r.metrics[k] : 'X';
-        for (const [val, el] of Object.entries(opts)) el.checked = val === cur;
-      }
-      scoreNum.textContent = r.base.toFixed(1);
-      scoreSev.textContent = r.baseSeverity;
-      scoreSev.className = `sev sev-${r.baseSeverity.toLowerCase()}`;
-      const extra = [`Impact ${r.impact.toFixed(1)}`, `Exploitability ${r.exploitability.toFixed(1)}`];
-      if (r.temporal !== null) extra.push(`Temporal ${r.temporal.toFixed(1)} ${r.temporalSeverity}`);
-      if (r.environmental !== null) extra.push(`Environmental ${r.environmental.toFixed(1)} ${r.environmentalSeverity}`);
-      sub.textContent = extra.join(', ');
-    };
+    const familyOf = (version) => (version === v4.VERSION ? v4.VERSION : '3.1');
+    const freshVector = (family) => (family === v4.VERSION ? DEFAULT_CVSS4 : DEFAULT_CVSS);
 
     const setMetric = (k, val) => {
-      const from = state || cvss.calculate(DEFAULT_CVSS);
+      const from = state || cvss.calculate(freshVector(shown));
       input.value = cvss.buildVector(from.version, { ...from.metrics, [k]: val });
       update(false);
     };
 
-    const fieldsets = (keys) => keys.map((k) => {
-      const def = cvss.METRICS[k];
+    const fieldsets = (defs, keys) => keys.map((k) => {
+      const def = defs[k];
       const opts = {};
       const row = h('div', { class: 'cvss-opts' });
       for (const [val, label] of Object.entries(def.values)) {
@@ -5497,28 +5480,83 @@
       return h('fieldset', { class: 'cvss-metric' }, h('legend', null, `${def.name} (${k})`), row);
     });
 
+    /** Rebuilds the metric picker for a version. The optional groups are folded unless the vector uses them. */
+    const showPicker = (family, metrics) => {
+      shown = family;
+      radios.clear();
+      const is4 = family === v4.VERSION;
+      const defs = is4 ? v4.METRICS : cvss.METRICS;
+      const group = (title, keys) => {
+        const d = h('details', { class: 'cvss-more' }, h('summary', null, title), h('div', { class: 'cvss-grid' }, fieldsets(defs, keys)));
+        d.open = keys.some((k) => Object.prototype.hasOwnProperty.call(metrics, k) && metrics[k] !== 'X');
+        return d;
+      };
+      const groups = is4
+        ? [group('Threat metrics', v4.THREAT), group('Environmental metrics', v4.ENVIRONMENTAL), group('Supplemental metrics', v4.SUPPLEMENTAL)]
+        : [group('Temporal metrics', cvss.TEMPORAL), group('Environmental metrics', cvss.ENVIRONMENTAL)];
+      picker.replaceChildren(h('div', { class: 'cvss-grid' }, fieldsets(defs, is4 ? v4.BASE : cvss.BASE)), ...groups);
+      for (const [f, radio] of versionRadios) radio.checked = f === family;
+    };
+
+    function update(fromInput) {
+      let r;
+      try {
+        r = cvss.calculate(input.value);
+      } catch (e) {
+        if (!(e instanceof cvss.CvssError)) throw e;
+        err.textContent = e.message;
+        return;
+      }
+      err.textContent = '';
+      state = r;
+      if (!fromInput) input.value = r.vector;
+      // A vector of the other version (typed, pasted or opened from a note) brings its own metrics.
+      if (familyOf(r.version) !== shown) showPicker(familyOf(r.version), r.metrics);
+      for (const [k, opts] of radios) {
+        const cur = Object.prototype.hasOwnProperty.call(r.metrics, k) ? r.metrics[k] : 'X';
+        for (const [val, el] of Object.entries(opts)) el.checked = val === cur;
+      }
+      scoreNum.textContent = r.base.toFixed(1);
+      scoreSev.textContent = r.baseSeverity;
+      scoreSev.className = `sev sev-${r.baseSeverity.toLowerCase()}`;
+      if (r.version === v4.VERSION) {
+        sub.textContent = `CVSS 4.0, ${r.nomenclature}`;
+        return;
+      }
+      const extra = [`Impact ${r.impact.toFixed(1)}`, `Exploitability ${r.exploitability.toFixed(1)}`];
+      if (r.temporal !== null) extra.push(`Temporal ${r.temporal.toFixed(1)} ${r.temporalSeverity}`);
+      if (r.environmental !== null) extra.push(`Environmental ${r.environmental.toFixed(1)} ${r.environmentalSeverity}`);
+      sub.textContent = extra.join(', ');
+    }
+
+    // The version choice. Choosing one starts a fresh vector of that version: the two metric sets do not convert.
+    const versionRow = h('div', { class: 'cvss-opts' });
+    for (const [family, label] of [['3.1', '3.1'], [v4.VERSION, '4.0']]) {
+      const radio = h('input', { type: 'radio', name: 'cvss-version', value: family });
+      radio.addEventListener('change', () => {
+        if (!radio.checked || family === shown) return;
+        input.value = freshVector(family);
+        update(false);
+      });
+      versionRadios.set(family, radio);
+      versionRow.append(h('label', { title: `CVSS ${label}` }, radio, h('span', null, label)));
+    }
+
     input.addEventListener('input', () => update(true));
     copyBtn.addEventListener('click', () => { if (state && !err.textContent) copyText(state.vector); else input.focus(); });
-
-    const definedIn = (keys) => keys.some((k) => new RegExp(`/${k}:[^X/]`).test(input.value));
-    const temporal = h('details', { class: 'cvss-more' }, h('summary', null, 'Temporal metrics'), h('div', { class: 'cvss-grid' }, fieldsets(cvss.TEMPORAL)));
-    const env = h('details', { class: 'cvss-more' }, h('summary', null, 'Environmental metrics'), h('div', { class: 'cvss-grid' }, fieldsets(cvss.ENVIRONMENTAL)));
-    temporal.open = definedIn(cvss.TEMPORAL);
-    env.open = definedIn(cvss.ENVIRONMENTAL);
 
     const actions = [{ label: 'Close', value: null }];
     if (editable) actions.push({ label: target ? 'Update in note' : 'Insert at cursor', submit: true, className: 'btn-primary' });
     const promise = showDialog({
-      title: 'CVSS 3.1 calculator',
+      title: 'CVSS calculator',
       className: 'wide cvss',
       initialFocus: '.cvss-input',
       body: [
+        h('fieldset', { class: 'cvss-metric cvss-version' }, h('legend', null, 'CVSS version'), versionRow),
         h('div', { class: 'cvss-vector-row' }, input, copyBtn),
         err,
         h('div', { class: 'cvss-score', 'aria-live': 'polite' }, scoreNum, scoreSev, sub),
-        h('div', { class: 'cvss-grid' }, fieldsets(cvss.BASE)),
-        temporal,
-        env,
+        picker,
       ],
       actions,
       onSubmit: () => {
@@ -5527,6 +5565,8 @@
       },
     });
     update(true);
+    // The text is not a valid vector: show the metrics of the version it names, so a pick starts a fresh one.
+    if (!shown) showPicker(input.value.trim().startsWith(v4.PREFIX) ? v4.VERSION : '3.1', {});
     const result = await promise;
     if (!result || !editable) return;
     if (target && els.editor.value.slice(target.start, target.end) === target.vector) {

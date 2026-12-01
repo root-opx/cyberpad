@@ -117,7 +117,8 @@
     cve: /CVE-\d{4}-\d{4,7}(?![\p{L}\p{N}])/iuy,
     cwe: /CWE-\d{1,5}(?![\p{L}\p{N}])/iuy,
     attack: /T(A?)\d{4}(?:\.\d{3})?(?![\p{L}\p{N}])/uy,
-    cvss: /CVSS:\d{1,2}\.\d{1,2}(?:\/[A-Z]{1,3}:[A-Z]){1,40}(?![\p{L}\p{N}:/])/uy,
+    // As cvss.findVectors: the second branch is the 3.x shape; only 4.0 has a metric with word values (U:Clear to U:Red).
+    cvss: /CVSS:(?:4\.0(?:\/U:(?:Clear|Green|Amber|Red)|\/[A-Z]{1,3}:[A-Z]){1,40}|\d{1,2}\.\d{1,2}(?:\/[A-Z]{1,3}:[A-Z]){1,40})(?![\p{L}\p{N}:/])/uy,
   };
 
   const ESCAPABLE = /[\\`*_~[\]()#=!|>-]/;

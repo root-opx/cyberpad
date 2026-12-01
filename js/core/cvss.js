@@ -2,18 +2,24 @@
  * CVSS v3.0 / v3.1 vector parsing and scoring (base, temporal, environmental),
  * following the FIRST specification. Vectors are validated strictly against an
  * allow-list of metrics and values; anything else is rejected, never repaired.
+ *
+ * This is also the shared entry point: parse, buildVector, calculate and
+ * findVectors hand CVSS 4.0 vectors to cvss4.js, so every caller gets 4.0.
  */
 (function (root, factory) {
   'use strict';
-  const mod = factory();
+  const deps = typeof module === 'object' && module.exports
+    ? { v4: require('./cvss4.js') }
+    : { v4: root.NP.cvss4 };
+  const mod = factory(deps);
   if (typeof module === 'object' && module.exports) module.exports = mod;
   else (root.NP = root.NP || {}).cvss = mod;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (deps) {
   'use strict';
 
-  class CvssError extends Error {
-    constructor(message) { super(message); this.name = 'CvssError'; }
-  }
+  const { v4 } = deps;
+  /** One error class for every version, so `instanceof cvss.CvssError` holds for 4.0 too. */
+  const CvssError = v4.CvssError;
 
   const MAX_VECTOR = 300;
   const MAX_FOUND = 50;
@@ -89,10 +95,11 @@
     if (typeof input !== 'string') throw new CvssError('The vector must be text.');
     const s = input.trim();
     if (!s) throw new CvssError('Enter a CVSS vector, for example CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H.');
+    // CVSS 4.0 has its own metrics, order rule and length limit. Surrounding white space is dropped as for 3.x.
+    if (s.startsWith(v4.PREFIX)) return v4.parse(s);
     if (s.length > MAX_VECTOR) throw new CvssError('That is too long to be a CVSS vector.');
     const head = /^CVSS:(\d{1,2}\.\d{1,2})\//.exec(s);
     if (!head) throw new CvssError('A CVSS vector starts with "CVSS:3.1/" or "CVSS:3.0/".');
-    if (head[1] === '4.0') throw new CvssError('CVSS 4.0 vectors are not supported yet. Only CVSS 3.0 and 3.1 can be scored.');
     if (!VERSIONS.includes(head[1])) throw new CvssError(`CVSS ${head[1]} is not supported. Use version 3.0 or 3.1.`);
     const metrics = Object.create(null);
     for (const part of s.slice(head[0].length).split('/')) {
@@ -112,6 +119,7 @@
 
   /** Canonical vector string. Optional metrics set to X (not defined) are left out. */
   function buildVector(version, metrics) {
+    if (version === v4.VERSION) return v4.buildVector(metrics);
     if (!VERSIONS.includes(version)) throw new CvssError(`CVSS ${String(version).slice(0, 10)} is not supported.`);
     const parts = [];
     for (const k of ORDER) {
@@ -126,8 +134,27 @@
     return `CVSS:${version}/${parts.join('/')}`;
   }
 
+  /**
+   * Scores a vector of any supported version. A 4.0 vector has one score: it is given as `score`, `severity` and
+   * `nomenclature` (CVSS-B, CVSS-BT, CVSS-BE, CVSS-BTE), and also as `base` and `baseSeverity` so callers that
+   * read those work unchanged; `temporal`, `environmental`, `impact` and `exploitability` are null for 4.0.
+   */
   function calculate(vector) {
     const { version, metrics: m } = parse(vector);
+    if (version === v4.VERSION) {
+      const r = v4.calculate(v4.buildVector(m));
+      return {
+        ...r,
+        base: r.score,
+        baseSeverity: r.severity,
+        impact: null,
+        exploitability: null,
+        temporal: null,
+        temporalSeverity: null,
+        environmental: null,
+        environmentalSeverity: null,
+      };
+    }
     const ru = version === '3.1' ? roundup31 : roundup30;
     const g = (k) => (hasOwn(m, k) ? m[k] : 'X');
 
@@ -175,14 +202,15 @@
   function findVectors(text) {
     const out = [];
     if (typeof text !== 'string') return out;
-    const re = /CVSS:\d{1,2}\.\d{1,2}(?:\/[A-Z]{1,3}:[A-Z]){1,40}/g;
+    // The second branch is the 3.x shape, unchanged. Only 4.0 has a metric with word values (U:Clear to U:Red).
+    const re = /CVSS:(?:4\.0(?:\/U:(?:Clear|Green|Amber|Red)|\/[A-Z]{1,3}:[A-Z]){1,40}|\d{1,2}\.\d{1,2}(?:\/[A-Z]{1,3}:[A-Z]){1,40})/g;
     let m;
     while ((m = re.exec(text)) && out.length < MAX_FOUND) out.push({ vector: m[0], index: m.index });
     return out;
   }
 
   return {
-    CvssError, METRICS, ORDER, BASE, TEMPORAL, ENVIRONMENTAL, VERSIONS, MAX_VECTOR,
+    CvssError, METRICS, ORDER, BASE, TEMPORAL, ENVIRONMENTAL, VERSIONS, MAX_VECTOR, v4,
     parse, buildVector, calculate, severity, findVectors, roundup31, roundup30,
   };
 });

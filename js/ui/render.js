@@ -50,7 +50,10 @@
       if (err instanceof cv.CvssError) return document.createTextNode(vector);
       throw err;
     }
-    const parts = [`CVSS ${r.version} base ${r.base} (${r.baseSeverity})`];
+    // CVSS 4.0 has one score, named by its nomenclature (CVSS-B, CVSS-BT, CVSS-BE, CVSS-BTE).
+    const parts = [r.version === '4.0'
+      ? `CVSS 4.0 score ${r.base.toFixed(1)} (${r.baseSeverity}), ${r.nomenclature}`
+      : `CVSS ${r.version} base ${r.base} (${r.baseSeverity})`];
     if (r.temporal !== null) parts.push(`temporal ${r.temporal} (${r.temporalSeverity})`);
     if (r.environmental !== null) parts.push(`environmental ${r.environmental} (${r.environmentalSeverity})`);
     return h('span', { class: 'cvss-ref' },

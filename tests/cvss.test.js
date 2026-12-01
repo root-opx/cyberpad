@@ -88,7 +88,8 @@ test('invalid vectors are rejected, never repaired', () => {
 test('error messages stay short and name the problem', () => {
   assert.throws(() => C.parse(V(`AV:N/${'Q'.repeat(200)}`)), (e) => e instanceof C.CvssError && e.message.length < 120);
   assert.throws(() => C.parse(V('AV:N/AC:L')), /Missing base metrics: PR, UI, S, C, I, A/);
-  assert.throws(() => C.parse(V('AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H', '4.0')), /4\.0 vectors are not supported/);
+  // CVSS 4.0 is scored now (tests/cvss4.test.js); 3.x metrics under the 4.0 prefix are still refused.
+  assert.throws(() => C.parse(V('AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H', '4.0')), /U is not a valid value for S \(Safety\)/);
 });
 
 test('findVectors locates vector-shaped strings with offsets and a cap', () => {
