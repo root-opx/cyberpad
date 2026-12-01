@@ -961,6 +961,29 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 
 .lock-icon { width: 2rem; height: 2rem; color: var(--hot); }
 
+/* The master unlock screen covers the whole window: above the app, the toasts and the boot screen, below the CRT overlay. */
+.masterlock {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  overflow: auto;
+  background: var(--void);
+  color: var(--ink);
+}
+
+.masterlock .lock-icon { fill: none; stroke: currentColor; stroke-width: 1.6; }
+.master-notice { padding: 0.5rem 0.7rem; border: 1px solid var(--warn); color: var(--warn); }
+.master-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.lock-card .master-hint { margin: 1rem 0 0; font-size: var(--fs-xs); }
+.masterlock[data-mode="locking"] .form-error { display: none; }
+
+.st-vault { color: var(--cool); }
+.modal-body .master-points { margin: 0 0 0.9rem; padding-left: 1.1rem; font-size: var(--fs-s); }
+.modal-body .master-points li { margin-bottom: 0.3rem; }
+
 .field { display: grid; gap: 0.3rem; margin-bottom: 0.75rem; font-size: var(--fs-s); color: var(--dim); }
 
 .field input, .field select {

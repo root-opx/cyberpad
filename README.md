@@ -144,6 +144,22 @@ Then open http://localhost:8787.
 - **New encrypted credentials note** (palette, Insert, or `/credentials`) asks for a passphrase and creates an encrypted note with a table for system, username, password, URL and notes. The note is encrypted before it is saved. Typed in an unlocked encrypted note, `/credentials` inserts the table at the cursor.
 - A forgotten passphrase cannot be recovered.
 
+**Master passphrase (the whole notes file)**
+
+Encrypting notes one by one leaves the rest in plain text: the other notes, every title, folder names, script languages, version history and settings. A master passphrase encrypts all of it as one blob. It is optional and off by default.
+
+- **Set master passphrase…** (palette, Vault) asks for a new passphrase twice, at least 12 characters. From then on what CyberPad stores (`notes.json` and `notes.json.bak` on the desktop, the storage entry in a browser) is a small JSON envelope, `{ "app": "cyberpad-vault", "v": 1, "kdf": "PBKDF2-SHA256", "iter": 600000, "salt": …, "iv": …, "data": … }`, where `data` is the usual state under AES-256-GCM. It is the same encryption as for a note, with its own label, so a note or a backup can never be opened as the notes file or the other way round. Every save uses a fresh IV.
+- **A forgotten master passphrase cannot be recovered, and every note is lost with it.** Export an encrypted backup first; the dialog has a button for it.
+- At start CyberPad shows only an unlock screen: the app name and one passphrase field. No note list, no note name in the window title, no palette and no shortcuts until it opens. A wrong passphrase and damaged data give the same message, and repeated failures have to wait, as for a note. Files handed over by "Open with" meanwhile open after the unlock.
+- It locks again like encrypted notes do: after the idle time, when the window is hidden or minimised (if that setting is on), with `Alt+L` (also while a dialog or the palette is open) and with **Lock CyberPad now**. Locking saves the encrypted state and then reloads the page, so nothing stays in memory that the page can reach: note text, keys, history, the undo for a delete, search results, the preview and open dialogs all go. The boot animation is skipped on that reload.
+- If that last save fails (disk full, storage full), the page is not reloaded, because that would lose the changes. The unlock screen covers the window with "Your latest changes are not saved yet" and **Try again**; the notes, the keys and everything on screen are cleared, and only the encrypted copy of the latest state is kept in memory until the save succeeds or you unlock again.
+- A note with its own passphrase stays encrypted inside the encrypted file and still asks for its own passphrase after the master unlock.
+- **Change master passphrase…** and **Remove master passphrase…** ask for the current one. Removing also asks you to confirm that notes are stored in plain text again. Each change is saved twice, so the desktop's backup copy is in the new form too, and takes effect only once the first of those saves is written: if it fails, nothing changes and a message says so. If only the second fails, the change is in effect, the message says that the backup copy is still in the old form, and the next save replaces it.
+- While it is on, the status bar shows **Vault on**, saves are encrypted before they are written ("Saved" appears only after the encrypted copy is stored), and **Export backup of all notes** asks before it writes a plain-text file. **Export encrypted backup** is the one to use. The encrypted text is about a third larger than the plain one, so storage fills up sooner.
+- What stays outside the encrypted blob: the theme name (so the unlock screen has the right colours), the window size and position, the diagnostics log (never note content) and, on the desktop, `links.json` with the paths of your linked files. **Linked files themselves stay plain files on disk.**
+- Copies made earlier are not rewritten: `notes.unreadable-…` files in the data folder (the browser version can delete its own kept copies from the dialog), exported backups and PDFs. The plain copy stored until then may still be recoverable from the disk with forensic tools; disk encryption (BitLocker) is the protection for that.
+- A vault envelope is not a backup format and cannot be imported. To move between browser and desktop, use an encrypted backup.
+
 **Security tools** (palette group "Security")
 - **Extract IOCs** (`Alt+I`) pulls URLs, domains, IPv4/IPv6 addresses, emails, MD5/SHA-1/SHA-256/SHA-512 hashes, CVE IDs, and MITRE ATT&CK technique IDs out of the selection or the whole note. It reads defanged text too (`hxxp`, `[.]`, `[@]`, `[dot]`), removes duplicates, and filters out file names like `notes.md` that look like domains. You can copy each value, download the list as CSV, or open it as a new note. Output is defanged by default.
 - **Defang IOCs** / **Refang IOCs** make indicators safe to paste into tickets and chat, or turn them back into live values. Undo works as usual.
@@ -218,7 +234,7 @@ Then open http://localhost:8787.
 | `Ctrl+F` / `Ctrl+H` | Find / find and replace (with regex and case options) |
 | `F3` / `Shift+F3` | Next / previous match |
 | `Alt+Z` | Zen mode |
-| `Alt+L` | Lock encrypted notes |
+| `Alt+L` | Lock encrypted notes, or all of CyberPad when a master passphrase is set |
 | `Delete` | Delete the focused note in the list |
 | `Ctrl+Z` in the note list | Undo the last delete |
 | `Alt+I` | Extract IOCs |
@@ -303,13 +319,15 @@ They live in `%LOCALAPPDATA%\CyberPad` (paste it into Explorer's address bar). T
 | `cyberpad.log`, `cyberpad.log.1` | diagnostics log: UTC time, message type, rejection reason or error type name, never note content. When it reaches 256 KB it becomes `cyberpad.log.1` (replacing the older one) and a new log starts, so the two stay around half a megabyte. |
 | `WebView2\` | the web engine's own profile |
 
-**Unencrypted notes are plain text in `notes.json`.** Anyone who can read your Windows profile or the disk can read them. Encrypt anything sensitive, and consider BitLocker for the disk. Encrypted notes are stored as ciphertext only.
+**Unencrypted notes are plain text in `notes.json`**, unless a master passphrase is set (see Encryption): then `notes.json` and `notes.json.bak` hold one encrypted envelope and no note text. Without one, anyone who can read your Windows profile or the disk can read them. Encrypt anything sensitive, and consider BitLocker for the disk. Encrypted notes are stored as ciphertext only.
 
 ## Where your data lives
 
 **Browser version.** Notes are stored in your browser's `localStorage` on this device. Nothing ever leaves it: the Content Security Policy blocks all network connections. The theme name is also kept in `localStorage` under `cyberpad.theme`, so the page can start in the right colours.
 
-- **Unencrypted notes are stored as plain text.** Anyone with access to this browser profile can read them. Encrypt anything sensitive.
+- **Unencrypted notes are stored as plain text**, unless a master passphrase is set. Anyone with access to this browser profile can read them. Encrypt anything sensitive.
+- With a master passphrase, a lock reloads the page and leaves one marker in `sessionStorage` (`cyberpad.skipBoot`, the value `1` or `clip`) so the next start skips the boot animation and, for `clip`, finishes clearing the clipboard. It never holds anything of your notes and is removed when it is read.
+- With a master passphrase, a tab closed in the fraction of a second between a keystroke and its encrypted save can lose that keystroke; the page saves when it is hidden and asks before closing while a save is running.
 - When you open the app from `file://`, Chromium shares one storage area between all local HTML files. Serving it from `localhost`, as shown above, gives it a storage area of its own.
 - Clearing site data deletes your notes, so export a backup now and then.
 
@@ -327,6 +345,8 @@ They live in `%LOCALAPPDATA%\CyberPad` (paste it into Explorer's address bar). T
 - CVSS vectors are checked against an allow-list of metrics and values. Unknown metrics, duplicates, bad values, missing base metrics, and vectors over 300 characters are rejected with a specific message, never repaired.
 - Reference links are built from fixed URL templates. The ID must match its full pattern (for example `CVE-` plus a 4-digit year and 4 to 7 digits), so note text cannot change the host or path. Links never nest inside other links.
 - Encrypted backups use a different AES-GCM associated-data label from notes, so a backup ciphertext can never be opened as a note or the other way round. A file that claims to be an encrypted backup but fails validation is reported as damaged and never imported as text. After decryption, the contents go through the same field-by-field backup validation as a plain backup.
+- **Master passphrase.** The stored state is sealed with AES-256-GCM under a key from PBKDF2-SHA256 (600,000 iterations, a random 16-byte salt per key, a random 12-byte IV per save) and its own associated-data label, `cyberpad:state:v1`. The key is a non-extractable `CryptoKey` held in one place in memory while unlocked; the passphrase is never stored or logged. The envelope is validated strictly before any key is derived: exactly seven own fields, the version, the KDF name, iterations between 100,000 and 5,000,000 (a hostile file cannot ask for billions), Base64 fields of the right length, and the size limit. A text that claims to be a vault and fails validation is unreadable and is kept aside, never read as notes; the decrypted text is validated field by field like any stored copy and is never logged or kept aside. Nothing in plain text is written while it is on: every save goes through one queue that encrypts first (one save at a time, the newest state wins), and a failed save never replaces the last good copy. While locked nothing of the state is in the page, the window title, a message or the log.
+- **What a master passphrase does not protect against.** Someone who can change files in your profile while CyberPad is closed can replace the encrypted file with a plain one; CyberPad then starts without asking, and the missing **Vault on** mark is the only sign (nothing stored next to the file could prevent it, since the same person could change that too). Malware running as you while CyberPad is unlocked. A weak passphrase: everything runs on your machine, so the only brake on guessing is the slow key derivation (the waiting time after wrong attempts is reset by reloading the page). Memory that left the page: crash dumps and the Windows page file, as below.
 - The subnet calculator rejects ambiguous input instead of guessing: no leading zeros in IPv4 octets (which some tools read as octal), no hex or short IPv4 forms, only contiguous netmasks, and no IPv6 zone IDs.
 - MD5 is not offered: Web Crypto does not provide it and the app does not ship its own crypto. SHA-1 is offered only for matching against existing threat intel.
 - Folder names are validated: 1 to 40 characters, no `/`, `\`, control characters, or invisible and text-direction characters, and at most 100 folders. This also refuses emoji built with a joiner (such as family or profession emoji) and the zero-width non-joiner some scripts use. They are stored in plain text, also for encrypted notes.
@@ -350,7 +370,7 @@ They live in `%LOCALAPPDATA%\CyberPad` (paste it into Explorer's address bar). T
 - **External links.** A clicked link opens in the default browser only if it is a well-formed `http`, `https`, or `mailto` URL. `file:`, `javascript:`, `ms-settings:`, UNC paths, and every other scheme are ignored.
 - **Crash-safe storage.** Saves are atomic with a kept backup, and unreadable files are renamed, never deleted. The app and its host make no network requests and send no telemetry. The WebView2 runtime is Microsoft's own component and follows Microsoft's and Windows' settings for diagnostic data, which CyberPad does not control. The only runtime NuGet dependency is `Microsoft.Web.WebView2`; `Microsoft.NET.ILLink.Tasks` is a build-time package, and the published exe bundles the .NET runtime. Every build audits the NuGet packages in the lock files for known vulnerabilities, and fails if the audit finds any or cannot complete.
 - **Installer.** Setup and uninstall run per user, with no administrator rights, no network access and no command shell (CyberPad.exe and the uninstaller's temp copy are started directly by full path). The chosen folder is validated before anything is written, and again when the files are copied (inside the user's own profile, not a shared, Startup, temp or system folder, not the notes folder, no link, no `%`). The payload is unpacked with every entry name checked to stay inside the install folder, and with limits of 2,000 files and 1 GB. Uninstall deletes only files listed in `install.manifest` (itself limited to 2,000 paths and 256 KB), each checked to be inside the install folder, and removes a folder only when it is empty; it never deletes an install folder recursively. The notes folder is a fixed path, checked not to be a link, and is deleted only after a second confirmation; links inside it are removed, not followed. Only the two registry keys named above are written, both under the current user. The setup file and the uninstaller are unsigned. Both programs load no library of their own from disk: the install logic is compiled into each exe, so a DLL placed beside the setup file is never used. Run the setup file from a folder that holds only files you put there: like every .NET Framework program, it reads a .config file with its own name from its folder.
-- **Not covered:** the exe is unsigned, and the notes file is not encrypted as a whole (see above). WebView2 crash dumps under `%LOCALAPPDATA%\CyberPad\WebView2` can contain memory from the page, including the text of unlocked encrypted notes.
+- **Not covered:** the exe is unsigned, and the notes file is encrypted as a whole only when you set a master passphrase (see Encryption). WebView2 crash dumps under `%LOCALAPPDATA%\CyberPad\WebView2` and the Windows page file can contain memory from the unlocked page, including the text of unlocked encrypted notes and, with a master passphrase, of every note.
 
 ## Development
 
@@ -358,7 +378,7 @@ They live in `%LOCALAPPDATA%\CyberPad` (paste it into Explorer's address bar). T
 npm test
 ```
 
-The tests use Node's built-in test runner (Node 18+) and cover the calculator, Markdown parser, text tools, vault, store, security tools, CVSS scoring (checked against reference scores), the subnet calculator, the script-mode indentation and line-editing rules, the syntax-colouring tokenizer and bracket matching, the CTF helpers (codecs, decoding search, flag finder, templates, report), the pentest report (finding parser, severity allow-list, ordering, both languages, limits, the details check), the file-type table and the check that the page and the desktop host list the same file types, and the `index.html` checks (the early-theme script, the exact Content-Security-Policy, no inline script or style attribute), including negative cases such as injection payloads, tampered ciphertext, bad imports, and prototype pollution.
+The tests use Node's built-in test runner (Node 18+) and cover the calculator, Markdown parser, text tools, vault, store, security tools, CVSS scoring (checked against reference scores), the subnet calculator, the script-mode indentation and line-editing rules, the syntax-colouring tokenizer and bracket matching, the CTF helpers (codecs, decoding search, flag finder, templates, report), the pentest report (finding parser, severity allow-list, ordering, both languages, limits, the details check), the file-type table and the check that the page and the desktop host list the same file types, the `index.html` checks (the early-theme script, the exact Content-Security-Policy, no inline script or style attribute), and the master passphrase (the vault envelope and its strict validation, the choice between main and backup copy, a round trip through the real encryption, the save queue under adversarial interleavings, the all-or-nothing change of the key, and static checks on the page code: nothing secret in a log line, the unlock screen built from text, `Alt+L` before the dialog checks, the order of the lock path, every write to storage), including negative cases such as injection payloads, tampered ciphertext, bad imports, and prototype pollution.
 
 **Desktop app.** You need the .NET 8 SDK, Node 18+, and the .NET Framework 4.7.1 targeting pack (an optional Visual Studio Installer component, or Microsoft's standalone 4.7.1 Developer Pack) for the two small setup and uninstall programs, which run on the .NET Framework that is part of Windows 10 and 11. No extra package is used.
 
@@ -397,6 +417,19 @@ Manual checks for the desktop app:
 - Kill `CyberPad.exe` while typing: the last save is intact on the next start.
 - Hold `notes.json` open in PowerShell (`$f = [IO.File]::Open("$env:LOCALAPPDATA\CyberPad\notes.json", 'Open', 'ReadWrite', 'None')`), type something, and close the window: the app asks before closing without saving, and **No** keeps it open. Run `$f.Dispose()` afterwards.
 - Minimize with an unlocked encrypted note: it is locked when you restore the window.
+- Master passphrase:
+  - Set a master passphrase, close and reopen: only the unlock screen shows, and the window title shows no note name.
+  - Open `notes.json` and `notes.json.bak` in a text editor: both are an envelope (`"app":"cyberpad-vault"`), with no note text.
+  - Wrong passphrase: refused, with a wait after several tries. Right passphrase: everything is back, including folders, history and settings.
+  - Minimise with lock-when-hidden on: the unlock screen is there when you restore, without the boot animation. Leave it idle: same. Press `Alt+L` with a dialog open, and with the palette open: same.
+  - With a note that has its own passphrase: after the master unlock it is still locked and asks for its own passphrase.
+  - Change the passphrase and reopen with the new one; the old one is refused.
+  - Remove the master passphrase: `notes.json` and `notes.json.bak` are plain JSON again.
+  - Fill the disk or make the data folder read-only, then lock: the unlock screen shows "Your latest changes are not saved yet" and **Try again**; unlocking there brings the notes back, and nothing is lost after the disk has room again.
+  - With a save failing, try to set, change and remove the master passphrase: each says that nothing changed, and the file on disk is as it was.
+  - "Open with" a `.md` file while the unlock screen shows: the file opens after the unlock.
+  - The status bar shows **Vault on** only while a master passphrase is set, in every theme; the unlock screen has the colours of the last theme.
+  - Copy from an unlocked encrypted note, switch to another app so CyberPad locks while hidden, and come back: the clipboard is cleared.
 - Export note as PDF opens the print dialog, and Save as PDF gives a readable file with dark text on white.
 - Move a note into a folder, close the app and reopen it: the folder and its closed or open state are kept.
 - Delete a linked note and undo: the note returns still linked. Delete it again and wait: the file is still on disk.
@@ -453,7 +486,8 @@ js/core/            pure logic, also loaded by Node tests
   markdown.js       Markdown to syntax tree, URL allow-list
   texttools.js      stats, tags, links, transforms, slash commands, fuzzy match, palette sections, selection formatting
   vault.js          PBKDF2 + AES-GCM via Web Crypto
-  store.js          data model, validation, backup and import checks, the file-type table
+  store.js          data model, validation, backup and import checks, the file-type table, the vault envelope
+  savequeue.js      one save at a time (encrypt, then write), and the all-or-nothing change of the master key
   secops.js         IOC extraction, defang, secret scanning, decoders, hashing
   cvss.js           CVSS 3.0/3.1 parsing and scoring
   pentest.js        pentest report: finding parser, severity, details check and report builder
