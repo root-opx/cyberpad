@@ -6,6 +6,12 @@
       "runtimeExecutable": "python",
       "runtimeArgs": ["-m", "http.server", "8787", "--bind", "127.0.0.1"],
       "port": 8787
+    },
+    {
+      "name": "cyberpad-test",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8799", "--bind", "127.0.0.1"],
+      "port": 8799
     }
   ]
 }
