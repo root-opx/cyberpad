@@ -18,13 +18,39 @@
 
   const RE = {
     fence: /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]{0,30})\s*$/,
-    heading: /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/,
     hr: /^\s{0,3}([-*_])(\s*\1){2,}\s*$/,
     quote: /^\s{0,3}>\s?(.*)$/,
     ul: /^(\s*)([-*+])\s+(\[([ xX])\](?:\s+|$))?(.*)$/,
     ol: /^(\s*)(\d{1,9})[.)]\s+(\[([ xX])\](?:\s+|$))?(.*)$/,
     tableSep: /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/,
   };
+
+  const WS = /\s/;
+  const LINE_END = /[\n\r\u2028\u2029]/;
+
+  /**
+   * A heading line: up to 3 white-space characters, 1 to 6 `#`, white space, the text, then optional closing `#`s.
+   * Returns [whole line, hashes, text] or null. Written as loops: the pattern it replaces,
+   * /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/, takes cubic time on a long run of spaces inside the text.
+   */
+  function matchHeading(line) {
+    const n = line.length;
+    let i = 0;
+    while (i < n && i < 4 && WS.test(line[i])) i++;
+    if (i > 3) return null;
+    const h0 = i;
+    while (i < n && line[i] === '#') i++;
+    const hashes = i - h0;
+    if (hashes < 1 || hashes > 6 || i >= n || !WS.test(line[i])) return null;
+    while (i < n && WS.test(line[i])) i++;
+    let end = n;
+    while (end > i && WS.test(line[end - 1])) end--;
+    while (end > i && line[end - 1] === '#') end--;
+    while (end > i && WS.test(line[end - 1])) end--;
+    const text = line.slice(i, end);
+    if (LINE_END.test(text)) return null;
+    return [line, line.slice(h0, h0 + hashes), text];
+  }
 
   /** Allow only http(s) and mailto links. Returns a normalized href or null. */
   function safeUrl(raw) {
@@ -219,7 +245,7 @@
 
   function startsBlock(lines, i) {
     const line = lines[i];
-    return RE.fence.test(line) || RE.heading.test(line) || RE.hr.test(line) || RE.quote.test(line)
+    return RE.fence.test(line) || matchHeading(line) !== null || RE.hr.test(line) || RE.quote.test(line)
       || RE.ul.test(line) || RE.ol.test(line) || isTableStart(lines, i);
   }
 
@@ -248,7 +274,7 @@
         continue;
       }
 
-      if ((m = RE.heading.exec(line))) {
+      if ((m = matchHeading(line))) {
         blocks.push({ type: 'heading', level: m[1].length, children: inline(m[2]), line: offset + i });
         i++;
         continue;
