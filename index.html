@@ -111,6 +111,20 @@
           <article id="preview" class="preview"></article>
           <nav id="backlinks" class="backlinks" aria-label="Notes that link here"></nav>
         </section>
+        <section class="pane pane-ref" id="ref-pane" aria-label="Reference note" hidden>
+          <header class="ref-head">
+            <h2 class="ref-title" id="ref-title"></h2>
+            <div class="ref-actions">
+              <button type="button" class="chip" id="ref-source" aria-pressed="false" title="Show the plain text of the note">Source</button>
+              <button type="button" class="chip" id="ref-swap" title="Edit this note and show the other one here">Swap</button>
+              <button type="button" class="chip" id="ref-change" title="Show another note here">Change…</button>
+              <button type="button" class="chip" id="ref-close" title="Close the reference note (Esc)">Close</button>
+            </div>
+          </header>
+          <div class="ref-scroll" id="ref-scroll" tabindex="0" role="group" aria-labelledby="ref-title">
+            <article id="ref-body" class="preview ref-body"></article>
+          </div>
+        </section>
       </div>
     </main>
 
@@ -195,6 +209,7 @@
   <script src="js/core/cvss.js"></script>
   <script src="js/core/pentest.js"></script>
   <script src="js/core/netcalc.js"></script>
+  <script src="js/core/refpane.js"></script>
   <script src="js/ui/dom.js"></script>
   <script src="js/ui/render.js"></script>
   <script src="js/ui/caret.js"></script>

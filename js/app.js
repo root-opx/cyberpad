@@ -33,6 +33,8 @@
     masterLock: $('master-lock'), masterForm: $('master-form'), masterPass: $('master-pass'), masterField: $('master-field'),
     masterIntro: $('master-intro'), masterNotice: $('master-notice'), masterError: $('master-error'),
     masterUnlock: $('master-unlock'), masterRetry: $('master-retry'), masterHint: $('master-hint'),
+    refPane: $('ref-pane'), refTitle: $('ref-title'), refScroll: $('ref-scroll'), refBody: $('ref-body'),
+    refSource: $('ref-source'), refSwap: $('ref-swap'), refChange: $('ref-change'), refClose: $('ref-close'),
   };
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -567,6 +569,7 @@
     S.keys.clear();
     S.plain.clear();
     S.meta.clear();
+    emptyRef(); // the reference pane may show an encrypted note: its text goes at once, like the editor's
     closeSlash();
     hideSeltools();
     renderAll();
@@ -1065,6 +1068,7 @@
     showMasterScreen('locking'); // covers the page at once; from here on it takes no input
     let clean = false;
     try {
+      emptyRef(); // the reference pane's text goes first, and nothing is drawn into it while locking
       if (finishCurrentDialog) finishCurrentDialog(null);
       if (els.modal.open) els.modal.close();
       if (els.palette.open) { S.paletteSel = null; els.palette.close(); }
@@ -1205,6 +1209,8 @@
     S.lastStateChars = 0;
     arrowMemo = null;
     langByHand.clear();
+    dropRef(); // the reference pane is not part of the state: it is closed and emptied, and does not come back
+    S.pal.pick = null;
     if (finishCurrentDialog) finishCurrentDialog(null);
     if (els.modal.open) els.modal.close();
     if (els.palette.open) els.palette.close();
@@ -1214,11 +1220,11 @@
     clearMirror();
     clearRows();
     hideSeltools();
-    for (const el of [els.preview, els.backlinks, els.noteList, els.tagList, els.toasts, els.modal, els.paletteList,
+    for (const el of [els.preview, els.refBody, els.backlinks, els.noteList, els.tagList, els.toasts, els.modal, els.paletteList,
       els.paletteSections, els.slash, els.bootLog]) el.replaceChildren();
     for (const el of [els.search, els.findInput, els.replaceInput, els.paletteInput, els.unlockPass]) el.value = '';
     for (const el of [els.findCount, els.secretAlertText, els.filterLabel, els.stPos, els.stWords, els.stSel, els.stLang,
-      els.stLock, els.unlockError, els.paletteStatus]) el.textContent = '';
+      els.stLock, els.unlockError, els.paletteStatus, els.refTitle]) el.textContent = '';
     els.slash.hidden = true;
     els.secretAlert.hidden = true;
     els.filterRow.hidden = true;
@@ -1749,8 +1755,18 @@
     rememberTheme(s.theme);
     document.body.classList.toggle('crt', s.crt);
     els.app.classList.toggle('no-sidebar', !s.sidebar);
-    els.workspace.dataset.view = s.view;
-    document.querySelectorAll('.segmented [data-view]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === s.view)));
+    // While the reference pane shows, the editor is beside it whatever the saved layout is; the saved layout is not touched.
+    const lay = paneLayout();
+    els.workspace.dataset.view = lay.view;
+    if (lay.ref === 'none') delete els.workspace.dataset.ref;
+    else els.workspace.dataset.ref = lay.ref;
+    els.refPane.hidden = lay.ref === 'none';
+    document.querySelectorAll('.segmented [data-view]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.view === s.view));
+      // Not the disabled attribute: a disabled button shows no tooltip in some browsers and cannot be reached to read why.
+      b.setAttribute('aria-disabled', String(lay.viewLocked));
+      b.title = lay.viewLocked ? VIEW_LOCKED_TIP : VIEW_TIPS[b.dataset.view] || '';
+    });
     els.themeSelect.value = s.theme;
     els.btnCrt.setAttribute('aria-pressed', String(s.crt));
     els.btnSound.setAttribute('aria-pressed', String(s.sound));
@@ -2525,6 +2541,7 @@
 
   function renderList() {
     if (appLocked()) return;
+    renderRef(); // the reference pane follows its note: every change to a note comes through here or through renderPreview
     dragId = null; // a drag cannot outlive the rows it started from
     const list = visibleNotes();
     const q = S.query.trim();
@@ -2794,11 +2811,32 @@
     previewTimer = setTimeout(renderPreview, 120);
   }
 
+  /** A script note as the preview shows it: one code block. The text is a text node, never parsed. */
+  function scriptBlock(note, body) {
+    return h('pre', { 'data-lang': langName(note) },
+      h('button', { type: 'button', class: 'copy-btn', 'data-copy': '' }, 'Copy'),
+      h('code', null, body));
+  }
+
+  /** The renderer's context: which [[links]] exist (locked notes have no title to match), and whether task boxes can be ticked. */
+  function renderCtx(readOnly) {
+    let titles = null;
+    return {
+      readOnly,
+      noteExists: (target) => {
+        if (!titles) titles = new Set(S.notes.filter((n) => !isLocked(n)).map((n) => titleOf(n).toLowerCase()));
+        return titles.has(target.trim().toLowerCase());
+      },
+    };
+  }
+
   function renderPreview(force = false) {
     clearTimeout(previewTimer);
     if (appLocked()) return;
+    renderRef();
     const note = active();
-    if ((S.settings.view === 'edit' && !force) || !note) {
+    // Write layout, or the reference pane in the preview's place: the preview holds nothing (printing forces it).
+    if ((!paneLayout().preview && !force) || !note) {
       els.preview.replaceChildren();
       els.backlinks.replaceChildren();
       return;
@@ -2810,28 +2848,194 @@
     }
     const body = bodyOf(note);
     if (isScript(note)) {
-      // One code block: the text is a text node, never parsed, and a script note has no backlinks.
+      // One code block, and a script note has no backlinks.
       els.preview.replaceChildren(body.trim()
-        ? h('pre', { 'data-lang': langName(note) },
-          h('button', { type: 'button', class: 'copy-btn', 'data-copy': '' }, 'Copy'),
-          h('code', null, body))
+        ? scriptBlock(note, body)
         : h('p', { class: 'preview-empty' }, 'Nothing here yet. The preview fills in as you write.'));
       els.backlinks.replaceChildren();
       return;
     }
-    let titles = null;
-    const ctx = {
-      readOnly: false,
-      noteExists: (target) => {
-        if (!titles) titles = new Set(S.notes.filter((n) => !isLocked(n)).map((n) => titleOf(n).toLowerCase()));
-        return titles.has(target.trim().toLowerCase());
-      },
-    };
     const frag = body.trim()
-      ? renderMarkdown(markdown.parse(body), ctx)
+      ? renderMarkdown(markdown.parse(body), renderCtx(false))
       : h('p', { class: 'preview-empty' }, 'Nothing here yet. The preview fills in as you write.');
     els.preview.replaceChildren(frag);
     renderBacklinks(note);
+  }
+
+  // -------------------------------------------------------- reference pane
+  // A second note, read-only, beside the editor. The pane is memory only: `ref` is never saved. Its text is handled
+  // like the preview's: built by the same renderer from text nodes, removed on every lock (the encrypted
+  // notes, the whole app, the cleared page, a .cpnote reloaded from its file), never kept while the pane is hidden (Zen mode) and never logged.
+  // A locked note is shown as a fixed sentence under the title "Encrypted note": its text is not read.
+
+  const RP = window.NP.refpane;
+  const ref = {
+    id: null,       // the note in the pane, or null: the pane is closed
+    source: false,  // plain text instead of the rendered note
+    shown: null,    // what is on screen now ({ id, body, source, lang, active }), so an unchanged note is not rendered again
+  };
+  const VIEW_TIPS = { edit: 'Editor only', split: 'Editor and preview', preview: 'Preview only' };
+  const VIEW_LOCKED_TIP = 'Close the reference note to change the layout.';
+  const REF_LOCKED_TEXT = 'This note is locked. Open it to unlock.';
+
+  const refOpen = () => ref.id !== null;
+  const paneLayout = () => RP.layout({ view: S.settings.view, refOpen: refOpen(), narrow: narrow.matches, zen: els.app.classList.contains('zen') });
+
+  /** Removes the pane's text and title from the page. The pane stays open: the next renderRef fills it again. */
+  function emptyRef() {
+    ref.shown = null;
+    els.refBody.replaceChildren();
+    els.refTitle.textContent = '';
+    els.refPane.setAttribute('aria-label', 'Reference note');
+  }
+
+  /** Forgets the pane's note and empties and hides the pane, and renders nothing: safe while the page is being cleared. */
+  function dropRef() {
+    ref.id = null;
+    ref.source = false;
+    emptyRef();
+    els.refPane.hidden = true;
+    delete els.workspace.dataset.ref;
+  }
+
+  function closeRef({ focus = false } = {}) {
+    const was = refOpen();
+    dropRef();
+    if (!was || appLocked()) return; // locked or locking: nothing else is rendered
+    applySettings();
+    renderPreview(); // the preview is back in its place
+    if (focus && isEditable(active()) && !els.editor.hidden) els.editor.focus();
+  }
+
+  /** Draws the pane for the note it holds. Called after every change to a note (renderPreview, renderList). */
+  function renderRef() {
+    if (appLocked()) return; // locked or locking: nothing renders into the pane
+    if (!refOpen()) return;
+    const note = noteById(ref.id);
+    if (!note) { closeRef(); return; } // the note is gone (deleted, or the notes were replaced)
+    if (paneLayout().ref === 'none') { emptyRef(); return; } // Zen mode: a hidden pane holds no text
+    const locked = isLocked(note);
+    const body = locked ? null : bodyOf(note); // a locked note's text is never read
+    const s = ref.shown;
+    if (s && s.id === note.id && s.body === body && s.source === ref.source && s.lang === note.lang && s.active === S.activeId) return;
+    const sameNote = !!s && s.id === note.id;
+    const title = locked || typeof body !== 'string' ? 'Encrypted note' : titleOf(note);
+    els.refTitle.textContent = title;
+    els.refPane.setAttribute('aria-label', `Reference note: ${title}`);
+    els.refSource.disabled = locked;
+    els.refSource.setAttribute('aria-pressed', String(ref.source && !locked));
+    els.refSwap.disabled = note.id === S.activeId;
+    ref.shown = { id: note.id, body, source: ref.source, lang: note.lang, active: S.activeId };
+    let content;
+    if (locked || typeof body !== 'string') content = h('p', { class: 'preview-empty' }, REF_LOCKED_TEXT);
+    else if (ref.source) content = h('pre', { class: 'ref-source' }, body);
+    else if (!body.trim()) content = h('p', { class: 'preview-empty' }, 'This note is empty.');
+    else if (isScript(note)) content = scriptBlock(note, body);
+    else content = renderMarkdown(markdown.parse(body), renderCtx(true)); // the preview's renderer, with task boxes off
+    els.refBody.replaceChildren(content);
+    if (!sameNote) els.refScroll.scrollTop = 0;
+  }
+
+  /** Shows a note in the pane (opening the pane when it is closed). */
+  function openRef(id) {
+    if (appLocked() || !noteById(id)) return;
+    ref.id = id;
+    ref.source = false;
+    ref.shown = null;
+    els.app.classList.remove('zen'); // the pane does not show in Zen mode, so choosing a note for it ends Zen mode
+    applySettings();
+    renderPreview(); // empties the preview and draws the pane
+    if (narrow.matches) els.refScroll.focus(); // on a narrow screen the pane covers the editor
+  }
+
+  /** Asks which note, with the palette's own list and matching. The open note is left out. */
+  function openRefPicker() {
+    if (appLocked()) return;
+    if (!RP.pickable(S.notes.map((n) => n.id), S.activeId).length) { toast('There is no other note to open beside this one.'); return; }
+    // After the palette that ran this command has closed (see "Go to heading").
+    setTimeout(() => {
+      if (appLocked()) return;
+      openPalette('', { placeholder: 'Open which note beside the editor?', run: (id) => openRef(id) });
+    }, 0);
+  }
+
+  function swapRef() {
+    const next = RP.afterSwap(S.activeId, ref.id);
+    if (!next || !noteById(next.activeId) || !noteById(next.refId)) return;
+    ref.id = next.refId;
+    ref.source = false;
+    ref.shown = null;
+    // The normal open path: it draws the editor, the list and (through renderPreview) the pane.
+    openNote(next.activeId, { focus: !narrow.matches });
+    if (narrow.matches && !isLocked(active())) els.refScroll.focus();
+  }
+
+  function toggleRefSource() {
+    const note = noteById(ref.id);
+    if (!note || isLocked(note)) return;
+    ref.source = !ref.source;
+    renderRef();
+  }
+
+  /** F6: between the editor and the pane. Returns whether there was a pane to move to. */
+  function cycleRefFocus() {
+    if (paneLayout().ref === 'none') return false;
+    if (els.refPane.contains(document.activeElement)) {
+      if (isEditable(active()) && !els.editor.hidden) els.editor.focus();
+      else if (isLocked(active())) els.unlockPass.focus();
+    } else {
+      els.refScroll.focus();
+    }
+    return true;
+  }
+
+  /** A copy made with the keyboard or the menu: true when the selection is in the pane and its note is encrypted. */
+  function refCopyIsSensitive() {
+    if (!refOpen()) return false;
+    const note = noteById(ref.id);
+    if (!note || !note.cipher || isLocked(note)) return false; // a locked note shows no text of its own
+    const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
+    const node = sel && sel.rangeCount ? sel.anchorNode : null;
+    return !!node && els.refPane.contains(node);
+  }
+
+  function wireRef() {
+    els.refSource.addEventListener('click', () => toggleRefSource());
+    els.refSwap.addEventListener('click', () => swapRef());
+    els.refChange.addEventListener('click', () => openRefPicker());
+    els.refClose.addEventListener('click', () => closeRef({ focus: true }));
+    els.refPane.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      // Beside the editor Esc goes back to it. Over the editor (narrow screens) the pane is in the way, so Esc closes it.
+      if (paneLayout().ref === 'over') closeRef({ focus: true });
+      else if (isEditable(active()) && !els.editor.hidden) els.editor.focus();
+      else if (isLocked(active())) els.unlockPass.focus();
+    });
+    els.refBody.addEventListener('click', (e) => {
+      const t = e.target instanceof Element ? e.target : null;
+      if (!t) return;
+      const wiki = t.closest('a[data-wiki]');
+      if (wiki) {
+        e.preventDefault();
+        // The link opens in the pane. A missing note is not created from here.
+        const target = findNoteByTitle(wiki.dataset.wiki);
+        if (target) openRef(target.id);
+        else toast('That note does not exist yet. Follow the link in the preview of the note you are editing to create it.');
+        return;
+      }
+      const tag = t.closest('a[data-tag]');
+      if (tag) { e.preventDefault(); setTag(tag.dataset.tag); return; }
+      const copy = t.closest('button[data-copy]');
+      if (copy) {
+        const note = noteById(ref.id);
+        // From an encrypted note the clipboard is cleared afterwards, whichever note is open in the editor.
+        copyText(copy.parentElement.querySelector('code').textContent, !!(note && note.cipher));
+        return;
+      }
+      const sev = t.closest('button[data-cvss]');
+      if (sev) cvssDialog(sev.dataset.cvss);
+    });
   }
 
   function renderBacklinks(note) {
@@ -3088,6 +3292,7 @@
     // The bin gets a copy as the note is stored: an encrypted note as ciphertext only (its key and text were dropped
     // just above), and never the link to a file. It is saved with the delete, so it survives a crash or a lock.
     if (binned) S.trash = store.addToTrash(S.trash, note, Date.now());
+    if (refOpen() && RP.afterDelete(ref.id, note.id) === null) closeRef(); // the reference note was deleted: the pane closes
     let blankId = null;
     if (!S.notes.length) { const blank = store.createNote(''); blankId = blank.id; S.notes.push(blank); }
     pruneCollapsed();
@@ -4229,9 +4434,12 @@
       C('Format', 'Link', () => formatAction('link'), null, markdownEditable),
       C('Format', 'Quote', () => formatAction('quote'), null, markdownEditable),
       C('Format', 'Bulleted list', () => formatAction('list'), null, markdownEditable),
-      C('View', 'Layout: Write only', () => setView('edit'), null, S.settings.view !== 'edit'),
-      C('View', 'Layout: Split', () => setView('split'), null, S.settings.view !== 'split'),
-      C('View', 'Layout: Read only', () => setView('preview'), null, S.settings.view !== 'preview'),
+      C('View', 'Layout: Write only', () => setView('edit'), null, S.settings.view !== 'edit' && !refOpen()),
+      C('View', 'Layout: Split', () => setView('split'), null, S.settings.view !== 'split' && !refOpen()),
+      C('View', 'Layout: Read only', () => setView('preview'), null, S.settings.view !== 'preview' && !refOpen()),
+      C('View', refOpen() ? 'Open another note beside…' : 'Open a note beside…', () => openRefPicker(), 'Alt O', S.notes.length > 1),
+      C('View', 'Swap the editor and the reference note', () => swapRef(), null, refOpen() && ref.id !== S.activeId),
+      C('View', 'Close the reference note', () => closeRef({ focus: true }), null, refOpen()),
       C('View', 'Show or hide note list', toggleSidebar, 'Ctrl B'),
       C('View', 'Zen mode', toggleZen, 'Alt Z'),
       ...store.THEMES.filter((t) => t !== S.settings.theme).map((t) => C('Theme', `Theme: ${THEME_NAMES[t]}`, () => setTheme(t))),
@@ -4315,6 +4523,19 @@
 
   function paletteItems(query) {
     const q = query.trim();
+    const noteItems = (run) => sortedNotes().map((n) => ({ group: 'Notes', title: titleOf(n), keys: T.relativeTime(n.updated), run: () => run(n.id), id: n.id }));
+    const pick = S.pal.pick;
+    if (pick) {
+      // Choosing a note for something else (the reference pane): the same rows and the same matching, notes only,
+      // without the open one. A locked note is listed as "Encrypted note", as everywhere.
+      const others = noteItems(pick.run).filter((n) => n.id !== S.activeId);
+      if (!q) return others.slice(0, 60);
+      return others
+        .map((i) => ({ ...i, score: T.paletteScore(q, i) }))
+        .filter((i) => i.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 60);
+    }
     if (q.startsWith('@')) {
       const note = active();
       if (!isEditable(note) || isScript(note)) return [];
@@ -4324,7 +4545,7 @@
         .filter((i) => i.score > 0);
     }
     const cmds = commandList();
-    const notes = sortedNotes().map((n) => ({ group: 'Notes', title: titleOf(n), keys: T.relativeTime(n.updated), run: () => openNote(n.id), id: n.id }));
+    const notes = noteItems((id) => openNote(id));
     if (!q) {
       const browse = [...notes.filter((n) => n.id !== S.activeId).slice(0, 5).map((n) => ({ ...n, group: 'Recent notes' })), ...cmds];
       return T.paletteSections(browse).flatMap((s) => s.items);
@@ -4349,7 +4570,10 @@
     els.editor.scrollTop = sel.top;
   }
 
-  function openPalette(prefill = '') {
+  const PALETTE_PLACEHOLDER = els.paletteInput.placeholder;
+
+  /** `pick` ({ placeholder, run(id) }) turns the palette into a note chooser for one use: it lists notes only. */
+  function openPalette(prefill = '', pick = null) {
     closeSlash();
     hideSeltools();
     if (els.modal.open) return;
@@ -4357,6 +4581,9 @@
       S.paletteSel = saveEditorSelection();
       els.palette.showModal();
     }
+    S.pal.pick = pick && typeof pick.run === 'function' ? pick : null;
+    els.paletteInput.placeholder = S.pal.pick ? S.pal.pick.placeholder : PALETTE_PLACEHOLDER; // a fixed text of the page, never note content
+    els.palette.setAttribute('aria-label', S.pal.pick ? 'Choose a note' : 'Command palette');
     els.paletteInput.value = prefill;
     S.pal.idx = 0;
     S.pal.section = null;
@@ -4368,6 +4595,7 @@
   // The mode comes from the input on every render: '@' jumps to a heading,
   // other text filters, and an empty (or spaces-only) box browses by section.
   function paletteMode(q = els.paletteInput.value) {
+    if (S.pal.pick) return 'pick'; // a flat list of notes, with or without text in the box
     const t = q.trim();
     if (t.startsWith('@')) return 'heading';
     return t ? 'filter' : 'browse';
@@ -4420,7 +4648,7 @@
       item.keys ? h('kbd', null, item.keys) : null));
     });
     if (!items.length) {
-      frag.append(h('li', { class: 'palette-empty' }, q.trim().startsWith('@') ? 'This note has no headings. Start a line with # to make one.' : 'Nothing matches. Try another word.'));
+      frag.append(h('li', { class: 'palette-empty' }, mode === 'heading' ? 'This note has no headings. Start a line with # to make one.' : 'Nothing matches. Try another word.'));
     }
     els.paletteList.replaceChildren(frag);
     els.paletteInput.setAttribute('aria-activedescendant', items.length ? `pal-${S.pal.idx}` : '');
@@ -4444,7 +4672,7 @@
       els.paletteStatus.textContent = current ? `${name}, ${n} ${noun}` : '';
     }
 
-    els.paletteFoot.replaceChildren(...['↑ ↓ move', browse ? 'Tab next section' : null, 'Enter run', 'Esc close']
+    els.paletteFoot.replaceChildren(...['↑ ↓ move', browse ? 'Tab next section' : null, mode === 'pick' ? 'Enter choose' : 'Enter run', 'Esc close']
       .filter(Boolean).map((t) => h('span', null, t)));
 
     const sel = els.paletteList.querySelector('[aria-selected="true"]');
@@ -4461,6 +4689,7 @@
     if (!els.palette.open) return;
     const sel = S.paletteSel;
     S.paletteSel = null;
+    S.pal.pick = null;
     els.palette.close();
     if (sel && !els.modal.open && isEditable(active())) {
       els.editor.focus();
@@ -5760,6 +5989,8 @@
   }
 
   function setView(view) {
+    if (!store.VIEWS.includes(view)) return; // allow-list: the value comes from the UI
+    if (refOpen()) { toast(VIEW_LOCKED_TIP); return; } // the reference pane is in the preview's place
     S.settings.view = view;
     saveSettings();
     renderPreview();
@@ -5822,6 +6053,8 @@
   function toggleZen() {
     const on = els.app.classList.toggle('zen');
     if (on) toast('Zen mode on. Press Alt+Z to leave.');
+    // Zen mode hides the reference pane (and empties it: see renderRef); leaving Zen mode shows it again.
+    if (refOpen()) { applySettings(); renderPreview(); }
     if (isEditable(active())) els.editor.focus();
   }
 
@@ -5949,6 +6182,7 @@
       ['Ctrl K', 'Command palette'], ['Ctrl K, then @', 'Jump to a heading'], ['Alt N', 'New note'], ['Alt T', 'Today’s log'],
       ['Alt P', 'Pin or unpin note'], ['Ctrl S', 'Save now'], ['Ctrl E', 'Switch Write / Split / Read'], ['Ctrl B', 'Show or hide note list'],
       ['Ctrl F', 'Find'], ['Ctrl H', 'Find and replace'], ['F3 / Shift F3', 'Next / previous match'], ['Alt Z', 'Zen mode'],
+      ['Alt O', 'Open a note beside the editor (reference note)'], ['F6', 'Move between the editor and the reference note'],
       ['Alt L', 'Lock encrypted notes (all of CyberPad when a master passphrase is set)'], ['Alt I', 'Extract IOCs from the note or selection'], ['/', 'Quick inserts (at the start of a word)'], ['Tab after "="', 'Work out the sum on that line'],
       ['Ctrl Enter', 'Make a task, or tick it'], ['Tab / Shift Tab', 'Indent / outdent'], ['Esc, then Tab', 'Move focus out of the editor'],
       ['Ctrl /', 'Comment or uncomment lines (script notes)'], ['Ctrl Shift D', 'Duplicate the line or selected lines'],
@@ -6064,7 +6298,8 @@
     clearRows();
     const note = active();
     if (!isEditable(note)) return;
-    if (S.settings.view === 'edit') printForced = true;
+    // The reference pane is never printed. While it is in the preview's place the preview is empty, as in Write layout.
+    if (!paneLayout().preview) printForced = true;
     renderPreview(true);
   }
   function afterPrint() {
@@ -6075,7 +6310,7 @@
     if (printFocusCleanup) { printFocusCleanup(); printFocusCleanup = null; }
     const note = active();
     document.title = note && !appLocked() ? `${titleOf(note)} | CyberPad` : 'CyberPad'; // no note name while the app is locked or locking
-    if (printForced) { printForced = false; if (S.settings.view === 'edit') renderPreview(); }
+    if (printForced) { printForced = false; if (!paneLayout().preview) renderPreview(); }
   }
 
   async function exportBackup() {
@@ -6496,6 +6731,7 @@
       S.plain.delete(note.id);
       S.meta.delete(note.id);
       S.sealFailed.delete(note.id);
+      if (ref.id === note.id) emptyRef(); // the note is locked again: its old text leaves the reference pane at once
       persistNow();
       if (note.id === S.activeId) { closeSlash(); renderAll(); } else renderList();
     } else {
@@ -7217,6 +7453,11 @@
       return;
     }
     if (e.key === 'F1') { e.preventDefault(); showShortcuts(); return; }
+    if (e.key === 'F6' && !mod && !e.altKey && !e.shiftKey) {
+      if (cycleRefFocus()) e.preventDefault(); // without a reference pane the key keeps its browser meaning
+      return;
+    }
+    if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyO') { e.preventDefault(); openRefPicker(); return; }
 
     if (e.altKey && !mod && !e.shiftKey && e.key === 'F10') {
       if (focusSeltools()) e.preventDefault();
@@ -7331,6 +7572,7 @@
     els.btnSound.addEventListener('click', toggleSound);
     els.btnPalette.addEventListener('click', () => openPalette());
     document.querySelectorAll('.segmented [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+    wireRef();
 
     els.unlockForm.addEventListener('submit', onUnlockSubmit);
 
@@ -7393,6 +7635,7 @@
     // Fallback for any close path that skipped closePalette(): restore only if the
     // selection is still pending, so a late event never steals focus or moves the caret.
     els.palette.addEventListener('close', () => {
+      if (!els.palette.open) S.pal.pick = null; // a late event of an earlier close must not end a chooser opened since
       const sel = S.paletteSel;
       S.paletteSel = null;
       if (sel && !els.palette.open && !els.modal.open && isEditable(active())) {
@@ -7461,10 +7704,10 @@
     });
     window.addEventListener('beforeprint', prepareForPrint);
     window.addEventListener('afterprint', afterPrint);
-    document.addEventListener('copy', () => { noteSensitiveCopy(); });
+    document.addEventListener('copy', () => { noteSensitiveCopy(refCopyIsSensitive()); }); // true only for a selection in an encrypted reference note
     document.addEventListener('cut', () => { noteSensitiveCopy(); });
     window.addEventListener('focus', () => { if (clip.pending && !clip.timer) clearClipboardNow(); });
-    narrow.addEventListener('change', () => setDrawer(false));
+    narrow.addEventListener('change', () => { setDrawer(false); renderRef(); });
     // Registered once. It only matters while the setting is System.
     if (darkScheme) darkScheme.addEventListener('change', () => { if (S.settings.theme === 'system') applySettings(); });
     wireFileEvents();

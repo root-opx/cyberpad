@@ -543,6 +543,60 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 
 .workspace[data-view="preview"] .pane-preview { border-left: 0; }
 
+/* ---------- reference pane: a second note, read-only, in the preview's place ---------- */
+.pane-ref {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--void);
+}
+.pane-ref[hidden] { display: none; }
+/* On screen only: printing shows the preview whatever the layout (see the print rules). */
+@media screen {
+  .workspace[data-ref] .pane-preview { display: none; }
+}
+.ref-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.ref-title {
+  flex: 1 1 8rem;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cool);
+  font-size: var(--fs-s);
+  font-weight: 400;
+  letter-spacing: 0.04em;
+}
+.ref-actions { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.ref-actions .chip:disabled { opacity: 0.5; cursor: not-allowed; }
+.ref-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.ref-scroll:focus-visible { outline: 2px solid var(--cool); outline-offset: -2px; }
+.ref-source {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: var(--fs-s);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.preview.ref-body pre.ref-source { padding: 0; border: 0; background: none; overflow: visible; }
+.preview.ref-body li.task input:disabled { cursor: default; opacity: 0.7; }
+/* Write / Split / Read are off while the reference pane is open (the title says why). */
+.segmented button[aria-disabled="true"],
+.segmented button[aria-disabled="true"]:hover { color: var(--dim); opacity: 0.5; cursor: not-allowed; }
+
 #editor {
   display: block;
   width: 100%;
@@ -1526,6 +1580,10 @@ body.crt::after {
 
   .workspace[data-view="split"] .panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr 1fr; }
   .workspace[data-view="split"] .pane-preview { border-left: 0; border-top: 1px solid var(--line); }
+  /* The reference pane opens full width over the editor: there is no side-by-side view at this width. */
+  .workspace[data-ref] .panes { position: relative; grid-template-rows: minmax(0, 1fr); }
+  .pane-ref { position: absolute; inset: 0; z-index: 5; border-left: 0; }
+  .ref-actions .chip { min-height: 2.75rem; }
 
   #editor, .workspace[data-view="split"] #editor, .pane-editor.is-script #editor { padding: 1rem 1rem 30vh; }
   .pane-editor.has-gutter #editor { padding-inline: 0.5rem 1rem; }
@@ -1645,7 +1703,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
     display: block; height: auto; overflow: visible; background: #fff;
   }
 
-  .titlebar, .sidebar, .scrim, .statusbar, .findbar, .alertbar, .pane-editor, .backlinks,
+  .titlebar, .sidebar, .scrim, .statusbar, .findbar, .alertbar, .pane-editor, .pane-ref, .backlinks,
   .copy-btn, .toasts, .boot, .dropzone, .slash, .seltools, .gutter, .gutter-mirror, .hl, dialog { display: none !important; }
   body.crt::after { display: none; }
 

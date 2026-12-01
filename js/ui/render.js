@@ -32,7 +32,8 @@
           href: '#',
           class: exists ? 'wiki' : 'wiki missing',
           'data-wiki': n.target,
-          title: exists ? `Open "${n.target}"` : `Create "${n.target}"`,
+          // Read-only (the reference pane): a missing note is not created from there.
+          title: exists ? `Open "${n.target}"` : (ctx.readOnly ? `No note called "${n.target}" yet` : `Create "${n.target}"`),
         }, n.label);
       }
       case 'tag': return h('a', { href: '#', class: 'tag', 'data-tag': n.name, title: `Show notes tagged #${n.name}` }, `#${n.name}`);
