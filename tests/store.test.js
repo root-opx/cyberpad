@@ -842,3 +842,90 @@ test('pickStored: main and backup when one or both are envelopes or unreadable',
   const fallback = store.pickStored(brokenVault, PLAIN_TEXT);
   assert.deepEqual([fallback.kind, fallback.source, fallback.unreadable], ['state', 'backup', true]);
 });
+
+test('pickStored: a main copy that claims to be a vault but is not valid never lets a plain copy open unasked', () => {
+  const damaged = [
+    JSON.stringify({ ...VAULT, v: 7 }),                         // wrong version
+    JSON.stringify({ ...VAULT, extra: 1 }),                     // extra field
+    VAULT_TEXT.replace('cyberpad-vault', 'Cyberpad-Vault'),     // the marker altered, the envelope fields still there
+    JSON.stringify({ kdf: VAULT.kdf, salt: VAULT.salt }),       // truncated to a few envelope fields
+    JSON.stringify({ app: 'cyberpad-vault' }),                  // the marker alone
+    JSON.stringify({ data: VAULT.data, notes: 'not a list' }),
+  ];
+  for (const main of damaged) {
+    const withBackup = store.pickStored(main, PLAIN_TEXT);
+    assert.deepEqual([withBackup.kind, withBackup.source, withBackup.unreadable, withBackup.downgraded], ['state', 'backup', true, true], main.slice(0, 40));
+    const alone = store.pickStored(main, null);
+    assert.deepEqual([alone.kind, alone.source, alone.unreadable, alone.downgraded, alone.state.notes.length], ['state', 'none', true, true, 0], main.slice(0, 40));
+    assert.equal(store.pickStored(main, '{broken').downgraded, true);
+    // A valid envelope as the backup still asks for the passphrase.
+    assert.equal(store.pickStored(main, VAULT_TEXT).kind, 'vault');
+  }
+  // Truncated in the middle: not JSON any more, so nothing says it was a vault. That is the ordinary unreadable file.
+  assert.equal(store.pickStored(VAULT_TEXT.slice(0, 60), PLAIN_TEXT).downgraded, false);
+  // Ordinary cases are not downgrades.
+  assert.equal(store.pickStored(PLAIN_TEXT, null).downgraded, false);
+  assert.equal(store.pickStored(PLAIN_TEXT, VAULT_TEXT).downgraded, false);
+  assert.equal(store.pickStored('{broken', PLAIN_TEXT).downgraded, false);
+  assert.equal(store.pickStored(null, PLAIN_TEXT).downgraded, false);
+  assert.equal(store.pickStored(null, null).downgraded, false);
+  assert.equal(store.pickStored('{"v":99}', PLAIN_TEXT).downgraded, false);
+});
+
+test('an object with envelope fields and no notes list is never notes, whatever its app field says', () => {
+  for (const key of ['kdf', 'salt', 'iv', 'data']) {
+    const raw = { v: 1, [key]: 'x', settings: { theme: 'amber' } };
+    assert.equal(store.validateState(raw).error, 'vault', key);
+    assert.equal(store.isVaultEnvelope(JSON.stringify(raw)), true, key);
+    assert.equal(store.parseStored(JSON.stringify(raw)).settings.theme, 'neon', 'nothing of it is taken');
+  }
+  assert.equal(store.validateState({ app: 'Cyberpad-Vault', v: 1, kdf: 'PBKDF2-SHA256', iter: 600000, salt: VAULT.salt, iv: VAULT.iv, data: VAULT.data }).error, 'vault');
+  // States as they are stored, old and new, keep loading: with a notes list such a key is just an unknown field.
+  assert.equal(store.validateState({ v: 1, notes: [], data: 'x', salt: 'y' }).error, null);
+  assert.equal(store.validateState({ v: 1, notes: [{ id: ID, body: 'kdf salt iv data' }] }).notes.length, 1);
+  assert.equal(store.validateState({ v: 1 }).error, null, 'an empty old state');
+  assert.equal(store.validateState({ v: 1, settings: { theme: 'amber' } }).settings.theme, 'amber');
+  assert.equal(store.parseStored(PLAIN_TEXT).error, null);
+  // Inherited fields do not make an envelope.
+  assert.equal(store.validateState(Object.assign(Object.create({ kdf: 'x' }), { v: 1 })).error, null);
+});
+
+test('the size limit of a sealed state, with the limit injected small', () => {
+  const env = (dataChars) => ({ v: 1, kdf: 'PBKDF2-SHA256', iter: 600000, salt: VAULT.salt, iv: VAULT.iv, data: 'A'.repeat(dataChars) });
+  const tooLarge = (e) => e instanceof store.StoreError && e.reason === 'too-large';
+  // Data over the limit.
+  assert.throws(() => store.makeVaultEnvelope(env(1004), 1000), tooLarge);
+  // The narrow case: the data fits, the whole text does not. No text is produced that could be written but not read back.
+  assert.throws(() => store.makeVaultEnvelope(env(1000), 1000), tooLarge);
+  assert.throws(() => store.makeVaultEnvelope(env(900), 1000), tooLarge);
+  const fits = store.makeVaultEnvelope(env(800), 1000);
+  assert.ok(fits.length <= 1000);
+  assert.ok(store.validateVaultEnvelope(JSON.parse(fits), 1000));
+  // Every text it produces is one the reader accepts, right up to the limit.
+  for (let chars = 24; chars <= 1100; chars += 4) {
+    let text = null;
+    try { text = store.makeVaultEnvelope(env(chars), 1000); } catch (e) { assert.ok(tooLarge(e), `${chars}: only "too large" stops it`); }
+    if (text !== null) { assert.ok(text.length <= 1000, String(chars)); assert.ok(store.validateVaultEnvelope(JSON.parse(text), 1000), String(chars)); }
+  }
+  // An invalid envelope is a different error, not "too large".
+  assert.throws(() => store.makeVaultEnvelope({ ...env(24), iter: 1 }, 1000), (e) => e instanceof store.StoreError && e.reason !== 'too-large');
+  // With the real limit, the text and the reader agree as well.
+  assert.equal(store.makeVaultEnvelope(env(24)).length <= store.LIMITS.vaultChars, true);
+});
+
+test('sealedChars and fitsSealed predict the stored size, so a state that cannot fit is refused before a passphrase is set', async () => {
+  const vault = require('../js/core/vault.js');
+  const key = await vault.createKey('a-long-enough-passphrase', vault.MIN_ITERATIONS);
+  for (const text of ['', 'a', 'ab', 'abc', 'x'.repeat(1000), 'è✓😀'.repeat(333), JSON.stringify({ v: 1, notes: [] })]) {
+    const bytes = new TextEncoder().encode(text).length;
+    const stored = store.makeVaultEnvelope(await vault.seal(key, text, 'state'));
+    assert.ok(stored.length <= store.sealedChars(bytes), `${bytes} bytes: never under-estimated`);
+    assert.ok(store.sealedChars(bytes) - stored.length <= 4, 'and close');
+    assert.equal(store.fitsSealed(bytes, stored.length + 4), true);
+    assert.equal(store.fitsSealed(bytes, stored.length - 1), false);
+  }
+  // About 48 MB of ASCII fits in the 64 Mi characters of the stored file; text in other scripts takes more bytes.
+  assert.equal(store.fitsSealed(48 * 1000 * 1000), true);
+  assert.equal(store.fitsSealed(51 * 1000 * 1000), false);
+  for (const bad of [-1, 1.5, NaN, Infinity, '10', null, undefined]) assert.equal(store.fitsSealed(bad), false, String(bad));
+});

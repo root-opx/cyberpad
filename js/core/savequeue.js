@@ -113,6 +113,7 @@
   }
 
   const PENDING = Object.freeze({ pending: true }); // "no copy written yet since the switch began"
+  const CONFIRM_TRIES = 6;
 
   /**
    * Moves the stored copy from the key in use to `next` (another key, or null for plain text), all or nothing.
@@ -123,20 +124,57 @@
    *   idle()                        resolves when no save is running or waiting
    *   save()                        saves now; resolves when its rounds are over
    *   saveAgain()                   records a change and saves; resolves true when that save was written
-   * `next` is left in use only when a copy under it has been written. If none was, the previous key is back in
-   * use, and since every failed write leaves the stored copy alone, the stored copy is still the previous one.
-   * Then one more save, so a host that keeps the previous file as a backup holds the new form there too.
-   * Resolves 'done', 'backup-pending' (in effect; the second save failed) or 'failed' (nothing changed). Never rejects.
+   *   uncertain()                   optional: true when a write since the switch began was reported as failed although
+   *                                 it may have been written (a timeout)
+   *   readBack()                    optional: 'next' or 'other' when the stored copy can be read back and is, or is
+   *                                 not, in the form of `next`; anything else when it cannot be read
+   *   wait(ms)                      optional: a pause between two confirming saves
+   *   unconfirmed(key)              optional: told `next` while the stored copy may be under it without confirmation,
+   *                                 and undefined once that is settled, so the caller never drops that key too early
+   * `next` is left in use only when a copy under it is known to be written. If no write under it can have landed, the
+   * previous key is back in use and the stored copy is still the previous one ('failed').
+   * If a write under `next` may have landed without being confirmed, the stored copy is read back where that is
+   * possible, and that decides. Where it is not, the previous key stays in use and saves under it are repeated until
+   * two were written (the second also replaces the backup copy a host keeps): then nothing changed after all
+   * ('failed'). If they cannot be written either, the outcome is 'unknown': the stored copy may be in either form.
+   * After `next` is in effect, one more save, so a host that keeps the previous file as a backup holds the new form too.
+   * Resolves 'done', 'backup-pending' (in effect; the second save failed), 'failed' or 'unknown'. Never rejects.
    */
   async function switchKey(ctx, next) {
     const prev = ctx.getKey();
     const before = ctx.getWritten();
     let began = false;
     const inEffect = () => began && ctx.getWritten() === next;
+    const uncertain = () => began && typeof ctx.uncertain === 'function' && ctx.uncertain() === true;
+    const hold = (key) => { if (typeof ctx.unconfirmed === 'function') ctx.unconfirmed(key); };
     const undo = () => {
       ctx.setKey(prev);
       if (began && ctx.getWritten() === PENDING) ctx.setWritten(before);
+      hold(undefined);
       return 'failed';
+    };
+    const finish = async () => {
+      ctx.setKey(next);
+      hold(undefined);
+      return (await ctx.saveAgain()) === true ? 'done' : 'backup-pending';
+    };
+    /** A write under `next` was reported as failed but may have landed. */
+    const settle = async () => {
+      ctx.setKey(prev);
+      hold(next);
+      let seen;
+      try { seen = typeof ctx.readBack === 'function' ? ctx.readBack() : undefined; } catch (err) { seen = undefined; }
+      if (seen === 'next') { ctx.setWritten(next); return finish(); }
+      if (seen === 'other') return undo();
+      let confirmed = 0;
+      for (let i = 0; i < CONFIRM_TRIES && confirmed < 2; i++) {
+        if (i > 0 && typeof ctx.wait === 'function') await ctx.wait(Math.min(8000, 500 * 2 ** (i - 1)));
+        ctx.setKey(prev);
+        if ((await ctx.saveAgain()) === true && ctx.getWritten() === prev) confirmed++;
+      }
+      if (confirmed >= 2) return undo();
+      if (ctx.getWritten() === PENDING) ctx.setWritten(before);
+      return 'unknown'; // `next` stays held by the caller: the stored copy may be under it
     };
     try {
       await ctx.idle();
@@ -147,12 +185,12 @@
       if (!inEffect()) {
         ctx.setKey(prev);
         await ctx.idle(); // a round that started under `next` may still be writing
-        if (!inEffect()) return undo();
-        ctx.setKey(next); // it was written after all: the stored copy decides
+        if (!inEffect()) return uncertain() ? await settle() : undo();
       }
-      return (await ctx.saveAgain()) === true ? 'done' : 'backup-pending';
+      return await finish();
     } catch (err) {
       if (inEffect()) { ctx.setKey(next); return 'backup-pending'; }
+      if (uncertain()) { ctx.setKey(prev); hold(next); return 'unknown'; }
       return undo();
     }
   }

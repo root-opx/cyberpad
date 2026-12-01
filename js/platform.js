@@ -213,6 +213,21 @@
       return undefined;
     }
 
+    /**
+     * Browser: the stored text as it is right now (null when there is none), so the page can tell, just before it
+     * writes, whether another tab changed it. Undefined when it cannot be read, and always on the desktop: the host
+     * has no such message, and none is added.
+     */
+    function peekState() {
+      if (isDesktop) return undefined;
+      try {
+        const text = env.localStorage.getItem(storageKey);
+        return typeof text === 'string' ? text : null;
+      } catch (err) {
+        return undefined;
+      }
+    }
+
     function removeLegacy(key) {
       if (isDesktop) return;
       try { env.localStorage.removeItem(key); } catch (err) { console.error('storage unavailable', err && err.name); }
@@ -414,7 +429,7 @@
       flushHandler = typeof fn === 'function' ? fn : null;
     }
 
-    return { isDesktop, maxStateChars, loadState, saveState, removeLegacy, quarantine, quarantinedKeys, removeQuarantined, setHostTheme, exportFile, onFlushRequest,
+    return { isDesktop, maxStateChars, loadState, saveState, peekState, removeLegacy, quarantine, quarantinedKeys, removeQuarantined, setHostTheme, exportFile, onFlushRequest,
       saveAsFile, openFile, writeFile, readFile, matchesLastWrite, checkFiles, unlinkFile, revealFile, pruneLinks, onOpenRequested,
     };
   }

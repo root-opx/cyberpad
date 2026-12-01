@@ -339,16 +339,24 @@
 
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
-  /** True for a parsed value that says it is a vault envelope. Whether it is a valid one is validateVaultEnvelope's job. */
+  const ENVELOPE_ONLY_KEYS = Object.freeze(['kdf', 'salt', 'iv', 'data']);
+
+  /**
+   * True for a parsed value that says it is a vault envelope: it carries the app marker, or it has one of the
+   * fields only an envelope has and no notes list (a damaged or altered envelope, for example with another
+   * spelling of the marker). Whether it is a valid one is validateVaultEnvelope's job. Such a value is never notes.
+   */
   function claimsVault(raw) {
-    return isObj(raw) && hasOwn(raw, 'app') && raw.app === VAULT_APP;
+    if (!isObj(raw)) return false;
+    if (hasOwn(raw, 'app') && raw.app === VAULT_APP) return true;
+    return !Array.isArray(raw.notes) && ENVELOPE_ONLY_KEYS.some((k) => hasOwn(raw, k));
   }
 
   /**
    * The envelope of a state stored under a master passphrase, as { v, kdf, iter, salt, iv, data } for vault.unlock,
    * or null. Strict: exactly the seven own fields, each of the right type, length and range. Nothing is repaired.
    */
-  function validateVaultEnvelope(raw) {
+  function validateVaultEnvelope(raw, maxChars = LIMITS.vaultChars) {
     if (!isObj(raw)) return null;
     const proto = Object.getPrototypeOf(raw);
     if (proto !== Object.prototype && proto !== null) return null;
@@ -358,7 +366,7 @@
     if (!Number.isSafeInteger(raw.iter) || raw.iter < 100000 || raw.iter > 5000000) return null;
     if (typeof raw.salt !== 'string' || !VAULT_SALT_RE.test(raw.salt)) return null;
     if (typeof raw.iv !== 'string' || !VAULT_IV_RE.test(raw.iv)) return null;
-    if (!isB64(raw.data, LIMITS.vaultChars) || raw.data.length < VAULT_DATA_MIN) return null;
+    if (!isB64(raw.data, maxChars) || raw.data.length < VAULT_DATA_MIN) return null;
     return { v: 1, kdf: raw.kdf, iter: raw.iter, salt: raw.salt, iv: raw.iv, data: raw.data };
   }
 
@@ -377,11 +385,40 @@
     return copy.kind === 'vault' ? copy.envelope : null;
   }
 
-  /** The text to store for a state sealed by vault.seal(key, text, 'state'). Throws StoreError when the envelope is not valid. */
-  function makeVaultEnvelope(envelope) {
-    const e = isObj(envelope) ? validateVaultEnvelope({ ...envelope, app: VAULT_APP }) : null;
+  const TOO_LARGE_TO_SEAL = 'Your notes are too large to store encrypted.';
+
+  function tooLargeToSeal() {
+    const err = new StoreError(TOO_LARGE_TO_SEAL);
+    err.reason = 'too-large';
+    return err;
+  }
+
+  /**
+   * The text to store for a state sealed by vault.seal(key, text, 'state'). Throws StoreError when the envelope is
+   * not valid, and one with reason 'too-large' when the whole text would be over the limit: a text that could be
+   * written but never read back is not produced.
+   */
+  function makeVaultEnvelope(envelope, maxChars = LIMITS.vaultChars) {
+    if (isObj(envelope) && typeof envelope.data === 'string' && envelope.data.length > maxChars) throw tooLargeToSeal();
+    const e = isObj(envelope) ? validateVaultEnvelope({ ...envelope, app: VAULT_APP }, maxChars) : null;
     if (!e) throw new StoreError('The notes could not be encrypted.');
-    return JSON.stringify({ app: VAULT_APP, v: e.v, kdf: e.kdf, iter: e.iter, salt: e.salt, iv: e.iv, data: e.data });
+    const text = JSON.stringify({ app: VAULT_APP, v: e.v, kdf: e.kdf, iter: e.iter, salt: e.salt, iv: e.iv, data: e.data });
+    if (text.length > maxChars) throw tooLargeToSeal();
+    return text;
+  }
+
+  // Everything of an envelope's text except `data`, with the longest iteration count.
+  const VAULT_OVERHEAD = JSON.stringify({ app: VAULT_APP, v: 1, kdf: 'PBKDF2-SHA256', iter: 5000000, salt: 'A'.repeat(24), iv: 'A'.repeat(16), data: '' }).length;
+
+  /** The most characters the stored text of a sealed state can have, for a state of `utf8Bytes` bytes (AES-GCM adds a 16-byte tag, Base64 a third). */
+  function sealedChars(utf8Bytes) {
+    if (!Number.isSafeInteger(utf8Bytes) || utf8Bytes < 0) return Infinity;
+    return VAULT_OVERHEAD + 4 * Math.ceil((utf8Bytes + 16) / 3);
+  }
+
+  /** True when a state of that many UTF-8 bytes can be stored sealed within the limit. */
+  function fitsSealed(utf8Bytes, maxChars = LIMITS.vaultChars) {
+    return sealedChars(utf8Bytes) <= maxChars;
   }
 
   /**
@@ -398,7 +435,7 @@
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { kind: 'unreadable' };
     if (claimsVault(raw)) {
       const envelope = text.length <= LIMITS.vaultChars ? validateVaultEnvelope(raw) : null;
-      return envelope ? { kind: 'vault', envelope } : { kind: 'unreadable' };
+      return envelope ? { kind: 'vault', envelope } : { kind: 'unreadable', claimsVault: true };
     }
     const state = validateState(raw, now);
     return state.error ? { kind: 'unreadable' } : { kind: 'state', state };
@@ -415,7 +452,9 @@
    *   { kind: 'vault', main, backup, unreadable }: `main` and `backup` are validated envelopes or null. Nothing is
    *     decrypted here; the caller tries main first, then backup. A plain backup next to an encrypted main copy is
    *     ignored: it is never opened in place of a copy that asks for a passphrase.
-   *   { kind: 'state', state, source, unreadable }: as pickState.
+   *   { kind: 'state', state, source, unreadable, downgraded }: as pickState. `downgraded` is true when the main
+   *     copy says it is a vault envelope but is not a valid one, so the copy chosen instead (a plain backup, or
+   *     nothing) would open without the passphrase. The caller must ask before it saves or sets anything aside.
    * `unreadable` is true when a copy that exists is neither notes nor a valid envelope.
    */
   function pickStored(main, backup, now = Date.now()) {
@@ -425,10 +464,11 @@
     if (m.kind === 'vault') {
       return { kind: 'vault', main: m.envelope, backup: b.kind === 'vault' ? b.envelope : null, unreadable: bad(b, backup) };
     }
-    if (m.kind === 'state') return { kind: 'state', state: m.state, source: 'main', unreadable: bad(b, backup) };
+    if (m.kind === 'state') return { kind: 'state', state: m.state, source: 'main', unreadable: bad(b, backup), downgraded: false };
     if (b.kind === 'vault') return { kind: 'vault', main: null, backup: b.envelope, unreadable: main !== null };
-    if (b.kind === 'state') return { kind: 'state', state: b.state, source: 'backup', unreadable: main !== null };
-    return { kind: 'state', state: emptyState(), source: 'none', unreadable: main !== null || backup !== null };
+    const downgraded = m.claimsVault === true;
+    if (b.kind === 'state') return { kind: 'state', state: b.state, source: 'backup', unreadable: main !== null, downgraded };
+    return { kind: 'state', state: emptyState(), source: 'none', unreadable: main !== null || backup !== null, downgraded };
   }
 
   /** Chooses the main copy, else the backup, else an empty state. A vault envelope counts as unreadable here: see pickStored. */
@@ -591,7 +631,7 @@
   return {
     STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
     newId, cleanFolder, folderList, validateEnvelope, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
-    VAULT_APP, MASTER_MIN_PASSPHRASE, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
+    VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
     makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
   };
 });

@@ -600,3 +600,20 @@ test('platform.js logs error names only, and has no bridge message beyond the on
     assert.match(args, /^'[a-z ]+', err && err\.name$/, args);
   }
 });
+
+test('peekState reads the stored text as it is now in the browser, and is never available on the desktop', (t) => {
+  const ls = listStorage({ 'cyberpad.v1': VAULT_TEXT, 'neonpad.v1': 'legacy' });
+  const b = createPlatform(env({ localStorage: ls }));
+  assert.equal(b.peekState(), VAULT_TEXT);
+  ls.map.set('cyberpad.v1', '{"v":1,"notes":[]}'); // another tab wrote
+  assert.equal(b.peekState(), '{"v":1,"notes":[]}', 'not cached');
+  ls.map.delete('cyberpad.v1');
+  assert.equal(b.peekState(), null, 'nothing stored under the state key: the legacy key is not consulted');
+  const broken = { getItem() { throw new Error('SecurityError'); } };
+  assert.equal(createPlatform(env({ localStorage: broken })).peekState(), undefined, 'unreadable is not the same as empty');
+
+  const fake = fakeWebview();
+  const d = createPlatform(env({ chrome: fake.chrome }));
+  assert.equal(d.peekState(), undefined);
+  assert.equal(fake.posted.length, 0, 'no bridge message is sent or added');
+});
