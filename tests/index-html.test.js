@@ -63,3 +63,17 @@ test('the copy and cut listeners never receive noteSensitiveCopy directly (an Ev
   for (const l of lines) assert.ok(!/,\s*noteSensitiveCopy\s*\)/.test(l), l.trim());
   assert.match(app, /force !== true/, 'only a literal true forces the clipboard clear');
 });
+
+test('pentest.js is loaded once, after cvss.js (which it uses) and before app.js', () => {
+  assert.equal(html.split('<script src="js/core/pentest.js"></script>').length - 1, 1);
+  assert.equal(html.split('js/core/pentest.js').length - 1, 1);
+  assert.ok(html.indexOf('js/core/cvss.js') < html.indexOf('js/core/pentest.js'));
+  assert.ok(html.indexOf('js/core/pentest.js') < html.indexOf('js/app.js'));
+});
+
+test('the pentest report command is wrapped in an arrow function and the DOM allow-list is unchanged', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'js', 'app.js'), 'utf8');
+  assert.ok(app.includes("C('Security', 'Build pentest report from this folder…', () => pentestReportDialog(),"));
+  const dom = fs.readFileSync(path.join(__dirname, '..', 'js', 'ui', 'dom.js'), 'utf8');
+  assert.ok(dom.includes('const SAFE_ATTR = /^(class|id|type|role|title|href|target|rel|download|start|tabindex|for|name|value|placeholder|autocomplete|maxlength|hidden|checked|disabled|aria-[a-z-]+|data-[a-z0-9-]+)$/;'));
+});

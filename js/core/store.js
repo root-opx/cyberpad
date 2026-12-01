@@ -43,6 +43,8 @@
     'batch', 'ruby', 'php', 'lua', 'perl', 'xml', 'ini', 'plain']);
   const LINE_NUMBERS = Object.freeze(['script', 'all', 'off']);
   const AUTOLOCK = Object.freeze([1, 5, 10, 30, 60]);
+  // The languages the fixed text of a pentest report can be written in (same ids as js/core/pentest.js).
+  const REPORT_LANGUAGES = Object.freeze(['en', 'it']);
 
   const DEFAULT_SETTINGS = Object.freeze({
     theme: 'neon',
@@ -58,6 +60,7 @@
     lineNumbers: 'script',
     syntaxColors: true,
     selectionToolbar: true,
+    reportLanguage: 'en',
     flagPrefixes: Object.freeze(['flag', 'ctf', 'HTB', 'picoCTF', 'THM', 'DUCTF']),
     collapsedFolders: Object.freeze([]),
   });
@@ -293,6 +296,7 @@
       lineNumbers: LINE_NUMBERS.includes(s.lineNumbers) ? s.lineNumbers : d.lineNumbers,
       syntaxColors: bool(s.syntaxColors, d.syntaxColors),
       selectionToolbar: bool(s.selectionToolbar, d.selectionToolbar),
+      reportLanguage: REPORT_LANGUAGES.includes(s.reportLanguage) ? s.reportLanguage : d.reportLanguage,
       flagPrefixes: validateFlagPrefixes(s.flagPrefixes),
       collapsedFolders: validateCollapsed(s.collapsedFolders),
     };
@@ -493,7 +497,7 @@
   }
 
   return {
-    STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, DEFAULT_SETTINGS, StoreError,
+    STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
     newId, cleanFolder, folderList, validateEnvelope, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
     makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
   };

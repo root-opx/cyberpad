@@ -6,6 +6,7 @@
   const { h } = dom;
   const highlight = window.NP.highlight;
   const ctf = window.NP.ctf;
+  const pentest = window.NP.pentest;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -439,13 +440,16 @@
    * then seals `plain()` and hands the result to `commit(keyInfo, cipher, plain)`
    * inside the same step. Resolves with the dialog result (true after a seal).
    * Nothing is stored here; the caller decides what to do with the result.
+   * `plain()` may return null to stop: nothing is sealed and the dialog closes
+   * with null. `sensitive` makes any lock close the dialog (see showDialog).
    */
-  async function sealWithNewPassphrase({ title, intro, submitLabel, failureText, idPrefix, plain, prepare, commit, onError }) {
+  async function sealWithNewPassphrase({ title, intro, submitLabel, failureText, idPrefix, plain, prepare, commit, onError, sensitive = false }) {
     const fields = newPassphraseFields(idPrefix);
     const { pass1, pass2 } = fields;
     const err = h('p', { class: 'form-error', role: 'alert' });
     return showDialog({
       title,
+      sensitive,
       initialFocus: `#${idPrefix}-pass`,
       body: [
         h('p', null, intro),
@@ -466,6 +470,7 @@
           const keyInfo = await vault.createKey(pass1.value);
           if (prepare && (await prepare()) === false) return null;
           const text = plain();
+          if (text === null) return null;
           const cipher = await vault.seal(keyInfo, text);
           commit(keyInfo, cipher, text);
           return true;
@@ -562,14 +567,22 @@
       commit: (keyInfo, cipher, plain) => { sealed = { keyInfo, cipher, plain }; },
     });
     if (!ok || !sealed) return;
+    const current = active();
+    if (addSealedNote(sealed, current ? current.folder : '')) toast('Credentials note created. Only the encrypted copy is saved.');
+  }
+
+  /**
+   * Adds a note that was sealed before it existed: the record is created with the cipher set and an empty stored
+   * body, and its text is kept only as the unlocked copy in memory. Returns the note, or null at the note limit.
+   */
+  function addSealedNote(sealed, folder) {
     if (S.notes.length >= store.LIMITS.notes) { // the list may have grown while the dialog was open
       toast(`You have reached ${store.LIMITS.notes} notes. Delete some to make room.`, 'error');
-      return;
+      return null;
     }
-    const current = active();
     const n = store.createNote('');
     n.cipher = sealed.cipher;
-    n.folder = store.cleanFolder(current ? current.folder : '');
+    n.folder = store.cleanFolder(folder);
     S.notes.push(n);
     S.keys.set(n.id, sealed.keyInfo);
     S.plain.set(n.id, sealed.plain);
@@ -580,7 +593,7 @@
     renderTags();
     persistNow();
     renderAll();
-    toast('Credentials note created. Only the encrypted copy is saved.');
+    return n;
   }
 
   async function decryptActive() {
@@ -3000,6 +3013,7 @@
       C('Security', 'Convert timestamp', timestampDialog, null, editable),
       C('Security', 'CVSS 3.1 calculator', () => cvssDialog()),
       C('Security', 'Subnet calculator (IPv4 and IPv6)', subnetDialog),
+      C('Security', 'Build pentest report from this folder…', () => pentestReportDialog(), null, !!(note && note.folder)),
       sx('Hex encode', 'hexEncode'),
       sx('Hex decode', 'hexDecode'),
       sx('HTML entity encode', 'htmlEncode'),
@@ -3761,6 +3775,171 @@
     toast(`Report created with ${plural(rep.included, 'note')}.`
       + (rep.skippedEncrypted > 0 ? ` ${rep.skippedEncrypted} encrypted note${rep.skippedEncrypted === 1 ? ' was' : 's were'} left out.` : '')
       + (left > 0 ? ` ${left} note${left === 1 ? '' : 's'} did not fit.` : ''));
+  }
+
+  // Build pentest report from this folder… ---------------------------------
+
+  const PENTEST_LOCKED_MSG = 'Some notes locked while you were typing. Unlock them and build the report again.';
+  const PENTEST_CHANGED_MSG = 'The notes changed while the dialog was open. Nothing was created. Build the report again.';
+
+  /**
+   * The Markdown notes of a folder, in list order, as pentest.buildReport takes them. A locked encrypted note is a
+   * bare marker: its title and text are never read. Script notes are not sources.
+   */
+  function pentestSources(folder) {
+    return sortedNotes().filter((n) => n.folder === folder && !isScript(n)).map((n) => {
+      if (isLocked(n)) return { locked: true };
+      const body = bodyOf(n);
+      if (typeof body !== 'string') return { locked: true }; // unlocked but without its text: treated as locked
+      return { body, encrypted: !!n.cipher };
+    });
+  }
+
+  /** Numbers only: the report text built for counting never leaves this function. */
+  function pentestCounts(folder, lang) {
+    const rep = pentest.buildReport({ details: { engagement: 'Preview' }, lang, now: new Date(), notes: pentestSources(folder) });
+    return { findings: rep.findings, notes: rep.notes, locked: rep.skippedLocked, leftOut: rep.leftOut, fromEncrypted: rep.fromEncrypted, failed: !!rep.error };
+  }
+
+  function pentestToast(rep, encrypted) {
+    toast(`Report created with ${plural(rep.findings, 'finding')}.`
+      + (encrypted ? ' Only the encrypted copy is saved.' : '')
+      + (rep.skippedLocked > 0 ? ` ${rep.skippedLocked} locked note${rep.skippedLocked === 1 ? ' was' : 's were'} left out.` : '')
+      + (rep.leftOut > 0 ? ` ${rep.leftOut} finding${rep.leftOut === 1 ? '' : 's'} did not fit.` : ''));
+  }
+
+  async function pentestReportDialog() {
+    const open = active();
+    if (!open || !open.folder) return;
+    const folder = open.folder;
+    if (S.notes.length >= store.LIMITS.notes) {
+      toast(`You have reached ${store.LIMITS.notes} notes. Delete some to make room.`, 'error');
+      return;
+    }
+    // Ids only: the encrypted notes of the folder that are unlocked now. If one locks before the report is built, nothing is created.
+    const watched = S.notes.filter((n) => n.folder === folder && !isScript(n) && n.cipher && !isLocked(n)).map((n) => n.id);
+    const lockedSince = () => watched.some((id) => isLocked(noteById(id)));
+    const startLang = pentest.LANGS.includes(S.settings.reportLanguage) ? S.settings.reportLanguage : 'en';
+    const counts = pentestCounts(folder, startLang);
+    const forced = counts.fromEncrypted;
+
+    const client = h('input', { type: 'text', id: 'pt-client', maxlength: pentest.LIMITS.text, autocomplete: 'off' });
+    const engagement = h('input', { type: 'text', id: 'pt-engagement', maxlength: pentest.LIMITS.text, autocomplete: 'off', value: folder });
+    const tester = h('input', { type: 'text', id: 'pt-tester', maxlength: pentest.LIMITS.text, autocomplete: 'off' });
+    const from = h('input', { type: 'date', id: 'pt-from', autocomplete: 'off' });
+    const to = h('input', { type: 'date', id: 'pt-to', autocomplete: 'off' });
+    const scope = h('textarea', { id: 'pt-scope', maxlength: pentest.LIMITS.scope, autocomplete: 'off' });
+    const lang = h('select', { id: 'pt-lang' }, [['en', 'English'], ['it', 'Italian']].map(([value, label]) => h('option', { value }, label)));
+    lang.value = startLang;
+    const encrypt = h('input', { type: 'checkbox', id: 'pt-encrypt', checked: forced, disabled: forced });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const labels = {
+      client: h('label', { class: 'field' }, h('span', null, 'Client (optional)'), client),
+      engagement: h('label', { class: 'field' }, h('span', null, 'Engagement'), engagement),
+      tester: h('label', { class: 'field' }, h('span', null, 'Tester (optional)'), tester),
+      from: h('label', { class: 'field' }, h('span', null, 'Test dates, from (optional)'), from),
+      to: h('label', { class: 'field' }, h('span', null, 'Test dates, to (optional)'), to),
+      scope: h('label', { class: 'field' }, h('span', null, 'Scope (optional)'), scope),
+      lang: h('label', { class: 'field' }, h('span', null, 'Language of the report'), lang),
+    };
+    const inputs = { client, engagement, tester, from, to, scope, lang };
+    // The message goes right under the field it is about.
+    const refuse = (field, message) => {
+      const name = Object.prototype.hasOwnProperty.call(labels, field) ? field : 'engagement';
+      labels[name].after(err);
+      err.textContent = message;
+      inputs[name].focus();
+      return undefined;
+    };
+
+    let info;
+    if (counts.failed) info = 'The findings could not be counted.';
+    else if (!counts.findings) info = 'No findings in this folder. Write one with /finding in a Markdown note first.';
+    else info = `${plural(counts.findings, 'finding')} in ${plural(counts.notes, 'note')}.`;
+    if (counts.locked > 0) info += ` ${plural(counts.locked, 'locked note')} will be left out.`;
+    if (counts.leftOut > 0) info += ` ${plural(counts.leftOut, 'finding')} will not fit in the report.`;
+
+    const pending = showDialog({
+      title: 'Build pentest report',
+      sensitive: true, // it counts findings of unlocked encrypted notes and holds client details: any lock closes and empties it
+      initialFocus: '#pt-client',
+      body: [
+        h('p', { role: 'status' }, info),
+        labels.client, labels.engagement, labels.tester, labels.from, labels.to, labels.scope, labels.lang,
+        h('label', { class: 'check' }, encrypt, forced
+          ? 'Encrypt the report (always on: it holds findings from encrypted notes)'
+          : 'Encrypt the report'),
+        err,
+      ],
+      actions: [{ label: 'Cancel', value: null }, { label: 'Create report', submit: true, className: 'btn-primary' }],
+      onSubmit: () => {
+        if (!counts.findings) return refuse('engagement', 'There are no findings to put in a report.');
+        for (const name of ['from', 'to']) { // a half-typed date reads as empty: refuse it instead of dropping it
+          if (inputs[name].validity && inputs[name].validity.badInput) return refuse(name, 'Enter a real date, or clear the field.');
+        }
+        const res = pentest.validateDetails({
+          client: client.value, engagement: engagement.value, tester: tester.value,
+          from: from.value, to: to.value, scope: scope.value, lang: lang.value,
+        });
+        if (!res.ok) return refuse(res.field, res.message);
+        return { details: res.details, encrypt: forced || encrypt.checked === true };
+      },
+    });
+    // The page checks the fields itself and shows its own messages; the browser's built-in bubble would replace them.
+    if (engagement.form) {
+      engagement.form.noValidate = true;
+      const create = engagement.form.querySelector('button[type="submit"]');
+      if (create && !counts.findings) create.disabled = true;
+    }
+    const res = await pending;
+    if (!res) {
+      if (lockedSince()) toast(PENTEST_LOCKED_MSG, 'error');
+      return;
+    }
+    if (lockedSince()) { toast(PENTEST_LOCKED_MSG, 'error'); return; }
+    // Only the language is remembered. Client, tester and scope stay in local variables until they are in the report.
+    if (S.settings.reportLanguage !== res.details.lang) {
+      S.settings.reportLanguage = res.details.lang;
+      saveSettings();
+    }
+    const build = () => pentest.buildReport({ details: res.details, lang: res.details.lang, now: new Date(), notes: pentestSources(folder) });
+
+    if (!res.encrypt) {
+      const rep = build();
+      // Text from an encrypted note must never reach a plain note: if the notes changed that way, stop.
+      if (rep.error || rep.fromEncrypted || !rep.findings) { toast(PENTEST_CHANGED_MSG, 'error'); return; }
+      if (addNote(rep.body, undefined, folder)) pentestToast(rep, false);
+      return;
+    }
+
+    // Encrypted: the text is built when the passphrase is submitted and exists only in local variables until it is sealed.
+    let sealed = null;
+    let made = null; // numbers for the message
+    let stale = false;
+    let changed = false;
+    let over = false; // the dialog has gone: a seal that is still running must leave nothing behind
+    const ok = await sealWithNewPassphrase({
+      title: 'Encrypt the pentest report',
+      intro: 'The report is encrypted before it is saved. A forgotten passphrase cannot be recovered.',
+      submitLabel: 'Create report',
+      failureText: 'The report was not created.',
+      idPrefix: 'ptrep',
+      sensitive: true, // any lock closes it: the notes it would read are locking
+      plain: () => {
+        if (over) return null;
+        if (lockedSince()) { stale = true; return null; }
+        const rep = build();
+        if (rep.error || !rep.findings) { changed = true; return null; }
+        made = { findings: rep.findings, skippedLocked: rep.skippedLocked, leftOut: rep.leftOut };
+        return rep.body;
+      },
+      commit: (keyInfo, cipher, plain) => { if (!over) sealed = { keyInfo, cipher, plain }; },
+    });
+    over = true;
+    if (stale || (!ok && lockedSince())) { sealed = null; toast(PENTEST_LOCKED_MSG, 'error'); return; }
+    if (changed) { toast(PENTEST_CHANGED_MSG, 'error'); return; }
+    if (!ok || !sealed || !made) { sealed = null; return; }
+    if (addSealedNote(sealed, folder)) pentestToast(made, true);
   }
 
   // Secret scanner -------------------------------------------------------

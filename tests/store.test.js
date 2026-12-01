@@ -646,3 +646,33 @@ test('import extensions: every listed type except cpnote; the error sentence and
   assert.throws(() => store.checkImportFile('x.ps1.log', 10), /suspicious double extension/);
   assert.throws(() => store.checkImportFile('x.bat.txt', 10), /suspicious double extension/);
 });
+
+test('reportLanguage: en or it, default en, anything else falls back to the default', () => {
+  assert.equal(store.DEFAULT_SETTINGS.reportLanguage, 'en');
+  assert.deepEqual([...store.REPORT_LANGUAGES], ['en', 'it']);
+  assert.ok(Object.isFrozen(store.REPORT_LANGUAGES));
+  const lang = (v) => store.validateState({ v: 1, settings: { reportLanguage: v } }).settings.reportLanguage;
+  assert.equal(lang('it'), 'it');
+  assert.equal(lang('en'), 'en');
+  assert.equal(store.validateSettings({}).reportLanguage, 'en');
+  assert.equal(store.validateSettings(null).reportLanguage, 'en');
+  for (const bad of ['IT', 'It', ' it', 'it ', 'ita', 'de', '', 'en-GB', 0, 1, true, null, ['it'], { 0: 'it' }, '__proto__', 'constructor', 'toString', 'i\u0000t', 'x'.repeat(100000)]) {
+    assert.equal(lang(bad), 'en', JSON.stringify(bad).slice(0, 40));
+  }
+});
+
+test('reportLanguage survives serialize and load, and old stored data gets the default', () => {
+  const settings = { ...store.DEFAULT_SETTINGS, reportLanguage: 'it' };
+  const back = store.parseStored(store.serialize({ notes: [], settings, activeId: null }));
+  assert.equal(back.settings.reportLanguage, 'it');
+  assert.equal(store.validateState({ v: 1, settings: { theme: 'amber' }, notes: [] }).settings.reportLanguage, 'en');
+});
+
+test('a backup carries no settings: a reportLanguage in a backup file is never imported', () => {
+  const made = JSON.parse(store.makeBackup([store.createNote('hello', 1000, ID)], 2000));
+  assert.equal('settings' in made, false);
+  const notes = store.parseBackup(JSON.stringify({ ...made, settings: { reportLanguage: 'it' }, reportLanguage: 'it' }));
+  assert.equal(notes.length, 1);
+  assert.deepEqual(Object.keys(notes[0]).sort(), Object.keys(store.validateNote(store.createNote('x', 1, ID))).sort());
+  assert.equal('reportLanguage' in notes[0], false);
+});
