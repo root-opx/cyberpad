@@ -675,8 +675,9 @@ test('while locking, locked or held nothing is rendered, announced, titled, open
   const unlock = slice(app, 'async function onUnlockSubmit(e) {', '// ------------------------------------------------------ master passphrase');
   assert.ok(unlock.indexOf('if (gen !== M.gen || appLocked() || noteById(note.id) !== note)') < unlock.indexOf('S.keys.set(note.id, keyInfo);'), 'a note unlock in flight restores no key or text after the page was cleared');
   const seal = slice(app, 'async function sealWithNewPassphrase(', 'async function encryptActive()');
-  assert.equal(seal.split('if (gen !== M.gen) return null;').length - 1, 3);
-  assert.ok(seal.lastIndexOf('if (gen !== M.gen) return null;') < seal.indexOf('commit(keyInfo, cipher, text);'));
+  assert.equal(seal.split('if (gen !== M.gen) return null;').length - 1, 4);
+  assert.ok(seal.lastIndexOf('if (gen !== M.gen) return null;') < seal.indexOf('commit(keyInfo, cipher, text, more);'));
+  assert.ok(seal.indexOf('const more = extra ? await extra(keyInfo) : undefined;') < seal.lastIndexOf('if (gen !== M.gen) return null;'), 'the images are sealed before the last check and the commit');
   const bak = slice(app, 'async function exportEncryptedBackup() {', 'function unlockBackupDialog(');
   assert.ok(bak.split('gen !== M.gen || appLocked()').length - 1 >= 4);
   assert.match(slice(app, 'async function hashFile(file) {', '// JWT'), /if \(gen !== M\.gen \|\| appLocked\(\)\) return;/);
@@ -700,16 +701,16 @@ test('audit: every write of the state to storage', () => {
   assert.match(queue, /seal: \(snap\) => \(snap\.key \? sealState\(snap\.key, snap\.text\) : snap\.text\),/);
   assert.match(queue, /if \(snap\.key && !stored\.startsWith\(VAULT_PREFIX\)\) throw refusedWrite\(\);\n[^\n]*\n\s+if \(!S\.storageOk \|\| M\.blocked\) throw refusedWrite\(\);\n\s+guardWrite\(\);[^\n]*\n\s+return platform\.saveState\(stored\);/,
     'last checks before storage: sealed when a key is in use, and not over another tab\'s change');
-  assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\), key: M\.keyInfo \};/, 'the key is captured with the snapshot');
+  assert.match(queue, /let text = serializeState\(\);\n[^\n]*\n\s+return \{ seq: S\.changeSeq, text, key: M\.keyInfo \};/, 'the key is captured with the snapshot');
   assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\{ notes: plan\.notes, trash: plan\.trash \}\), key: snap\.key \};/, 'the storage-full retry is sealed under the same key');
   assert.match(app, /async function sealState\(keyInfo, text\) \{\n\s+return store\.makeVaultEnvelope\(await vault\.seal\(keyInfo, text, 'state'\)\);/);
   // serializeState feeds the queue (its retry with the lists of store.planRoom), the lock's own seal, the size check
-  // before a passphrase is set, and the bin's size check before a save (fitBinForSave), which only measures the
-  // text: it stores and returns nothing.
+  // before a passphrase is set, and the snapshot once more when the bin's size check (fitBinForSave) let notes go.
+  // That check only measures the text the snapshot built: it stores nothing and returns only whether the bin changed.
   assert.equal(app.split('serializeState()').length - 1, 4);
   assert.equal(app.split('serializeState(').length - 1, 5);
-  const fit = slice(app, 'function fitBinForSave(key) {', 'function settleRoomPlan(ok) {');
-  assert.doesNotMatch(fit, /platform\.saveState|vault\.seal|sealState|return [^;]/, 'the bin size check writes nothing and hands no text on');
+  const fit = slice(app, 'function fitBinForSave(key, text) {', 'function settleRoomPlan(ok) {');
+  assert.doesNotMatch(fit, /platform\.saveState|vault\.seal|sealState|serializeState|return (?!false;|true;)[^;]/, 'the bin size check writes nothing and hands no text on');
   assert.equal(app.split('store.serialize(').length - 1, 1);
   // quarantine: once, with the raw stored text read at start-up. Decrypted text has no path to it.
   assert.deepEqual([...app.matchAll(/platform\.quarantine\(([^)]*)\)/g)].map((m) => m[1]), ['loaded.main']);

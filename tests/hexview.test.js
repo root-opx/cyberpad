@@ -735,11 +735,12 @@ test('a file dropped while the hex view is open goes to it and is never imported
   const wire = slice(app, 'let dragDepth = 0;', "document.addEventListener('keydown', onGlobalKeydown);");
   const drop = slice(wire, "window.addEventListener('drop', (e) => {", '    });');
   const toHex = drop.indexOf('if (hexDrop) { hexDrop(e.dataTransfer.files[0]); return; }');
-  const toImport = drop.indexOf('importFiles([...e.dataTransfer.files]);');
+  const toImport = drop.indexOf('importFiles(dropped);');
   assert.ok(toHex > 0 && toImport > toHex, 'the hex view is asked first, and its branch returns');
   assert.ok(drop.indexOf('if (appLocked()) return;') < toHex, 'a locked page takes no drop at all');
   assert.match(wire, /if \(hasFiles\(e\) && !appLocked\(\)\) \{ e\.preventDefault\(\); if \(hexDrop\) return; dragDepth\+\+; els\.dropzone\.hidden = false; \}/, 'no import hint over the hex view');
-  assert.equal(app.split('importFiles(').length - 1, 3, 'the function, the file chooser and the window drop: the hex view never calls it');
+  assert.equal(app.split('importFiles(').length - 1, 4, 'the function, the file chooser, the window drop and the files of an editor drop that are not pictures: the hex view never calls it');
+  assert.ok(drop.indexOf('dropOnEditor(dropped)') > toHex, 'a drop on the editor is routed only after the hex view was asked');
   assert.doesNotMatch(dialog, /importFiles|els\.fileInput|els\.hashFileInput/);
   assert.match(dialog, /hexDrop = takeDrop;/);
   assert.match(dialog, /const takeDrop = \(file\) => \{ dropBox\.classList\.remove\('over'\); load\(file\); \};/);

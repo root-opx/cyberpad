@@ -99,7 +99,7 @@ test('pickable: every note but the open one, in the given order', () => {
 test('the pane is emptied in every lock path that empties the preview', () => {
   // Per-note lock (Alt+L without a master passphrase, the idle timer, a hidden tab: all reach lockAll through lockNow).
   const lockAll = slice(app, 'async function lockAll(reason) {', '  /** New-passphrase and repeat fields');
-  assert.match(lockAll, /S\.keys\.clear\(\);\n\s+S\.plain\.clear\(\);\n\s+S\.meta\.clear\(\);\n\s+emptyRef\(\);[^\n]*\n\s+closeSlash\(\);\n\s+hideSeltools\(\);\n\s+renderAll\(\);/, 'emptied before anything is rendered again');
+  assert.match(lockAll, /S\.keys\.clear\(\);\n\s+S\.plain\.clear\(\);\n\s+S\.imgPlain\.clear\(\);[^\n]*\n\s+imageUrls\.releaseAll\(\);[^\n]*\n\s+S\.meta\.clear\(\);\n\s+emptyRef\(\);[^\n]*\n\s+closeSlash\(\);\n\s+hideSeltools\(\);\n\s+renderAll\(\);/, 'emptied before anything is rendered again');
   // The lock of the whole app: the pane's text goes as soon as the page is covered.
   const lockApp = slice(app, 'async function lockApp() {', 'async function lockInPage() {');
   assert.match(lockApp, /M\.locking = true;\n\s+showMasterScreen\('locking'\);[^\n]*\n\s+let clean = false;\n\s+try \{\n\s+emptyRef\(\);/);
@@ -116,12 +116,12 @@ test('the pane is emptied in every lock path that empties the preview', () => {
   assert.match(lockNow, /if \(masterOn\(\)\) return lockApp\(\);\n\s+return lockAll\(reason\);/);
   // A .cpnote reloaded from its file locks the note again.
   const reload = slice(app, 'async function replaceWithFileText(note, text) {', 'function replaceNoteBody(note, text) {');
-  assert.match(reload, /S\.plain\.delete\(note\.id\);\n\s+S\.meta\.delete\(note\.id\);\n\s+S\.sealFailed\.delete\(note\.id\);\n\s+if \(ref\.id === note\.id\) emptyRef\(\);/);
+  assert.match(reload, /S\.plain\.delete\(note\.id\);\n\s+S\.imgPlain\.delete\(note\.id\);[^\n]*\n\s+imageUrls\.releaseNote\(note\.id\);\n\s+S\.meta\.delete\(note\.id\);\n\s+S\.sealFailed\.delete\(note\.id\);\n\s+if \(ref\.id === note\.id\) emptyRef\(\);/);
 });
 
 test('emptyRef and closeRef remove the text and the title, and closeRef renders nothing on a locked page', () => {
   const empty = slice(paneCode, 'function emptyRef() {', '/** Forgets the pane');
-  assert.match(empty, /ref\.shown = null;\n\s+els\.refBody\.replaceChildren\(\);\n\s+els\.refTitle\.textContent = '';\n\s+els\.refPane\.setAttribute\('aria-label', 'Reference note'\);/);
+  assert.match(empty, /ref\.shown = null;\n\s+imageUrls\.begin\('ref'\);[^\n]*\n\s+imageUrls\.sweep\(\);\n\s+els\.refBody\.replaceChildren\(\);\n\s+els\.refTitle\.textContent = '';\n\s+els\.refPane\.setAttribute\('aria-label', 'Reference note'\);/);
   const drop = slice(paneCode, 'function dropRef() {', 'function closeRef(');
   assert.match(drop, /ref\.id = null;\n\s+ref\.source = false;\n\s+emptyRef\(\);\n\s+els\.refPane\.hidden = true;\n\s+delete els\.workspace\.dataset\.ref;\n\s+\}/);
   assert.doesNotMatch(drop, /render|applySettings/, 'safe while the page is being cleared');
@@ -144,11 +144,11 @@ test('nothing renders into the pane while the app is locked or locking, and a lo
 
 test('the pane is drawn by the existing renderer with task boxes off, and has no HTML path of its own', () => {
   const draw = slice(paneCode, 'function renderRef() {', '/** Shows a note in the pane');
-  assert.match(draw, /else content = renderMarkdown\(markdown\.parse\(body\), renderCtx\(true\)\);/);
+  assert.match(draw, /else content = renderMarkdown\(markdown\.parse\(body\), renderCtx\(true, note, 'ref'\)\);/);
   assert.match(draw, /else if \(isScript\(note\)\) content = scriptBlock\(note, body\);/);
   assert.match(draw, /else if \(ref\.source\) content = h\('pre', \{ class: 'ref-source' \}, body\);/, 'Source is one text node');
   assert.equal(app.split('renderMarkdown(').length - 1, 2, 'the preview and the pane, nothing else');
-  assert.match(app, /function renderCtx\(readOnly\) \{\n\s+let titles = null;\n\s+return \{\n\s+readOnly,/);
+  assert.match(app, /function renderCtx\(readOnly, note = null, slot = ''\) \{\n\s+let titles = null;\n\s+let drawn = 0;\n\s+return \{\n\s+readOnly,/);
   assert.match(render, /disabled: ctx\.readOnly,/, 'the renderer turns the task boxes off');
   assert.doesNotMatch(paneCode, /innerHTML|insertAdjacentHTML|outerHTML|\.style\b|setAttribute\('style'|console\.|localStorage|sessionStorage/);
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'js', 'core', 'refpane.js'), 'utf8'), /document|window|console\.|localStorage|RegExp/);

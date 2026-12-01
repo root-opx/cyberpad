@@ -46,7 +46,7 @@ test('backups, exports and every reader of the notes leave the bin out', () => {
   const backups = [...app.matchAll(/store\.makeBackup\(([^)]*)\)/g)].map((m) => m[1]);
   assert.deepEqual(backups, ['S.notes', 'S.notes']);
   // S.trash is used in the save path, the delete and undo flow and the bin's own code. Everywhere else it is only
-  // loaded, cleared, or counted for the command's title.
+  // loaded, cleared, counted for the command's title, or measured for the total size of images (the bin counts).
   const rest = app
     .replace(binCode, '')
     .replace(del, '')
@@ -57,6 +57,7 @@ test('backups, exports and every reader of the notes leave the bin out', () => {
     'S.trash = state.trash;',
     'S.trash = [];',
     'S.trash = opened.state.trash;',
+    'return IM.usedBytes(S.notes, S.trash) + (p && !p.binned ? IM.usedBytes([p.note], []) : 0);',
     "C('Note', S.trash.length ? `Open the bin… (${S.trash.length})` : 'Open the bin…', () => openBin(), null, S.trash.length > 0),",
   ]);
   assert.equal(app.split('store.serialize(').length - 1, 1, 'one place puts the bin into the saved state');
@@ -140,9 +141,12 @@ test('storage full: the retry changes nothing in memory; afterSave commits throu
 });
 
 test('too large: the fit goes through store.fitTrash with the limit of the form being written', () => {
-  const fit = slice(app, 'function fitBinForSave(key) {', 'function settleRoomPlan(ok) {');
-  assert.ok(fit.includes('store.fitTrash(serializeState(), store.capTrash(S.trash), { sealed: !!key, maxChars: max })'));
-  assert.ok(fit.includes('if (!fit.dropped) return;'));
+  const fit = slice(app, 'function fitBinForSave(key, text) {', 'function settleRoomPlan(ok) {');
+  assert.ok(fit.includes('store.fitTrash(text, store.capTrash(S.trash), { sealed: !!key, maxChars: max })'));
+  assert.ok(fit.includes('if (!fit.dropped) return false;'));
+  assert.doesNotMatch(fit, /serializeState/, 'the text of the save is measured, never built a second time');
+  const snap = slice(app, 'snapshot() {', 'seal:');
+  assert.match(snap, /let text = serializeState\(\);\n\s+if \(fitBinForSave\(M\.keyInfo, text\)\) text = serializeState\(\);/, 'built again only when the bin lost notes');
   assert.ok(app.includes('lastSnapChars = S.lastStateChars;'), 'the first save already knows the size of what was loaded');
 });
 

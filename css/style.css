@@ -1671,6 +1671,25 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 /* ---------- reference links (CVE, CWE, ATT&CK) ---------- */
 .preview a.ref { text-decoration-style: dashed; }
 
+/* ---------- images in notes ---------- */
+.preview .img-btn {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--line);
+  background: none;
+  line-height: 0;
+  vertical-align: top;
+  cursor: zoom-in;
+}
+.preview .img-btn:hover { border-color: var(--dim); }
+.preview .img-btn:focus-visible { outline: 2px solid var(--cool); outline-offset: 1px; }
+.note-img { display: block; max-width: 100%; height: auto; }
+.preview .img-missing { color: var(--dim); font-style: italic; }
+.image-frame { max-height: 70vh; overflow: auto; border: 1px solid var(--line); background: var(--panel); }
+.image-frame .note-img { width: auto; max-height: 68vh; margin: 0 auto; object-fit: contain; }
+.image-alt { margin: 0.6rem 0 0; font-size: var(--fs-s); color: var(--dim); overflow-wrap: anywhere; }
+
 /* ---------- subnet calculator ---------- */
 .modal .net-input { width: 100%; margin-bottom: 0.3rem; }
 .net-check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding-top: 0.6rem; border-top: 1px solid var(--line); }
@@ -1718,6 +1737,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   .preview a[href^="http"]::after { content: " (" attr(href) ")"; font-size: var(--fs-xs); color: var(--dim); overflow-wrap: anywhere; }
 
   h1, h2, h3 { break-after: avoid; }
+  .preview .img-btn { border: 0; break-inside: avoid; }
   pre, blockquote, tr { break-inside: avoid; }
 
   /* Browsers drop backgrounds by default: nothing below may depend on one. */
