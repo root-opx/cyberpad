@@ -1716,7 +1716,23 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 .flag-code { padding: 0.2rem 0.45rem; background: var(--void); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7rem; overflow-y: auto; }
 .flag-via { color: var(--dim); font-size: var(--fs-xs); white-space: nowrap; }
 
+.modal.bin .modal-body { max-height: min(40rem, 72vh); overflow-y: auto; }
+.modal p.bin-count { color: var(--ink); }
+.bin-list { list-style: none; margin: 0 0 0.9rem; padding: 0; display: grid; gap: 0.4rem; }
+.bin-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0.1rem 0.5rem; align-items: center; padding: 0.4rem 0.5rem; border: 1px solid var(--line); }
+.bin-title { grid-column: 1; grid-row: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bin-meta { grid-column: 1; grid-row: 2; color: var(--dim); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.bin-row button { grid-row: 1 / span 2; }
+.bin-restore { grid-column: 2; }
+.bin-remove { grid-column: 3; }
+
 @media (max-width: 760px) {
+  .bin-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .bin-title, .bin-meta { grid-column: 1 / -1; }
+  .bin-meta { grid-row: 2; }
+  .bin-row button { grid-row: 3; min-height: 2.75rem; }
+  .bin-restore { grid-column: 1; }
+  .bin-remove { grid-column: 2; }
   .flag-row { grid-template-columns: minmax(0, 1fr) auto auto; }
   .flag-code { grid-column: 1 / -1; }
   .flag-via { grid-column: 1; }

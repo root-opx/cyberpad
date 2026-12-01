@@ -643,7 +643,7 @@ test('a lock that cannot save: the envelope object is kept and the page cleared;
 
   const wipe = slice(app, 'function wipePage() {', 'function blockWindow(mode) {');
   for (const cleared of ['M.gen += 1;', 'S.notes = [];', 'S.activeId = null;', 'S.keys.clear();', 'S.plain.clear();', 'S.meta.clear();', "els.editor.value = '';", 'clearHl();', 'clearMirror();',
-    'els.preview', 'els.noteList', 'els.tagList', 'els.toasts', 'els.modal', 'els.paletteList', 'els.search', 'els.findInput', "document.title = 'CyberPad';", 'forgetFileState(n.id)', 'S.pendingDelete = null;']) {
+    'els.preview', 'els.noteList', 'els.tagList', 'els.toasts', 'els.modal', 'els.paletteList', 'els.search', 'els.findInput', "document.title = 'CyberPad';", 'forgetFileState(n.id)', 'S.pendingDelete = null;', 'S.trash = [];']) {
     assert.ok(wipe.includes(cleared), `${cleared} is cleared`);
   }
   const blob = slice(app, 'async function writeLockedBlob() {', 'function restoreFromBlob(opened) {');
@@ -703,8 +703,11 @@ test('audit: every write of the state to storage', () => {
   assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\), key: M\.keyInfo \};/, 'the key is captured with the snapshot');
   assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\), key: snap\.key \};/, 'the storage-full retry is sealed under the same key');
   assert.match(app, /async function sealState\(keyInfo, text\) \{\n\s+return store\.makeVaultEnvelope\(await vault\.seal\(keyInfo, text, 'state'\)\);/);
-  // serializeState feeds the queue, the lock's own seal and the size check before a passphrase is set.
-  assert.equal(app.split('serializeState()').length - 1, 4);
+  // serializeState feeds the queue, the lock's own seal, the size check before a passphrase is set, and the bin's
+  // size check before a save (fitBinForSave), which only measures the text: it stores and returns nothing.
+  assert.equal(app.split('serializeState()').length - 1, 5);
+  const fit = slice(app, 'function fitBinForSave(key) {', 'const VAULT_PREFIX');
+  assert.doesNotMatch(fit, /platform\.saveState|vault\.seal|sealState|return [^;]/, 'the bin size check writes nothing and hands no text on');
   assert.equal(app.split('store.serialize(').length - 1, 1);
   // quarantine: once, with the raw stored text read at start-up. Decrypted text has no path to it.
   assert.deepEqual([...app.matchAll(/platform\.quarantine\(([^)]*)\)/g)].map((m) => m[1]), ['loaded.main']);

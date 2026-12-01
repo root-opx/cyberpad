@@ -1015,3 +1015,230 @@ test('claimsVaultText: bounded, and one answer for every kind of text', () => {
   assert.equal(store.claimsVaultText(big), true);
   assert.ok(Date.now() - t0 < 200);
 });
+
+// ------------------------------------------------------------------ the bin
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = 1800000000000;
+const binId = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+const binEntry = (i, at, body = `note ${i}`) => ({ note: store.createNote(body, 1000, binId(i)), deletedAt: at });
+
+test('the bin: a state without one is written exactly as before, and reads back with an empty bin', () => {
+  const note = store.createNote('# hi', 1000, ID);
+  const base = { notes: [note], settings: store.DEFAULT_SETTINGS, activeId: ID };
+  const text = store.serialize(base);
+  assert.equal(store.serialize({ ...base, trash: [] }), text, 'an empty bin leaves no field');
+  assert.equal(store.serialize({ ...base, trash: undefined }), text);
+  assert.ok(!text.includes('trash'));
+  const old = store.parseStored(text, NOW);
+  assert.deepEqual(old.trash, []);
+  assert.equal(old.trashStale, false);
+  assert.deepEqual(store.validateState({ v: 1 }, NOW).trash, []);
+  assert.deepEqual(store.parseStored('', NOW).trash, []);
+});
+
+test('the bin: serialize and parse round trip, with text, folder, pin, language, history and dates', () => {
+  const live = store.createNote('live', 1000, ID);
+  const gone = { ...store.createNote('print(1)', 2000, binId(1)), pinned: true, folder: 'Work', lang: 'python', updated: 3000, history: [{ t: 2500, body: 'old' }] };
+  const sealed = { ...store.createNote('', 2000, binId(2)), cipher: ENV };
+  const trash = [{ note: gone, deletedAt: NOW - DAY }, { note: sealed, deletedAt: NOW - 5 }];
+  const text = store.serialize({ notes: [live], settings: store.DEFAULT_SETTINGS, activeId: ID, trash });
+  const back = store.parseStored(text, NOW);
+  assert.equal(back.error, null);
+  assert.deepEqual(back.notes, [live]);
+  assert.deepEqual(back.trash, trash);
+  assert.equal(back.trashStale, false);
+  assert.equal(store.serialize({ notes: back.notes, settings: back.settings, activeId: back.activeId, trash: back.trash }), text, 'stable');
+});
+
+test('the bin: an encrypted note is stored as ciphertext only, and a file link never goes in', () => {
+  const sealed = { ...store.createNote('', 1, binId(1)), cipher: ENV, body: 'in-memory plaintext', history: [{ t: 1, body: 'old plaintext' }], file: { linkId: 'a'.repeat(32), name: 'x.cpnote', format: 'cpnote' } };
+  const trash = store.addToTrash([], sealed, NOW);
+  assert.equal(trash[0].note.body, '');
+  assert.deepEqual(trash[0].note.history, []);
+  assert.equal(trash[0].note.file, null);
+  assert.deepEqual(trash[0].note.cipher, ENV);
+  const text = store.serialize({ notes: [], settings: store.DEFAULT_SETTINGS, activeId: null, trash: [{ note: sealed, deletedAt: NOW }] });
+  assert.ok(!text.includes('plaintext') && !text.includes('x.cpnote'), 'serialize strips them too, whatever the caller holds');
+  // A stored entry that carries a link (not written by CyberPad) loses it; plaintext next to ciphertext is not kept.
+  const raw = { v: 1, notes: [], trash: [{ note: { id: binId(2), body: 'leak', cipher: ENV, file: { linkId: 'b'.repeat(32), name: 'y.cpnote', format: 'cpnote' } }, deletedAt: NOW }] };
+  const back = store.validateState(raw, NOW).trash;
+  assert.equal(back.length, 1);
+  assert.equal(back[0].note.file, null);
+  assert.equal(back[0].note.body, '');
+});
+
+test('the bin: bad shapes are dropped, never repaired', () => {
+  const good = binEntry(1, NOW - 1000);
+  const list = [
+    null, 42, 'text', [], [good.note, NOW],
+    {},
+    { note: good.note },                                // no time
+    { deletedAt: NOW },                                 // no note
+    { note: good.note, deletedAt: String(NOW) },
+    { note: good.note, deletedAt: -1 },
+    { note: good.note, deletedAt: 1.5 },
+    { note: good.note, deletedAt: NaN },
+    { note: good.note, deletedAt: null },
+    { note: null, deletedAt: NOW },
+    { note: 'x', deletedAt: NOW },
+    { note: [], deletedAt: NOW },
+    good,
+  ];
+  assert.deepEqual(store.validateTrash(list, NOW), [good]);
+  for (const notList of [null, undefined, 5, 'x', {}, { length: 1, 0: good }]) assert.deepEqual(store.validateTrash(notList, NOW), []);
+  const st = store.validateState({ v: 1, notes: [], trash: list }, NOW);
+  assert.deepEqual(st.trash, [good]);
+  assert.equal(st.trashStale, true, 'the stored copy still holds what was dropped');
+  assert.equal(store.validateState({ v: 1, notes: [], trash: 'x' }, NOW).trashStale, true);
+});
+
+test('the bin: an entry whose note fails validation is dropped; a second entry with the same id too', () => {
+  const good = binEntry(1, NOW - 10);
+  const list = [
+    { note: { id: '../../etc', body: 'bad id' }, deletedAt: NOW },
+    { note: { id: binId(2), body: 'x'.repeat(store.LIMITS.body + 1) }, deletedAt: NOW },
+    { note: { id: binId(3), cipher: { ...ENV, iter: 10 } }, deletedAt: NOW },
+    { note: { body: 'no id' }, deletedAt: NOW },
+    good,
+    { note: { ...good.note, body: 'same id again' }, deletedAt: NOW - 5 },
+  ];
+  assert.deepEqual(store.validateTrash(list, NOW), [good]);
+  // The same field rules as a stored note: a bad folder, language or history entry is not carried over.
+  const odd = store.validateTrash([{ note: { id: binId(4), body: 'ok', folder: 'a/b', lang: '__proto__', pinned: 'yes', history: [{ t: 'now', body: 1 }, { t: 5, body: 'old' }] }, deletedAt: NOW }], NOW);
+  assert.deepEqual(odd[0].note, { id: binId(4), body: 'ok', cipher: null, pinned: false, created: NOW, updated: NOW, history: [{ t: 5, body: 'old' }], file: null, folder: '', lang: '' });
+});
+
+test('the bin: future and expired dates', () => {
+  const at = (deletedAt) => store.validateTrash([binEntry(1, deletedAt)], NOW).length;
+  assert.equal(at(NOW), 1);
+  assert.equal(at(NOW - store.LIMITS.trashMs), 1, 'exactly 30 days: still kept');
+  assert.equal(at(NOW - store.LIMITS.trashMs - 1), 0, 'older than 30 days');
+  assert.equal(at(0), 0);
+  assert.equal(at(NOW + store.LIMITS.trashFutureMs), 1, 'a clock set back by up to a day');
+  assert.equal(at(NOW + store.LIMITS.trashFutureMs + 1), 0, 'more than a day in the future');
+  assert.equal(at(8.64e15), 0);
+  assert.equal(store.LIMITS.trashMs, 30 * DAY);
+  assert.equal(store.LIMITS.trash, 200);
+});
+
+test('the bin: more than 200 entries keeps the newest 200, and the scan is bounded', () => {
+  const many = [];
+  for (let i = 0; i < 250; i++) many.push(binEntry(i, NOW - 250 + i));
+  const kept = store.validateTrash(many, NOW);
+  assert.equal(kept.length, 200);
+  assert.equal(kept[0].note.id, binId(50), 'the 50 oldest went');
+  assert.equal(kept[199].note.id, binId(249));
+  const huge = new Array(100000).fill(binEntry(1, NOW));
+  assert.equal(store.validateTrash(huge, NOW).length, 1);
+  const tail = new Array(5000).fill(null).concat([binEntry(2, NOW)]);
+  assert.deepEqual(store.validateTrash(tail, NOW), [], 'only the first 1,000 raw entries are looked at');
+  const text = store.serialize({ notes: [], settings: store.DEFAULT_SETTINGS, activeId: null, trash: many });
+  assert.equal(JSON.parse(text).trash.length, 200, 'serialize never writes more than the limit');
+});
+
+test('the bin: prototype-polluting keys do nothing', () => {
+  const text = `{"v":1,"notes":[],"trash":[
+    {"__proto__":{"note":{"id":"${binId(1)}","body":"inherited"},"deletedAt":${NOW}}},
+    {"note":{"id":"${binId(2)}","body":"ok","__proto__":{"pinned":true,"folder":"Evil"},"constructor":{"prototype":{"x":1}}},"deletedAt":${NOW},"__proto__":{"polluted":true}},
+    {"constructor":{"prototype":{"polluted":true}},"note":{"id":"${binId(3)}","body":"three"},"deletedAt":${NOW}}
+  ],"__proto__":{"trash":[{"note":{"id":"${binId(4)}","body":"x"},"deletedAt":${NOW}}]}}`;
+  const back = store.parseStored(text, NOW);
+  assert.equal({}.polluted, undefined);
+  assert.equal({}.x, undefined);
+  assert.deepEqual(back.trash.map((e) => e.note.id), [binId(2), binId(3)], 'an entry is read from its own fields only');
+  for (const e of back.trash) {
+    assert.equal(Object.getPrototypeOf(e), Object.prototype);
+    assert.equal(Object.getPrototypeOf(e.note), Object.prototype);
+    assert.deepEqual(Object.keys(e), ['note', 'deletedAt']);
+  }
+  assert.equal(back.trash[0].note.pinned, false);
+  assert.equal(back.trash[0].note.folder, '');
+  // A bin that exists only on the prototype of the parsed state is not a bin.
+  const inherited = Object.create({ trash: [binEntry(1, NOW)] });
+  inherited.v = 1;
+  inherited.notes = [];
+  assert.deepEqual(store.validateState(inherited, NOW).trash, []);
+});
+
+test('the bin: adding copies the note, replaces the same id, and a full bin loses its oldest', () => {
+  const note = { ...store.createNote('text', 1, binId(1)), history: [{ t: 1, body: 'v1' }] };
+  const one = store.addToTrash([], note, NOW);
+  assert.deepEqual(one, [{ note: { ...note, file: null }, deletedAt: NOW }]);
+  assert.notEqual(one[0].note, note);
+  assert.notEqual(one[0].note.history, note.history);
+  assert.notEqual(one[0].note.history[0], note.history[0], 'a later edit of the note does not reach the bin');
+  const again = store.addToTrash(one, { ...note, body: 'newer' }, NOW + 5);
+  assert.equal(again.length, 1);
+  assert.equal(again[0].note.body, 'newer');
+  assert.equal(one[0].note.body, 'text', 'the list given is not changed');
+
+  let full = [];
+  for (let i = 0; i < 200; i++) full.push(binEntry(i, NOW - 1000 + i));
+  full = store.validateTrash(full, NOW);
+  assert.equal(full.length, 200);
+  const next = store.addToTrash(full, store.createNote('newest', 1, binId(999)), NOW);
+  assert.equal(next.length, 200);
+  assert.ok(!next.some((e) => e.note.id === binId(0)), 'the oldest one went');
+  assert.equal(next[0].note.id, binId(1));
+  assert.equal(next[199].note.id, binId(999));
+  assert.equal(full.length, 200);
+  assert.equal(store.addToTrash(null, note, NOW).length, 1);
+});
+
+test('the bin: purge by age', () => {
+  const trash = [binEntry(1, NOW - 31 * DAY), binEntry(2, NOW - 30 * DAY), binEntry(3, NOW - DAY), binEntry(4, NOW)];
+  assert.deepEqual(store.purgeTrash(trash, NOW).map((e) => e.note.id), [binId(2), binId(3), binId(4)]);
+  assert.deepEqual(store.purgeTrash(trash, NOW + 29 * DAY + 1).map((e) => e.note.id), [binId(4)]);
+  assert.deepEqual(store.purgeTrash(trash, NOW + 31 * DAY), []);
+  assert.equal(trash.length, 4, 'a new list');
+  assert.deepEqual(store.purgeTrash(null, NOW), []);
+  assert.deepEqual(store.purgeTrash([], NOW), []);
+});
+
+test('the bin: when storage is full, bin entries go before any history is trimmed', () => {
+  const trash = [binEntry(3, NOW - 1), binEntry(1, NOW - 3), binEntry(2, NOW - 2)];
+  const first = store.makeRoom(trash);
+  assert.equal(first.trimHistory, false, 'history is left alone while the bin holds anything');
+  assert.equal(first.dropped, 2);
+  assert.deepEqual(first.trash.map((e) => e.note.id), [binId(3)], 'the oldest went, the newest stays');
+  const second = store.makeRoom(first.trash);
+  assert.deepEqual([second.trimHistory, second.dropped, second.trash.length], [false, 1, 0]);
+  const third = store.makeRoom(second.trash);
+  assert.deepEqual(third, { trash: [], dropped: 0, trimHistory: true }, 'only an empty bin lets history be trimmed');
+  assert.equal(store.makeRoom(null).trimHistory, true);
+  // A full bin is empty after at most eight tries.
+  let bin = [];
+  for (let i = 0; i < 200; i++) bin.push(binEntry(i, NOW - i));
+  let tries = 0;
+  while (bin.length && tries < 50) { bin = store.makeRoom(bin).trash; tries++; }
+  assert.equal(tries, 8);
+  assert.equal(store.HISTORY_WHEN_FULL, 3);
+});
+
+test('the bin: a state too long to store loses its oldest bin entries, as many as it takes', () => {
+  const trash = [binEntry(1, NOW - 3, 'a'.repeat(1000)), binEntry(2, NOW - 2, 'b'.repeat(1000)), binEntry(3, NOW - 1, 'c'.repeat(1000))];
+  const state = (t) => store.serialize({ notes: [], settings: store.DEFAULT_SETTINGS, activeId: null, trash: t });
+  const full = state(trash).length;
+  assert.equal(store.trimTrashToFit(trash, 0).length, 3);
+  assert.equal(store.trimTrashToFit(trash, -5).length, 3);
+  assert.equal(store.trimTrashToFit(trash, NaN).length, 3);
+  for (const excess of [1, 500, 1200, 2500]) {
+    const kept = store.trimTrashToFit(trash, excess);
+    assert.ok(full - state(kept).length >= excess, `freed at least ${excess}`);
+    assert.ok(kept.every((e, i) => e === trash[trash.length - kept.length + i]), 'the newest are the ones kept');
+  }
+  assert.equal(store.trimTrashToFit(trash, 1).length, 2);
+  assert.equal(store.trimTrashToFit(trash, 1200).length, 1);
+  assert.deepEqual(store.trimTrashToFit(trash, 1e9), [], 'not enough in the bin: all of it goes');
+  assert.deepEqual(store.trimTrashToFit(null, 10), []);
+});
+
+test('the bin: backups never include it', () => {
+  const live = store.createNote('live', 1, ID);
+  const text = store.makeBackup([live], NOW);
+  assert.ok(!Object.keys(JSON.parse(text)).includes('trash'));
+  // A backup file that carries a bin anyway: its entries are not imported.
+  const forged = JSON.stringify({ app: 'cyberpad', v: 1, exported: NOW, notes: [live], trash: [binEntry(1, NOW)] });
+  assert.deepEqual(store.parseBackup(forged, NOW).map((n) => n.id), [ID]);
+});
