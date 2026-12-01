@@ -481,3 +481,122 @@ test('requests post only listed formats; replies accept only listed formats', as
   fake.reply({ type: 'fileOpened', id: lastId(fake), linkId: LK, name: 'a.exe', format: 'exe', text: 'x', alreadyLinked: false });
   await assert.rejects(o2, /unexpected reply/);
 });
+
+// ------------------------------------------------- master passphrase: the stored text is one opaque string
+
+const VAULT_TEXT = '{"app":"cyberpad-vault","v":1,"kdf":"PBKDF2-SHA256","iter":600000,"salt":"AAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","data":"AAAAAAAAAAAAAAAAAAAAAAAA"}';
+
+/** A storage fake with `length` and `key(i)`, and an optional quota on one key. */
+function listStorage(init = {}, { full = false } = {}) {
+  const m = new Map(Object.entries(init));
+  return {
+    get length() { return m.size; },
+    key: (i) => [...m.keys()][i] ?? null,
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => {
+      if (full) { const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; }
+      m.set(k, String(v));
+    },
+    removeItem: (k) => { m.delete(k); },
+    map: m,
+  };
+}
+
+test('a vault envelope is saved and loaded as it is, with the existing save message and nothing new', async () => {
+  const fake = fakeWebview();
+  const d = createPlatform(env({ chrome: fake.chrome }));
+  const saving = d.saveState(VAULT_TEXT);
+  assert.deepEqual(fake.posted[0], { type: 'save', id: lastId(fake), data: VAULT_TEXT }, 'the same message, the envelope as its data');
+  fake.reply({ type: 'saved', id: lastId(fake) });
+  await saving;
+  const loading = d.loadState();
+  fake.reply({ type: 'loaded', id: lastId(fake), main: VAULT_TEXT, backup: VAULT_TEXT });
+  const loaded = await loading;
+  assert.equal(loaded.main, VAULT_TEXT);
+  assert.equal(loaded.backup, VAULT_TEXT);
+  assert.deepEqual(store.pickStored(loaded.main, loaded.backup).kind, 'vault');
+
+  const ls = listStorage();
+  const b = createPlatform(env({ localStorage: ls }));
+  await b.saveState(VAULT_TEXT);
+  assert.equal(ls.map.get('cyberpad.v1'), VAULT_TEXT);
+  assert.equal((await b.loadState()).main, VAULT_TEXT);
+});
+
+test('a failed browser save leaves the previous stored copy as it was', async () => {
+  const ls = listStorage({ 'cyberpad.v1': VAULT_TEXT }, { full: true });
+  const b = createPlatform(env({ localStorage: ls }));
+  await assert.rejects(b.saveState(`${VAULT_TEXT} `), (e) => e instanceof PlatformError && e.reason === 'quota');
+  assert.equal(ls.map.get('cyberpad.v1'), VAULT_TEXT);
+  assert.equal(ls.map.size, 1);
+});
+
+test('browser quarantine stores exactly the raw text it is given, under an unreadable-<time> key', async () => {
+  const ls = listStorage({ 'cyberpad.v1': VAULT_TEXT });
+  const b = createPlatform(env({ localStorage: ls }));
+  await b.quarantine(VAULT_TEXT);
+  const keys = [...ls.map.keys()].filter((k) => k !== 'cyberpad.v1');
+  assert.equal(keys.length, 1);
+  assert.match(keys[0], /^cyberpad\.v1\.unreadable-\d+$/);
+  assert.equal(ls.map.get(keys[0]), VAULT_TEXT, 'ciphertext in, the same ciphertext kept');
+  assert.equal(ls.map.get('cyberpad.v1'), VAULT_TEXT, 'the main copy is not touched');
+});
+
+test('desktop quarantine sends no text at all', async () => {
+  const fake = fakeWebview();
+  const d = createPlatform(env({ chrome: fake.chrome }));
+  const p = d.quarantine('anything, even decrypted text by mistake');
+  assert.deepEqual(fake.posted[0], { type: 'quarantine', id: lastId(fake) });
+  fake.reply({ type: 'quarantined', id: lastId(fake) });
+  await p;
+});
+
+test('quarantinedKeys lists only the copies quarantine() made; removeQuarantined deletes exactly those', () => {
+  const ls = listStorage({
+    'cyberpad.v1': VAULT_TEXT,
+    'cyberpad.theme': 'amber',
+    'cyberpad.v1.unreadable-1700000000000': 'old plain notes',
+    'cyberpad.v1.unreadable-1700000000001': '{broken',
+    'cyberpad.v1.unreadable-': 'no time',
+    'cyberpad.v1.unreadable-12ab': 'not a time',
+    'cyberpad.v1.unreadable-1700000000000.bak': 'something else',
+    'xcyberpad.v1.unreadable-1': 'another prefix',
+    'neonpad.v1': 'legacy',
+    'other-app': 'x',
+  });
+  const b = createPlatform(env({ localStorage: ls }));
+  assert.deepEqual(b.quarantinedKeys().sort(), ['cyberpad.v1.unreadable-1700000000000', 'cyberpad.v1.unreadable-1700000000001']);
+  assert.equal(b.removeQuarantined(), 2);
+  assert.deepEqual(b.quarantinedKeys(), []);
+  assert.equal(ls.map.size, 8, 'nothing else is removed');
+  assert.equal(ls.map.get('cyberpad.v1'), VAULT_TEXT);
+  assert.equal(ls.map.get('cyberpad.theme'), 'amber');
+  assert.equal(b.removeQuarantined(), 0);
+});
+
+test('quarantinedKeys is bounded, empty on the desktop, and survives a storage that throws', (t) => {
+  const many = {};
+  for (let i = 0; i < 1500; i++) many[`cyberpad.v1.unreadable-${1700000000000 + i}`] = 'x';
+  assert.equal(createPlatform(env({ localStorage: listStorage(many) })).quarantinedKeys().length, 1000);
+
+  const fake = fakeWebview();
+  const d = createPlatform(env({ chrome: fake.chrome }));
+  assert.deepEqual(d.quarantinedKeys(), []);
+  assert.equal(d.removeQuarantined(), 0);
+  assert.equal(fake.posted.length, 0, 'no bridge message');
+
+  t.mock.method(console, 'error', () => {});
+  const broken = { get length() { throw new Error('SecurityError'); } };
+  const b = createPlatform(env({ localStorage: broken }));
+  assert.deepEqual(b.quarantinedKeys(), []);
+  assert.equal(b.removeQuarantined(), 0);
+});
+
+test('platform.js logs error names only, and has no bridge message beyond the ones the host already knows', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'js', 'platform.js'), 'utf8');
+  const types = new Set([...src.matchAll(/request\((?:relink \? 'relinkFile' : )?'([A-Za-z]+)'/g)].map((m) => m[1]));
+  assert.deepEqual([...types].sort(), ['checkFiles', 'exportFile', 'load', 'matchesLastWrite', 'openFile', 'pruneLinks', 'quarantine', 'readFile', 'revealFile', 'save', 'saveAsFile', 'theme', 'unlinkFile', 'writeFile'].sort());
+  for (const [, args] of src.matchAll(/console\.[a-z]+\(([^\n]*)\);/g)) {
+    assert.match(args, /^'[a-z ]+', err && err\.name$/, args);
+  }
+});
