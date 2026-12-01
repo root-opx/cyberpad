@@ -106,6 +106,8 @@
     code: /`([^`\n]+)`/y,
     wiki: /\[\[([^[\]\n|]{1,200})(?:\|([^[\]\n]{1,200}))?\]\]/y,
     link: /\[([^\]\n]{1,500})\]\(([^()\s]{1,2000})\)/y,
+    // The one image form: a picture stored with the note, by its id (see where it is used).
+    image: /!\[([^[\]\n]{0,200})\]\(cyberpad-image:([0-9a-f]{32})\)/y,
     strong: /\*\*(?=\S)([^\n]*?\S)\*\*/y,
     strongU: /__(?=\S)([^\n]*?\S)__/y,
     del: /~~(?=\S)([^\n]*?\S)~~/y,
@@ -154,6 +156,13 @@
           push({ type: 'wiki', target, label: (m[2] || m[1]).trim() }, m[0].length);
           continue;
         }
+      }
+      // An image is only ever `![description](cyberpad-image:<32 lower-case hex digits>)`: the id of a picture stored
+      // with the note. There is no address in the node, so no other image syntax (http, https, data:, blob:, file:
+      // or anything else) can become a picture: it stays the text and links it was before images existed.
+      if (!noLinks && ch === '!' && src[i + 1] === '[' && (m = matchAt(INLINE.image, src, i))) {
+        push({ type: 'image', id: m[2], alt: m[1] }, m[0].length);
+        continue;
       }
       if (!noLinks && ch === '[' && (m = matchAt(INLINE.link, src, i))) {
         const href = safeUrl(m[2]);

@@ -213,3 +213,132 @@ test('highlight: hostile lines of = parse fast (20,000 =, 5,000 =, and ==a repea
   const long = parse('='.repeat(20000))[0];
   assert.equal(textOf(long.children), '='.repeat(20000)); // over the inline limit: plain text
 });
+
+// ------------------------------------------------------------ images in notes
+
+const IMG = '0123456789abcdef0123456789abcdef';
+const hasImage = (nodes) => nodes.some((n) => n.type === 'image' || (Array.isArray(n.children) && hasImage(n.children)));
+const blockHasImage = (blocks) => JSON.stringify(blocks).includes('"type":"image"');
+
+test('the one image form parses to an image node that holds an id and a description, never an address', () => {
+  assert.deepEqual(parseInline(`![Login page](cyberpad-image:${IMG})`), [{ type: 'image', id: IMG, alt: 'Login page' }]);
+  assert.deepEqual(parseInline(`see ![shot](cyberpad-image:${IMG}) here`), [
+    { type: 'text', value: 'see ' }, { type: 'image', id: IMG, alt: 'shot' }, { type: 'text', value: ' here' },
+  ]);
+  assert.deepEqual(parseInline(`![](cyberpad-image:${IMG})`), [{ type: 'image', id: IMG, alt: '' }], 'the description may be empty');
+  // The description is text as written: nothing in it is parsed.
+  assert.deepEqual(parseInline(`![**b** <img src=x onerror=1> #tag CVE-2024-12345](cyberpad-image:${IMG})`), [
+    { type: 'image', id: IMG, alt: '**b** <img src=x onerror=1> #tag CVE-2024-12345' },
+  ]);
+  assert.deepEqual(Object.keys(parseInline(`![a](cyberpad-image:${IMG})`)[0]), ['type', 'id', 'alt']);
+  // In a paragraph, a heading, a list item, a quote and a table cell.
+  for (const src of [`![a](cyberpad-image:${IMG})`, `# ![a](cyberpad-image:${IMG})`, `- ![a](cyberpad-image:${IMG})`, `> ![a](cyberpad-image:${IMG})`, `| x |\n| --- |\n| ![a](cyberpad-image:${IMG}) |`]) {
+    assert.ok(blockHasImage(parse(src)), src);
+  }
+  // Inside emphasis it is still an image; inside a link's label, a code span or a code fence it is not.
+  assert.ok(hasImage(parseInline(`**![a](cyberpad-image:${IMG})**`)));
+  // A picture is never inside a link: the brackets of a link's label end at the image's own.
+  const inLink = parseInline(`[![a](cyberpad-image:${IMG})](https://example.com)`);
+  assert.deepEqual(inLink.map((n) => n.type), ['text', 'image', 'text', 'link', 'text']);
+  assert.ok(inLink.filter((n) => n.type === 'link').every((n) => !hasImage(n.children)));
+  assert.deepEqual(parseInline(`\`![a](cyberpad-image:${IMG})\``), [{ type: 'code', value: `![a](cyberpad-image:${IMG})` }]);
+  assert.ok(!blockHasImage(parse(`\`\`\`\n![a](cyberpad-image:${IMG})\n\`\`\``)));
+  // An escaped "!" or "[" keeps it text.
+  assert.ok(!hasImage(parseInline(`\\![a](cyberpad-image:${IMG})`)));
+  assert.ok(!hasImage(parseInline(`!\\[a](cyberpad-image:${IMG})`)));
+});
+
+test('every other image syntax stays exactly what it was before images existed', () => {
+  // A web address after "!" was, and is, a "!" followed by an ordinary link: never a picture.
+  assert.deepEqual(parseInline('![x](https://example.com/a.png)'), [
+    { type: 'text', value: '!' },
+    { type: 'link', href: 'https://example.com/a.png', children: [{ type: 'text', value: 'x' }] },
+  ]);
+  assert.deepEqual(parseInline('![x](http://example.com/a.png)'), [
+    { type: 'text', value: '!' },
+    { type: 'link', href: 'http://example.com/a.png', children: [{ type: 'text', value: 'x' }] },
+  ]);
+  // Everything else is plain text, character for character.
+  const texts = [
+    '![x](data:image/png;base64,iVBORw0KGgo=)',
+    '![x](data:image/svg+xml,<svg onload=alert(1)>)',
+    '![x](blob:null/0123456789abcdef0123456789abcdef)',
+    '![x](file:///C:/Windows/win.ini)',
+    '![x](file://server/share/a.png)',
+    '![x](javascript:alert(1))',
+    '![x](vbscript:msgbox(1))',
+    '![x](//example.com/a.png)',
+    '![x](/a.png)',
+    '![x](a.png)',
+    '![x](ftp://example.com/a.png)',
+    `![x](cyberpad-image:${IMG.toUpperCase()})`,
+    `![x](cyberpad-image:${IMG.slice(0, 31)}G)`,
+    `![x](cyberpad-image:${IMG.slice(1)})`,
+    `![x](cyberpad-image:${IMG}0)`,
+    `![x](cyberpad-image:${IMG}00000000000000000000000000000000)`,
+    '![x](cyberpad-image:)',
+    `![x](CYBERPAD-IMAGE:${IMG})`,
+    `![x](Cyberpad-Image:${IMG})`,
+    `![x](cyberpad-image://${IMG})`,
+    `![x](cyberpad-image:${IMG}?a=1)`,
+    `![x](cyberpad-image:${IMG}#frag)`,
+    `![x](cyberpad-image:${IMG} "title")`,
+    `![x]( cyberpad-image:${IMG})`,
+    `![x](cyberpad-image:${IMG} )`,
+    `![x](cyberpad-image: ${IMG})`,
+    `![x](cyberpad-image:${IMG.slice(0, 16)} ${IMG.slice(16)})`,
+    `![x] (cyberpad-image:${IMG})`,
+    `! [x](cyberpad-image:${IMG})`,
+    `![x](cyberpad-image:${IMG}`,
+    `![x(cyberpad-image:${IMG})`,
+    `![a[b]](cyberpad-image:${IMG})`,
+    `![a]b](cyberpad-image:${IMG})`,
+    `![a[](cyberpad-image:${IMG})`,
+    `![${'x'.repeat(201)}](cyberpad-image:${IMG})`,
+    `![x][cyberpad-image:${IMG}]`,
+    `<img src="cyberpad-image:${IMG}">`,
+  ];
+  for (const src of texts) {
+    const nodes = parseInline(src);
+    assert.ok(!hasImage(nodes), src);
+    assert.ok(nodes.every((n) => n.type !== 'link'), `${src}: no link either`);
+    assert.equal(textOf(nodes), src, `${src}: the text is kept as written`);
+  }
+  // Where a web address stands inside such a text it is linked as any web address is, and still nothing is a picture.
+  for (const src of ['![x](blob:https://example.com/0123456789abcdef)', '<img src="https://example.com/a.png" onerror="alert(1)">', '<svg><image href="https://example.com/a.png"/></svg>']) {
+    const nodes = parseInline(src);
+    assert.ok(!hasImage(nodes), src);
+    assert.equal(textOf(nodes), src);
+    for (const n of nodes) if (n.type === 'link') assert.match(n.href, /^https:[/][/]example[.]com[/]/);
+  }
+  // A [[wiki link]] after "!" is still a wiki link, as before; it is not a picture.
+  assert.ok(!hasImage(parseInline(`![[a]](cyberpad-image:${IMG})`)));
+  // A description cannot run over a line.
+  assert.ok(!blockHasImage(parse(`![a\nb](cyberpad-image:${IMG})`)));
+  // The parser hands out no address of any kind for an image: the node has an id and nothing to load.
+  const all = JSON.stringify(parse(texts.join('\n\n')));
+  assert.ok(!all.includes('"type":"image"'));
+});
+
+test('the image form is bounded: adversarial brackets and long lines take linear time', () => {
+  const inputs = [
+    '!['.repeat(2400),
+    `${'!['.repeat(1000)}${'](cyberpad-image:'.repeat(100)}`,
+    `![${'a'.repeat(199)}`.repeat(24),
+    `![a](cyberpad-image:${'0'.repeat(31)}`.repeat(90),
+    `![a](cyberpad-image:${IMG})`.repeat(90),
+    `!${'['.repeat(4900)}`,
+    `![${']'.repeat(4900)}`,
+  ];
+  for (const src of inputs) {
+    assert.ok(src.length <= 5000, 'within the inline limit, so it is really parsed');
+    const t0 = process.hrtime.bigint();
+    parseInline(src);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 1000, `${src.slice(0, 16)}... (${src.length}) took ${ms} ms`);
+  }
+  assert.equal(parseInline(`![a](cyberpad-image:${IMG})`.repeat(90)).filter((n) => n.type === 'image').length, 90);
+  // Over the inline limit a line is plain text, images included.
+  const long = `${'x'.repeat(5000)} ![a](cyberpad-image:${IMG})`;
+  assert.deepEqual(parseInline(long), [{ type: 'text', value: long }]);
+});

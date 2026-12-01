@@ -1,5 +1,5 @@
 /*
- * Encryption with the Web Crypto API: single notes, encrypted backups and the whole stored state.
+ * Encryption with the Web Crypto API: single notes and their images, encrypted backups and the whole stored state.
  *   Key derivation: PBKDF2-HMAC-SHA256, 600k iterations, 16-byte random salt.
  *   Cipher: AES-256-GCM, fresh random 12-byte IV for every seal.
  * Derived keys are non-extractable CryptoKeys; passphrases are never stored.
@@ -29,6 +29,7 @@
     note: new TextEncoder().encode('neonpad:v1'),
     backup: new TextEncoder().encode('cyberpad:backup:v1'),
     state: new TextEncoder().encode('cyberpad:state:v1'), // the whole stored state under the master passphrase
+    image: new TextEncoder().encode('cyberpad:image:v1'), // one image of an encrypted note, under that note's key
   });
 
   function aadFor(purpose) {

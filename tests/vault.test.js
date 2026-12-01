@@ -121,3 +121,36 @@ test('every state seal uses a fresh IV, and the key cannot be exported', async (
   const { keyInfo } = await vault.unlock('correct horse battery', await vault.seal(k, 'x', 'state'), 'state');
   assert.equal(keyInfo.key.extractable, false);
 });
+
+test('the image purpose is separate from note, backup and state, in both directions', async () => {
+  const k = await vault.createKey('correct horse battery', ITER);
+  const text = '{"id":"0123456789abcdef0123456789abcdef","mime":"image/png","w":1,"h":1,"data":"iVBORw0KGgo="}';
+  const image = await vault.seal(k, text, 'image');
+  assert.equal(await vault.open(k, image, 'image'), text);
+  assert.equal((await vault.unlock('correct horse battery', image, 'image')).text, text);
+  assert.ok(!image.data.includes('iVBORw0KGgo') && !JSON.stringify(image).includes('image/png'), 'type and bytes are inside the ciphertext');
+  // An image ciphertext does not open as a note, a backup or the state, with the key or with the passphrase.
+  await assert.rejects(vault.open(k, image), vault.VaultError);
+  for (const purpose of ['note', 'backup', 'state']) {
+    await assert.rejects(vault.open(k, image, purpose), vault.VaultError, purpose);
+    await assert.rejects(vault.unlock('correct horse battery', image, purpose), vault.VaultError, purpose);
+  }
+  // And nothing else opens as an image: a note's text under the same key can never be shown as a picture.
+  const note = await vault.seal(k, text);
+  const backup = await vault.seal(k, text, 'backup');
+  const state = await vault.seal(k, text, 'state');
+  for (const other of [note, backup, state]) {
+    await assert.rejects(vault.open(k, other, 'image'), vault.VaultError);
+    await assert.rejects(vault.unlock('correct horse battery', other, 'image'), vault.VaultError);
+  }
+  // Another note's key does not open it, a changed byte does not, and every seal has its own IV.
+  const other = await vault.createKey('correct horse battery', ITER);
+  await assert.rejects(vault.open(other, image, 'image'), vault.VaultError);
+  const flipped = { ...image, data: `${image.data[0] === 'A' ? 'B' : 'A'}${image.data.slice(1)}` };
+  await assert.rejects(vault.open(k, flipped, 'image'), vault.VaultError);
+  const again = await vault.seal(k, text, 'image');
+  assert.notEqual(again.iv, image.iv);
+  assert.notEqual(again.data, image.data);
+  await assert.rejects(vault.seal(k, text, 'images'), vault.VaultError, 'an unknown purpose is refused');
+  await assert.rejects(vault.seal(k, text, '__proto__'), vault.VaultError);
+});
