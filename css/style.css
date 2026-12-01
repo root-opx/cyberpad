@@ -1776,6 +1776,68 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 .flag-via { color: var(--dim); font-size: var(--fs-xs); white-space: nowrap; }
 
 .modal.bin .modal-body { max-height: min(40rem, 72vh); overflow-y: auto; }
+
+/* ---------- hex view: a file as bytes, never as anything else ---------- */
+.modal.hex .modal-body { max-height: min(46rem, 78vh); overflow-y: auto; }
+.modal.hex [hidden] { display: none; }
+.hex-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+  margin: 0 0 0.6rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px dashed var(--line);
+  font-size: var(--fs-s);
+}
+.hex-drop.over { border-color: var(--cool); background: var(--raise); }
+.hex-info { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.15rem 0.8rem; margin: 0 0 0.6rem; font-size: var(--fs-s); }
+.hex-info dt { color: var(--dim); }
+.hex-info dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.hex-sha { margin-right: 0.5rem; }
+.hex-tabs { display: flex; gap: 0.3rem; margin: 0 0 0.6rem; }
+.hex-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 0.4rem 0.5rem; margin: 0 0 0.5rem; }
+.hex-tools .field, .hex-tools .check { margin: 0; }
+.hex-tools .field input { width: 11rem; max-width: 100%; }
+.hex-tools #hex-minlen { width: 4rem; }
+.hex-tools select { min-height: 2rem; background: var(--void); color: var(--ink); border: 1px solid var(--line); }
+.hex-tools .chip:disabled { opacity: 0.5; cursor: not-allowed; }
+.hex-pos { color: var(--dim); font-size: var(--fs-xs); }
+.hex-grid {
+  max-height: min(24rem, 44vh);
+  overflow: auto;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--line);
+  background: var(--void);
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  line-height: 1.45;
+}
+.hex-grid:focus-visible { outline: 2px solid var(--cool); outline-offset: 1px; }
+/* The columns line up because every part is monospace text of a fixed length: no per-row sizes. */
+.hex-row { display: flex; gap: 2ch; width: max-content; white-space: pre; }
+.hex-off { color: var(--dim); }
+.hex-bytes { color: var(--ink); }
+.hex-ascii { color: var(--cool); }
+.hex-grid mark { background: var(--warn); color: var(--void); }
+.hex-strings { display: grid; gap: 0.15rem; max-height: min(22rem, 40vh); overflow-y: auto; margin: 0 0 0.5rem; }
+.hex-string {
+  display: flex;
+  gap: 1.5ch;
+  align-items: baseline;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  text-align: left;
+  cursor: pointer;
+}
+.hex-string:hover { background: var(--raise); }
+.hex-string[aria-current="true"] { border-color: var(--cool); }
+.hex-str { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hex-flags:empty { display: none; }
 .modal p.bin-count { color: var(--ink); }
 .bin-list { list-style: none; margin: 0 0 0.9rem; padding: 0; display: grid; gap: 0.4rem; }
 .bin-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0.1rem 0.5rem; align-items: center; padding: 0.4rem 0.5rem; border: 1px solid var(--line); }
@@ -1796,4 +1858,5 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   .flag-code { grid-column: 1 / -1; }
   .flag-via { grid-column: 1; }
   .decode-tools .btn, .flag-row .chip, .ctf-btns .chip { min-height: 2.75rem; }
+  .hex-tools .chip, .hex-tabs .chip, .hex-string { min-height: 2.75rem; }
 }

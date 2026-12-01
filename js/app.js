@@ -4480,6 +4480,7 @@
       C('Tools', 'Start 25-minute focus timer', () => startTimer(25, 'Focus')),
       C('Tools', 'Start 5-minute break timer', () => startTimer(5, 'Break')),
       C('Tools', 'Stop timer', () => stopTimer(false), null, !!S.timer),
+      C('Tools', 'View a file as hex…', () => hexViewDialog()),
       C('CTF', 'New CTF challenge…', newChallengeDialog),
       C('CTF', 'Insert challenge template', () => insertSlash('ctf'), '/ctf', markdownEditable),
       C('CTF', 'Insert writeup template', () => insertSlash('writeup'), '/writeup', markdownEditable),
@@ -4488,6 +4489,7 @@
       C('CTF', 'Find flags in this note', findFlagsHere, null, editable),
       C('CTF', 'Find flags in all notes', findFlagsEverywhere),
       C('CTF', 'Flag formats…', flagFormatsDialog),
+      C('CTF', 'View a file as hex…', () => hexViewDialog()),
       C('CTF', 'Build CTF report from this folder', buildReportCommand, null, !!(note && note.folder)),
       C('Vault', 'Encrypt note', encryptActive, null, editable && !note.cipher),
       C('Vault', 'Remove encryption', decryptActive, null, editable && !!note.cipher),
@@ -5623,6 +5625,395 @@
     }
     if (gen !== M.gen || appLocked()) return;
     showHashDialog(`Hashes of ${file.name}`, `Input: ${file.size.toLocaleString()} bytes. The file was only read, never opened or run, and nothing was uploaded.`, hashes);
+  }
+
+  // ------------------------------------------------------------- hex view
+  // A read-only look at any file: its bytes as hex, the strings in them and the type from the first bytes. The size
+  // is checked before the file is read, and the bytes live in one object of the open dialog: they are dropped when
+  // the dialog closes (it is sensitive, so any lock closes it) and when another file is chosen. Nothing of the file
+  // is stored or logged. It reaches the page only as hex digits and printable ASCII (0x20 to 0x7E) in text nodes,
+  // and its name as text: no element is ever given the file, its bytes or an address made from them.
+
+  const HX = window.NP.hexview;
+  const HEX_STRING_ROWS = 200; // strings drawn at a time; "Show more" adds as many
+  const HEX_LIMIT_TEXT = `${HX.LIMITS.fileBytes / (1024 * 1024)} MB`;
+  let hexDrop = null;          // while the hex dialog is open: takes a dropped file, so that it is not imported as a note
+
+  async function hexViewDialog() {
+    if (appLocked()) return;
+    const gen = M.gen;
+    let closed = false;
+    let loadSeq = 0;
+    let noteText = null; // the text of "Open strings as a note", handed over when the dialog closes
+    // Everything that comes from the file. drop() lets go of all of it.
+    const st = { bytes: null, name: '', sha: '', page: 0, rows: [], mark: null, findAt: null, strings: [], total: 0, listed: [], shown: 0, selected: null };
+
+    const btn = (label, onClick, cls = 'chip') => {
+      const b = h('button', { type: 'button', class: cls }, label);
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    const field = (label, control) => h('label', { class: 'field' }, h('span', null, label), control);
+    const textInput = (attrs) => {
+      const el = h('input', { type: 'text', autocomplete: 'off', ...attrs });
+      el.spellcheck = false; // a fixed constant, set as a property: the attribute is not in the h() allow-list
+      return el;
+    };
+    const onEnter = (el, fn) => el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault(); // Enter never submits the dialog
+      fn(e);
+    });
+
+    // -- the file ---------------------------------------------------------
+    const input = h('input', { type: 'file', hidden: true, tabindex: '-1', 'aria-hidden': 'true' }); // any file: no accept list
+    const choose = btn('Choose a file…', () => input.click(), 'btn');
+    choose.id = 'hex-choose';
+    const dropBox = h('div', { class: 'hex-drop' }, choose, input,
+      h('span', { class: 'muted' }, `or drop a file here. Up to ${HEX_LIMIT_TEXT}. The file is only read: it is never stored, run or shown as anything but bytes.`));
+    const status = h('p', { class: 'ctf-status', role: 'status' });
+    const nameEl = h('dd');
+    const sizeEl = h('dd');
+    const typeEl = h('dd');
+    const shaEl = h('code', { class: 'hex-sha' });
+    const shaCopy = btn('Copy', () => { if (st.sha) copyText(st.sha); });
+    const info = h('dl', { class: 'hex-info', hidden: true },
+      h('dt', null, 'File'), nameEl, h('dt', null, 'Size'), sizeEl, h('dt', null, 'Type'), typeEl,
+      h('dt', null, 'SHA-256'), h('dd', null, shaEl, shaCopy));
+
+    // -- hex --------------------------------------------------------------
+    const grid = h('div', { class: 'hex-grid', tabindex: '0', role: 'group', 'aria-label': 'Bytes of the file: offset, hex and text' });
+    const pos = h('span', { class: 'hex-pos' });
+    const first = btn('First', () => showPage(0));
+    const prev = btn('Previous', () => showPage(Math.max(0, st.page - HX.LIMITS.pageBytes)));
+    const next = btn('Next', () => showPage(st.page + HX.LIMITS.pageBytes));
+    const last = btn('Last', () => showPage(HX.lastPageStart(size())));
+    const offInput = textInput({ id: 'hex-offset', maxlength: HX.LIMITS.offsetChars, placeholder: '4096 or 0x1000' });
+    const modeSel = h('select', { id: 'hex-mode', 'aria-label': 'Find as' }, h('option', { value: 'text' }, 'Text'), h('option', { value: 'hex' }, 'Hex bytes'));
+    const patInput = textInput({ id: 'hex-pattern', maxlength: HX.LIMITS.patternChars, placeholder: 'flag{ or de ad be ef' });
+    const hexErr = h('p', { class: 'form-error', role: 'alert' });
+    const hexPanel = h('div', { class: 'hex-panel' },
+      h('div', { class: 'hex-tools' }, first, prev, next, last, pos, btn('Copy page', () => { if (st.rows.length) copyText(HX.dumpText(st.rows)); })),
+      h('div', { class: 'hex-tools' },
+        field('Go to offset', offInput), btn('Go', () => goTo()),
+        field('Find', patInput), modeSel, btn('Find next', () => find(1)), btn('Find previous', () => find(-1))),
+      hexErr, grid);
+
+    // -- strings ------------------------------------------------------------
+    const minInput = textInput({ id: 'hex-minlen', maxlength: 2, value: String(HX.LIMITS.minLengthDefault) });
+    const utf16 = h('input', { type: 'checkbox', id: 'hex-utf16' });
+    const filterInput = textInput({ id: 'hex-filter', maxlength: HX.LIMITS.filterChars, placeholder: 'Filter' });
+    const strErr = h('p', { class: 'form-error', role: 'alert' });
+    const strStatus = h('p', { class: 'ctf-status', role: 'status' });
+    const selLabel = h('span', { class: 'hex-pos' });
+    const copySel = btn('Copy selected string', () => { if (st.selected) copyText(st.selected.text); });
+    const asNote = btn('Open strings as a note', () => openAsNote());
+    const flagsBtn = btn('Flags', () => showFlags());
+    const flagsBox = h('div', { class: 'result-list ctf-results hex-flags' });
+    const list = h('div', { class: 'hex-strings' });
+    const moreBtn = btn('Show more', () => drawStrings());
+    const strPanel = h('div', { class: 'hex-panel', hidden: true },
+      h('div', { class: 'hex-tools' },
+        field(`Shortest string (${HX.LIMITS.minLengthMin} to ${HX.LIMITS.minLengthMax})`, minInput),
+        h('label', { class: 'check', for: 'hex-utf16' }, utf16, 'Also UTF-16LE'),
+        btn('List strings', () => listStrings()),
+        field('Filter', filterInput)),
+      h('div', { class: 'hex-tools' }, flagsBtn, copySel, selLabel, asNote),
+      strErr, strStatus, flagsBox, list, moreBtn);
+
+    const tabHex = btn('Hex', () => showTab('hex'));
+    const tabStr = btn('Strings', () => showTab('strings'));
+    const tabs = h('div', { class: 'hex-tabs', role: 'group', 'aria-label': 'View', hidden: true }, tabHex, tabStr);
+    const view = h('div', { class: 'hex-view', hidden: true }, hexPanel, strPanel);
+
+    const size = () => (st.bytes ? st.bytes.length : 0);
+
+    /** Lets go of the file: its bytes, everything worked out from them, and every node that shows them. */
+    function drop() {
+      st.bytes = null;
+      st.name = '';
+      st.sha = '';
+      st.page = 0;
+      st.rows = [];
+      st.mark = null;
+      st.findAt = null;
+      st.strings = [];
+      st.total = 0;
+      st.listed = [];
+      st.shown = 0;
+      st.selected = null;
+      noteText = null;
+      for (const el of [grid, list, flagsBox]) el.replaceChildren();
+      for (const el of [nameEl, sizeEl, typeEl, shaEl, pos, selLabel, hexErr, strErr, strStatus]) el.textContent = '';
+      for (const el of [offInput, patInput, filterInput]) el.value = '';
+      info.hidden = true;
+      tabs.hidden = true;
+      view.hidden = true;
+    }
+
+    function showTab(which) {
+      const strings = which === 'strings';
+      hexPanel.hidden = strings;
+      strPanel.hidden = !strings;
+      tabHex.setAttribute('aria-pressed', String(!strings));
+      tabStr.setAttribute('aria-pressed', String(strings));
+      if (strings && st.bytes && !st.strings.length && !strStatus.textContent) listStrings();
+    }
+
+    async function load(file) {
+      if (closed || appLocked() || !file) return;
+      const seq = ++loadSeq;
+      drop(); // another file was chosen: the bytes of the one before go first
+      // The size is checked before a single byte is read.
+      if (typeof file.size !== 'number' || !(file.size <= HX.LIMITS.fileBytes)) {
+        status.textContent = `That file is larger than ${HEX_LIMIT_TEXT}, the limit for the hex view, so it was not read.`;
+        return;
+      }
+      status.textContent = 'Reading…';
+      let bytes = null;
+      try {
+        const buf = await file.arrayBuffer();
+        if (closed || seq !== loadSeq) return;
+        // Checked again on what was actually read: a file can grow between the two.
+        if (buf.byteLength > HX.LIMITS.fileBytes) {
+          status.textContent = `That file is larger than ${HEX_LIMIT_TEXT}, the limit for the hex view.`;
+          return;
+        }
+        bytes = new Uint8Array(buf);
+      } catch (err) {
+        console.error('hex view read failed', errName(err)); // the kind of error only: never the name or the bytes
+        if (!closed && seq === loadSeq) status.textContent = 'That file could not be read.';
+        return;
+      }
+      let sha = '';
+      try {
+        sha = (await secops.hashBytes(bytes))['SHA-256'] || ''; // the Web Crypto path of "Hash a file"
+      } catch (err) {
+        if (!(err instanceof secops.SecOpsError)) console.error('hex view hash failed', errName(err));
+      }
+      // The dialog closed (a lock closes it) or another file was chosen while this one was read: it is not kept.
+      if (closed || seq !== loadSeq || gen !== M.gen || appLocked()) return;
+      st.bytes = bytes;
+      st.name = String(file.name).slice(0, HX.LIMITS.nameChars);
+      st.sha = sha;
+      nameEl.textContent = st.name; // as text
+      sizeEl.textContent = HX.formatSize(bytes.length);
+      typeEl.textContent = `${HX.detectType(bytes).name} (from the first bytes; the extension is not trusted)`;
+      shaEl.textContent = sha || 'not available in this browser context';
+      shaCopy.hidden = !sha;
+      status.textContent = '';
+      info.hidden = false;
+      tabs.hidden = false;
+      view.hidden = false;
+      showTab('hex');
+      showPage(0);
+    }
+
+    /** Draws the page that holds `offset`: at most 256 rows are in the page at any time. */
+    function showPage(offset, mark = null) {
+      if (!st.bytes) return;
+      hexErr.textContent = '';
+      st.page = Math.min(HX.pageStart(offset), HX.lastPageStart(size()));
+      st.mark = mark;
+      if (!mark) st.findAt = null; // moving by hand: the next search starts from the page on screen
+      st.rows = HX.formatRows(st.bytes, st.page, HX.LIMITS.pageRows);
+      let marked = null;
+      grid.replaceChildren(...st.rows.map((row) => {
+        const p = mark ? HX.rowParts(row, mark.from, mark.to) : HX.rowParts(row);
+        const el = h('div', { class: 'hex-row' },
+          h('span', { class: 'hex-off' }, row.addr),
+          h('span', { class: 'hex-bytes' }, p.hex[0], p.hex[1] ? h('mark', null, p.hex[1]) : null, p.hex[2]),
+          h('span', { class: 'hex-ascii' }, p.ascii[0], p.ascii[1] ? h('mark', null, p.ascii[1]) : null, p.ascii[2]));
+        if (p.hex[1] && !marked) marked = el;
+        return el;
+      }));
+      if (!st.rows.length) grid.replaceChildren(h('p', { class: 'muted' }, 'The file is empty.'));
+      if (marked) marked.scrollIntoView({ block: 'nearest' });
+      else grid.scrollTop = 0;
+      const total = size();
+      const end = Math.min(total, st.page + HX.LIMITS.pageBytes);
+      const pages = Math.max(1, Math.ceil(total / HX.LIMITS.pageBytes));
+      pos.textContent = total
+        ? `0x${HX.hexAddr(st.page)} to 0x${HX.hexAddr(end - 1)} of ${total.toLocaleString('en-US')} bytes, page ${st.page / HX.LIMITS.pageBytes + 1} of ${pages}`
+        : '';
+      first.disabled = st.page === 0;
+      prev.disabled = st.page === 0;
+      next.disabled = end >= total;
+      last.disabled = end >= total;
+    }
+
+    function goTo() {
+      if (!st.bytes) return;
+      const r = HX.parseOffset(offInput.value, size());
+      if (!r.ok) { hexErr.textContent = r.error; return; }
+      showPage(r.value, { from: r.value, to: r.value + 1 });
+      st.findAt = null;
+    }
+
+    function find(direction) {
+      if (!st.bytes) return;
+      const mode = modeSel.value === 'hex' ? 'hex' : 'text'; // allow-list: the value comes from the page
+      const r = HX.parsePattern(patInput.value, mode);
+      if (!r.ok) { hexErr.textContent = r.error; return; }
+      let from;
+      if (st.findAt !== null) from = st.findAt + direction; // the next one, also when it overlaps the last one
+      else if (st.mark) from = st.mark.from;
+      else from = direction === 1 ? st.page : Math.min(size(), st.page + HX.LIMITS.pageBytes) - 1;
+      const at = HX.findBytes(st.bytes, r.value, from, direction); // one bounded pass over the bytes
+      if (at < 0) {
+        hexErr.textContent = direction === 1 ? 'No match from here to the end of the file.' : 'No match from here back to the start of the file.';
+        return;
+      }
+      showPage(at, { from: at, to: at + r.value.length });
+      st.findAt = at;
+    }
+
+    function listStrings() {
+      if (!st.bytes) return;
+      strErr.textContent = '';
+      const min = HX.parseMinLength(minInput.value);
+      if (!min.ok) { strErr.textContent = min.error; return; }
+      const res = HX.extractStrings(st.bytes, { minLength: min.value, utf16: utf16.checked === true });
+      st.strings = res.strings;
+      st.total = res.total;
+      flagsBox.replaceChildren();
+      applyFilter();
+    }
+
+    function applyFilter() {
+      strErr.textContent = '';
+      const f = HX.parseFilter(filterInput.value);
+      if (!f.ok) { strErr.textContent = f.error; return; }
+      st.listed = HX.filterStrings(st.strings, f.value);
+      st.shown = 0;
+      st.selected = null;
+      selLabel.textContent = '';
+      copySel.disabled = true;
+      list.replaceChildren();
+      drawStrings();
+      const said = [];
+      if (!st.strings.length) said.push('No strings of that length in this file.');
+      else if (st.listed.length === st.strings.length) said.push(`${plural(st.strings.length, 'string')}.`);
+      else said.push(`${st.listed.length.toLocaleString('en-US')} of ${plural(st.strings.length, 'string')} match the filter.`);
+      if (st.total > st.strings.length) said.push(`The file has ${st.total.toLocaleString('en-US')}; only the first ${HX.LIMITS.strings.toLocaleString('en-US')} are listed.`);
+      if (st.listed.length) {
+        const fit = HX.stringsToText(st.listed, store.LIMITS.body, noteHeader());
+        if (fit.omitted) said.push(`A note has room for ${fit.included.toLocaleString('en-US')} of them: ${fit.omitted.toLocaleString('en-US')} would be left out.`);
+      }
+      strStatus.textContent = said.join(' ');
+      asNote.disabled = !st.listed.length;
+      flagsBtn.disabled = !st.strings.length;
+    }
+
+    /** Adds the next rows of the list: the page never holds all 5,000 at once unless they were asked for. */
+    function drawStrings() {
+      const stop = Math.min(st.listed.length, st.shown + HEX_STRING_ROWS);
+      const frag = document.createDocumentFragment();
+      for (let i = st.shown; i < stop; i++) {
+        const s = st.listed[i];
+        frag.append(h('button', { type: 'button', class: 'hex-string', 'data-idx': i, title: 'Show these bytes in the hex view' },
+          h('span', { class: 'hex-off' }, `0x${HX.hexAddr(s.offset)}`),
+          h('span', { class: 'hex-str' }, s.text),
+          s.kind === 'utf16' || s.cut ? h('span', { class: 'flag-via' }, [s.kind === 'utf16' ? 'UTF-16LE' : null, s.cut ? `first ${HX.LIMITS.stringChars} characters` : null].filter(Boolean).join(', ')) : null));
+      }
+      list.append(frag);
+      st.shown = stop;
+      moreBtn.hidden = st.shown >= st.listed.length;
+      moreBtn.textContent = `Show more (${(st.listed.length - st.shown).toLocaleString('en-US')} left)`;
+    }
+
+    /** Selects a string and shows its bytes in the hex view. */
+    function jumpTo(s) {
+      if (!st.bytes || !s) return;
+      st.selected = s;
+      copySel.disabled = false;
+      selLabel.textContent = `Selected: 0x${HX.hexAddr(s.offset)}`;
+      for (const el of list.querySelectorAll('[aria-current="true"]')) el.removeAttribute('aria-current');
+      const row = list.querySelector(`[data-idx="${st.listed.indexOf(s)}"]`); // an index the page made, never file text
+      if (row) row.setAttribute('aria-current', 'true');
+      showTab('hex');
+      showPage(s.offset, { from: s.offset, to: s.offset + s.text.length * (s.kind === 'utf16' ? 2 : 1) });
+      st.findAt = null;
+      grid.focus();
+    }
+
+    /** The CTF flag finder over the listed strings (one per line). A flag is shown only when it is plain ASCII. */
+    function showFlags() {
+      if (!st.strings.length) return;
+      const flags = ctf.findFlags(st.strings.map((s) => s.text).join('\n'), S.settings.flagPrefixes);
+      const rows = [];
+      let hidden = 0;
+      for (const f of flags) {
+        const s = st.strings[f.line - 1];
+        if (!s || !HX.isPrintable(f.flag)) { hidden++; continue; }
+        rows.push(h('div', { class: 'flag-row' },
+          h('code', { class: 'flag-code' }, f.flag),
+          h('span', { class: 'flag-via' }, FLAG_VIA[f.via] || 'decoded'),
+          btn(`0x${HX.hexAddr(s.offset)}`, () => jumpTo(s)),
+          btn('Copy', () => copyText(f.flag))));
+      }
+      const head = h('p', { class: 'ctf-status', role: 'status' }, rows.length ? `${plural(rows.length, 'flag')} found in the strings.` : NO_FLAGS);
+      if (hidden) head.append(` ${plural(hidden, 'decoded flag')} with other than plain characters ${hidden === 1 ? 'is' : 'are'} not shown.`);
+      flagsBox.replaceChildren(head, ...rows);
+    }
+
+    /** A printable name only: a note is text the user keeps, and the file's name is not trusted to be plain. */
+    function noteHeader() {
+      const name = HX.isPrintable(st.name) && st.name ? st.name : 'a file';
+      return `Strings from ${name} (${HX.formatSize(size())}${st.sha ? `, SHA-256 ${st.sha}` : ''})\n`;
+    }
+
+    function openAsNote() {
+      if (!st.listed.length) return;
+      const out = HX.stringsToText(st.listed, store.LIMITS.body, noteHeader());
+      if (!out.included) { strErr.textContent = 'These strings do not fit in one note.'; return; }
+      noteText = out;
+      if (finishCurrentDialog) finishCurrentDialog('note'); // the note is made once the dialog, and the file with it, is gone
+    }
+
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      load(file);
+    });
+    onEnter(offInput, () => goTo());
+    onEnter(patInput, (e) => find(e.shiftKey ? -1 : 1));
+    onEnter(minInput, () => listStrings());
+    onEnter(filterInput, () => applyFilter());
+    filterInput.addEventListener('input', () => applyFilter());
+    list.addEventListener('click', (e) => {
+      const row = e.target instanceof Element ? e.target.closest('button[data-idx]') : null;
+      if (row) jumpTo(st.listed[Number(row.dataset.idx)]);
+    });
+    dropBox.addEventListener('dragover', () => dropBox.classList.add('over'));
+    dropBox.addEventListener('dragleave', () => dropBox.classList.remove('over'));
+    copySel.disabled = true;
+    asNote.disabled = true;
+    flagsBtn.disabled = true;
+    moreBtn.hidden = true;
+
+    const takeDrop = (file) => { dropBox.classList.remove('over'); load(file); };
+    const pending = showDialog({
+      title: 'View a file as hex',
+      className: 'wide hex',
+      sensitive: true, // the bytes of a file may be secrets: any lock closes the dialog and drops them
+      initialFocus: '#hex-choose',
+      body: [dropBox, status, info, tabs, view],
+      actions: [{ label: 'Close', value: null, className: 'btn-primary' }],
+      onSubmit: () => undefined, // nothing in this dialog is submitted
+    });
+    hexDrop = takeDrop;
+    const res = await pending;
+    closed = true;
+    if (hexDrop === takeDrop) hexDrop = null;
+    const note = res === 'note' ? noteText : null;
+    drop(); // closed by hand or by a lock: the bytes and everything made from them go
+    if (!note || gen !== M.gen || appLocked()) return;
+    const open = active();
+    if (!addNote(note.text, 0, open ? open.folder : '', 'plain')) return;
+    toast(note.omitted
+      ? `Made a note with ${plural(note.included, 'string')}. ${note.omitted.toLocaleString('en-US')} did not fit and were left out.`
+      : `Made a note with ${plural(note.included, 'string')}.`);
   }
 
   // JWT ------------------------------------------------------------------
@@ -7663,7 +8054,8 @@
     });
     let dragDepth = 0;
     const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
-    window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !appLocked()) { e.preventDefault(); dragDepth++; els.dropzone.hidden = false; } });
+    // While the hex view is open a dropped file goes to it (see `drop` below), so the import hint is not shown.
+    window.addEventListener('dragenter', (e) => { if (hasFiles(e) && !appLocked()) { e.preventDefault(); if (hexDrop) return; dragDepth++; els.dropzone.hidden = false; } });
     window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
     window.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; els.dropzone.hidden = true; } });
     window.addEventListener('drop', (e) => {
@@ -7672,6 +8064,8 @@
       dragDepth = 0;
       els.dropzone.hidden = true;
       if (appLocked()) return; // nothing is imported into a locked page
+      // The hex view is open: the file is looked at there, and is never imported as a note.
+      if (hexDrop) { hexDrop(e.dataTransfer.files[0]); return; }
       importFiles([...e.dataTransfer.files]);
     });
 
