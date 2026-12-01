@@ -97,6 +97,34 @@
     };
   }
 
+
+  const HEADING_WS = /\s/;
+
+  /**
+   * A heading line with text, as the preview reads it: { level, text } or null. Loops, not the pattern
+   * /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/, which takes cubic time on a long run of spaces inside the text.
+   */
+  function headingLine(line) {
+    const n = line.length;
+    let i = 0;
+    while (i < n && i < 4 && HEADING_WS.test(line[i])) i++;
+    if (i > 3) return null;
+    const h0 = i;
+    while (i < n && line[i] === '#') i++;
+    const level = i - h0;
+    if (level < 1 || level > 6 || i >= n || !HEADING_WS.test(line[i])) return null;
+    while (i < n && HEADING_WS.test(line[i])) i++;
+    if (i >= n) return null;
+    let end = n;
+    while (end > i && HEADING_WS.test(line[end - 1])) end--;
+    while (end > i && line[end - 1] === '#') end--;
+    while (end > i && HEADING_WS.test(line[end - 1])) end--;
+    if (end === i) end = i + 1; // only closing #s: the first one is the text
+    const text = line.slice(i, end);
+    if (/[\n\r\u2028\u2029]/.test(text)) return null;
+    return { level, text };
+  }
+
   /** Line (1-based) and column (1-based) of a caret offset. */
   function position(text, offset) {
     const line = countChar(text, '\n', offset) + 1;
@@ -156,8 +184,8 @@
         continue;
       }
       if (fence) continue;
-      const m = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
-      if (m) out.push({ level: m[1].length, text: m[2], line: i });
+      const m = headingLine(lines[i]);
+      if (m) out.push({ level: m.level, text: m.text, line: i });
     }
     return out;
   }
