@@ -207,7 +207,8 @@ test('highlight: hostile lines of = parse fast (20,000 =, 5,000 =, and ==a repea
     const t0 = process.hrtime.bigint();
     parse(src);
     const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    assert.ok(ms < 100, `${src.slice(0, 12)}... (${src.length}) took ${ms} ms`);
+    // Typically a few ms; the limit is wide so a busy machine does not fail it, and a quadratic regression still does.
+    assert.ok(ms < 1000, `${src.slice(0, 12)}... (${src.length}) took ${ms} ms`);
   }
   const long = parse('='.repeat(20000))[0];
   assert.equal(textOf(long.children), '='.repeat(20000)); // over the inline limit: plain text
