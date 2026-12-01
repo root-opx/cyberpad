@@ -701,12 +701,14 @@ test('audit: every write of the state to storage', () => {
   assert.match(queue, /if \(snap\.key && !stored\.startsWith\(VAULT_PREFIX\)\) throw refusedWrite\(\);\n[^\n]*\n\s+if \(!S\.storageOk \|\| M\.blocked\) throw refusedWrite\(\);\n\s+guardWrite\(\);[^\n]*\n\s+return platform\.saveState\(stored\);/,
     'last checks before storage: sealed when a key is in use, and not over another tab\'s change');
   assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\), key: M\.keyInfo \};/, 'the key is captured with the snapshot');
-  assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\), key: snap\.key \};/, 'the storage-full retry is sealed under the same key');
+  assert.match(queue, /return \{ seq: S\.changeSeq, text: serializeState\(\{ notes: plan\.notes, trash: plan\.trash \}\), key: snap\.key \};/, 'the storage-full retry is sealed under the same key');
   assert.match(app, /async function sealState\(keyInfo, text\) \{\n\s+return store\.makeVaultEnvelope\(await vault\.seal\(keyInfo, text, 'state'\)\);/);
-  // serializeState feeds the queue, the lock's own seal, the size check before a passphrase is set, and the bin's
-  // size check before a save (fitBinForSave), which only measures the text: it stores and returns nothing.
-  assert.equal(app.split('serializeState()').length - 1, 5);
-  const fit = slice(app, 'function fitBinForSave(key) {', 'const VAULT_PREFIX');
+  // serializeState feeds the queue (its retry with the lists of store.planRoom), the lock's own seal, the size check
+  // before a passphrase is set, and the bin's size check before a save (fitBinForSave), which only measures the
+  // text: it stores and returns nothing.
+  assert.equal(app.split('serializeState()').length - 1, 4);
+  assert.equal(app.split('serializeState(').length - 1, 5);
+  const fit = slice(app, 'function fitBinForSave(key) {', 'function settleRoomPlan(ok) {');
   assert.doesNotMatch(fit, /platform\.saveState|vault\.seal|sealState|return [^;]/, 'the bin size check writes nothing and hands no text on');
   assert.equal(app.split('store.serialize(').length - 1, 1);
   // quarantine: once, with the raw stored text read at start-up. Decrypted text has no path to it.

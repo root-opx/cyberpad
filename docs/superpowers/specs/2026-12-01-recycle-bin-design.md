@@ -71,3 +71,37 @@ command is registered, backups exclude the bin. Existing tests keep passing.
 - **Delete forever**: the note is not in the bin and not in `notes.json`.
 - An encrypted note in the bin shows as "Encrypted note" and comes back locked.
 - Export a backup: the bin's notes are not in it.
+
+## Amendments after review (2026-12-01)
+
+These replace the matching points above.
+
+- **Retention is "about 30 days", a minimum.** A wrong clock must never empty the bin, so:
+  - No entry is dropped on load for its `deletedAt`, neither as too old nor as in the future. `deletedAt` only has
+    to be a valid time. The stored value is never rewritten; the dialog shows a future time as "just now" and
+    never more than 30 days left.
+  - Age-based removal happens only in the hourly check, never at start, and not before the app has run for ten
+    minutes (measured with a clock that cannot be set).
+  - It is skipped while the clock looks wrong: when any bin entry's `deletedAt` or any live note's `created` or
+    `updated` is more than a day ahead of now.
+  - An entry is removed only when two hourly checks in a row found it expired (remembered in memory only; a check
+    that was skipped breaks the row).
+  - There is no save at start for entries dropped as invalid: they are simply not written by the next real save.
+- **Strict entries.** The note of a bin entry must be exactly what CyberPad writes: all ten fields present as own
+  fields and of the right type, nothing to cut, clean or default, `file: null`, and no text or history next to
+  ciphertext. An entry whose note would need any repair is dropped. (Stored notes keep their own, more lenient,
+  rules.)
+- **Storage full.** The save is tried once more with a text that leaves out the oldest half of the bin (at least
+  one entry), or, with an empty bin, the versions beyond the newest three of each note. The page's own state
+  changes only when that second save was written; when it fails too, nothing in memory changes. The message names
+  how many bin notes were removed.
+- **Too large to store.** Counted in the unit of the limit: characters for a plain state, UTF-8 bytes for a sealed
+  one. As few of the oldest entries as it takes are removed, and none when emptying the bin would not be enough.
+- **The limit of 200.** A delete into a full bin pushes the oldest entry out only when that delete is final (the
+  bin may hold 201 during the 10-second undo window). What is saved never holds more than 200, the newest.
+- **Delete forever on a row** asks for confirmation, names the note's bin title, and has Cancel as the default.
+- **Saving off.** When notes are not being saved in the session, Delete forever and Empty the bin say that nothing
+  was removed from storage.
+- **Desktop.** The dialogs say that the previous save (`notes.json.bak`) still holds a note deleted forever until
+  the next save.
+- **Restore** removes the unused blank note that took the place of the last deleted note, as Undo does.

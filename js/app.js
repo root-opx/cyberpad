@@ -242,36 +242,40 @@
     return false;
   }
 
-  const serializeState = () => store.serialize({ notes: S.notes, settings: S.settings, activeId: S.activeId, trash: S.trash });
+  /** The state's text. `lists` replaces the notes or the bin for this one text (the retry of a save on full storage). */
+  const serializeState = (lists) => store.serialize({ notes: S.notes, settings: S.settings, activeId: S.activeId, trash: S.trash, ...lists });
 
-  let roomMadeIn = 'history'; // what the last retry of a save on full storage gave up: 'bin' or 'history'
-
-  let lastSnapChars = 0;      // the length of the state's text at the last save that was tried
+  let roomPlan = null;        // what the retry of a save on full storage leaves out (store.planRoom), until that save is over
+  let lastSnapChars = 0;      // the length of the state's text at the last save that was tried (at start: of the stored copy)
 
   /**
    * Before a save under `key` (null: plain text): when the state's text is too long to be stored at all, the oldest
-   * notes of the bin go, as many as it takes. Nothing else is removed here. The text is only measured when the last
-   * one was within reach of the limit, so an ordinary save does not build it twice.
+   * notes of the bin go, as few as it takes (store.fitTrash). Nothing else is removed here, and the bin is left
+   * alone when emptying it would not be enough. The text is only measured when the last one was within reach of the
+   * limit, so an ordinary save does not build it twice.
    */
   function fitBinForSave(key) {
     if (!S.trash.length) return;
     const max = key ? Math.min(platform.maxStateChars, store.LIMITS.vaultChars) : platform.maxStateChars;
     if (!Number.isFinite(max) || lastSnapChars < max / 8) return;
-    const text = serializeState();
-    let excess = 0;
-    if (key) {
-      if (store.fitsSealed(text.length * 3, max)) return; // a character is at most three bytes: it fits for sure
-      const bytes = new TextEncoder().encode(text).length;
-      // Sealed, three bytes take four characters. A character removed from the text is at least one byte less.
-      if (!store.fitsSealed(bytes, max)) excess = Math.ceil((store.sealedChars(bytes) - max) * 3 / 4) + 3;
-    } else {
-      excess = text.length - max;
-    }
-    if (!(excess > 0)) return;
-    const before = S.trash.length;
-    S.trash = store.trimTrashToFit(S.trash, excess);
-    const gone = before - S.trash.length;
+    const fit = store.fitTrash(serializeState(), store.capTrash(S.trash), { sealed: !!key, maxChars: max });
+    if (!fit.dropped) return;
+    S.trash = fit.trash;
+    const gone = fit.dropped;
     setTimeout(() => toast(`Your notes were too large to store, so the ${gone === 1 ? 'oldest note' : `${gone} oldest notes`} in the bin ${gone === 1 ? 'was' : 'were'} removed.`, 'error'), 0);
+  }
+
+  /**
+   * The retried save on full storage is over. Only when it was written does the page give up what that save left
+   * out; when it failed too, the bin and the history are as they were (store.settleRoom).
+   */
+  function settleRoomPlan(ok) {
+    const plan = roomPlan;
+    roomPlan = null;
+    const out = store.settleRoom(plan, ok, S.trash);
+    if (out.trimHistory) for (const n of S.notes) n.history = n.history.slice(-store.HISTORY_WHEN_FULL);
+    if (out.removed) S.trash = out.trash;
+    return out;
   }
 
   const VAULT_PREFIX = `{"app":"${store.VAULT_APP}",`; // how every text from store.makeVaultEnvelope starts
@@ -300,15 +304,16 @@
       guardWrite(); // browser: another tab may have changed what is stored
       return platform.saveState(stored);
     },
-    // Storage full: give something up and try once more, under the same key. The oldest notes of the bin go first;
-    // older versions are trimmed only when the bin is empty (store.makeRoom).
+    // Storage full: try once more, under the same key, with a text that leaves something out. The oldest notes of
+    // the bin first; older versions only when the bin is empty (store.planRoom). The page's own state is not
+    // touched here: it changes in afterSave, and only when this second try was written.
     retry(err, snap) {
+      roomPlan = null;
       if (M.locked || !(err instanceof PlatformError) || err.reason !== 'quota') return null;
-      const room = store.makeRoom(S.trash);
-      S.trash = room.trash;
-      if (room.trimHistory) for (const n of S.notes) n.history = n.history.slice(-store.HISTORY_WHEN_FULL);
-      roomMadeIn = room.trimHistory ? 'history' : 'bin';
-      return { seq: S.changeSeq, text: serializeState(), key: snap.key };
+      const plan = store.planRoom(S.notes, S.trash);
+      if (!plan) return null;
+      roomPlan = plan;
+      return { seq: S.changeSeq, text: serializeState({ notes: plan.notes, trash: plan.trash }), key: snap.key };
     },
     settled: afterSave,
   });
@@ -322,6 +327,7 @@
   /** Told about every round of the save queue, in order. "Saved" is shown only after the stored copy is written. */
   function afterSave(res) {
     if (res.snap) lastSnapChars = res.snap.text.length;
+    const room = res.retried ? settleRoomPlan(res.ok === true) : null;
     if (!res.ok) {
       if (res.stage === 'snapshot') return; // the page is locked: nothing was sealed or written
       // A timeout says nothing about the file: the write may have landed. A change of the master passphrase must know.
@@ -355,10 +361,10 @@
       if (count.saved(res.snap.key)) { M.settler = null; toast(master.settledText(action), 'info'); }
     }
     if (!platform.isDesktop) M.storedMark = master.storedMark(res.stored);
-    if (res.retried) {
-      toast(roomMadeIn === 'bin'
-        ? 'Storage was full, so the oldest notes in the bin were removed to make room.'
-        : 'Storage was full, so older versions were removed to make room.', 'error');
+    if (room && room.removed) {
+      toast(`Storage was full, so the ${room.removed === 1 ? 'oldest note in the bin was' : `${room.removed} oldest notes in the bin were`} removed to make room.`, 'error');
+    } else if (room && room.trimHistory) {
+      toast('Storage was full, so older versions were removed to make room.', 'error');
     }
     syncLinkedFiles();
     if (S.legacyKey) {
@@ -450,6 +456,7 @@
       if (picked.downgraded) { ask = source === 'backup' ? 'downgraded' : 'downgraded-empty'; M.ever = true; }
     }
     S.lastStateChars = source === 'main' ? loaded.main.length : (source === 'backup' ? loaded.backup.length : 0);
+    lastSnapChars = S.lastStateChars; // so the first save already knows how large the state is
     if (source === 'backup' && !ask) {
       setTimeout(() => toast('Your last save could not be read, so the previous save was restored.', 'error'), 0);
     }
@@ -457,7 +464,6 @@
     S.trash = state.trash;
     S.settings = state.settings;
     S.activeId = state.activeId;
-    const binStale = state.trashStale === true; // entries were dropped on load (expired or not valid): the stored copy still has them
     const empty = S.notes.length === 0;
     if (!S.notes.length) S.notes.push(store.createNote(welcomeText()));
     if (!active()) S.activeId = sortedNotes()[0].id;
@@ -500,9 +506,9 @@
       // Nothing is saved, set aside or written to a linked file until the user has answered (see init).
       const storageOk = S.storageOk;
       S.storageOk = false;
-      return { source, ask, settle: () => { S.storageOk = storageOk; return settle(true); }, binStale };
+      return { source, ask, settle: () => { S.storageOk = storageOk; return settle(true); } };
     }
-    return { source, ask: null, binStale, ...(await settle()) };
+    return { source, ask: null, ...(await settle()) };
   }
 
   // ------------------------------------------------------------ encryption
@@ -1179,6 +1185,7 @@
     files.started = false;
     S.notes = [];
     S.trash = []; // the bin goes with the rest of the state: it is in the sealed copy
+    binSeenExpired = new Set();
     S.activeId = null;
     S.settings = store.validateSettings({ theme: S.settings.theme }); // the theme stays: it is on screen and stored outside the vault anyway
     S.keys.clear();
@@ -2963,6 +2970,9 @@
 
   const UNDO_MS = 10000;
 
+  /** A note nobody has used: no text, language, encryption, pin, folder, file or history, and never changed. */
+  const isUnusedBlank = (n) => !n.body && !n.lang && !n.cipher && !n.pinned && !n.folder && !n.file && !n.history.length && n.updated === n.created;
+
   /**
    * Makes the pending delete final. Only now is the host told to forget a linked file, and only when no note on the
    * page holds that link (another note may have taken it over during the undo window). Best effort: a failure is left for the next prune.
@@ -2973,6 +2983,9 @@
     S.pendingDelete = null;
     clearTimeout(p.timer);
     if (p.toastEl) p.toastEl.remove();
+    // A full bin lets go of its oldest note only now that the delete cannot be undone any more. What was saved in
+    // the meantime already left it out (store.serialize writes the newest 200), so nothing has to be saved here.
+    if (S.trash.length > store.LIMITS.trash) S.trash = store.capTrash(S.trash);
     if (platform.isDesktop) forgetFileState(p.note.id);
     if (p.link && !noteByLink(p.link.linkId)) forgetHostLink(p.link.linkId);
   }
@@ -3010,7 +3023,7 @@
     }
     // The blank note made when the last note was deleted goes, unless the user has started using it.
     const blank = p.blankId ? noteById(p.blankId) : null;
-    if (blank && !blank.body && !blank.lang && !blank.cipher && !blank.pinned && !blank.folder && !blank.file && !blank.history.length && blank.updated === blank.created) {
+    if (blank && isUnusedBlank(blank)) {
       S.notes = S.notes.filter((n) => n.id !== blank.id);
       S.meta.delete(blank.id);
     }
@@ -3048,7 +3061,7 @@
       title: `Delete "${titleOf(note)}"?`,
       className: 'danger',
       body: [
-        h('p', null, `Move to bin keeps the note in the bin for ${BIN_DAYS} days: restore it from the command palette (Open the bin…). You can also undo this for ${UNDO_MS / 1000} seconds.${link ? ' The file stays where it is; a note restored from the bin comes back without its link to it.' : ''}`),
+        h('p', null, `Move to bin keeps the note in the bin for about ${BIN_DAYS} days: restore it from the command palette (Open the bin…). You can also undo this for ${UNDO_MS / 1000} seconds.${link ? ' The file stays where it is; a note restored from the bin comes back without its link to it.' : ''}`),
         h('p', null, binStorageText(note)),
       ],
       actions: [
@@ -3091,6 +3104,7 @@
     S.pendingDelete = p;
     p.toastEl = toast(`${binned ? 'Note moved to the bin' : 'Note deleted'}. Press Ctrl+Z in the list or choose Undo.`, 'info', [{ label: 'Undo', fn: () => undoDelete(p) }]);
     p.timer = setTimeout(finalizePendingDelete, UNDO_MS);
+    if (!binned) warnNotWritten();
     if (fromList) { // focus moves to the neighbouring row: the next one, else the previous one, else New note
       const rows = [...els.noteList.querySelectorAll('.note-item')];
       const pick = [rowIds[at + 1], rowIds[at - 1]].filter((id) => id && id !== note.id)
@@ -3100,17 +3114,31 @@
   }
 
   // ------------------------------------------------------------------ bin
-  // Deleted notes, kept for 30 days in the saved state (S.trash). Nothing here reads S.keys or S.plain: a note in the
-  // bin is never decrypted, and an encrypted one is only ever called "Encrypted note".
+  // Deleted notes, kept for about 30 days in the saved state (S.trash). Nothing here reads S.keys or S.plain: a note
+  // in the bin is never decrypted, and an encrypted one is only ever called "Encrypted note".
 
-  const DAY_MS = 86400000;
-  const BIN_DAYS = Math.round(store.LIMITS.trashMs / DAY_MS);
+  const BIN_DAYS = Math.round(store.LIMITS.trashMs / 86400000);
+  const BIN_ROUNDS = 2 * store.LIMITS.trash + 50; // how often the bin dialog reopens at most: after each row action
+  const binStartedAt = performance.now();         // a clock that cannot be set: how long the page has been running
+  let binSeenExpired = new Set();                 // the entries the last hourly check found expired (store.purgeStep)
 
   /** Where a deleted note's text is until the bin lets go of it: said in the delete dialog and in the bin. */
   function binStorageText(note) {
-    if (masterOn()) return 'The bin is encrypted with the rest of your notes. Delete forever removes a note from storage at once.';
-    if (note && note.cipher) return 'An encrypted note stays encrypted in the bin. Delete forever removes it from storage at once.';
-    return 'Until then the text of a note in the bin stays readable in the saved notes on this computer (an encrypted note stays encrypted). Delete forever removes it from storage at once.';
+    const said = [];
+    if (masterOn()) said.push('The bin is encrypted with the rest of your notes.');
+    else if (note && note.cipher) said.push('An encrypted note stays encrypted in the bin.');
+    else said.push('Until then the text of a note in the bin stays readable in the saved notes on this computer (an encrypted note stays encrypted).');
+    if (!S.storageOk) said.push('Notes are not being saved in this session, so Delete forever removes a note from this window only: nothing is removed from storage.');
+    else if (platform.isDesktop) said.push('Delete forever removes a note from the saved notes at once; the previous save (notes.json.bak) still holds it until the next save.');
+    else said.push('Delete forever removes a note from storage at once.');
+    return said.join(' ');
+  }
+
+  /** After a note was removed for good: says so when saving is off, because then nothing was written. Returns whether it said it. */
+  function warnNotWritten() {
+    if (S.storageOk) return false;
+    toast('Notes are not being saved in this session, so nothing was removed from storage.', 'error');
+    return true;
   }
 
   /** The title a note has in the bin. An encrypted note has no title there, whatever is unlocked on the page. */
@@ -3119,12 +3147,17 @@
     return n.lang ? scriptTitle(n.body) : T.deriveTitle(n.body);
   }
 
-  /** Removes the notes whose 30 days are over. Nothing happens on a locked or blocked page, or while saving is off. */
+  /**
+   * The hourly check for notes whose time in the bin is up. store.purgeStep decides: nothing goes in the first ten
+   * minutes, while the clock looks wrong, or the first time a note is found expired. Nothing happens on a locked
+   * or blocked page, or while saving is off.
+   */
   function purgeBin() {
-    if (appLocked() || M.blocked || !S.storageOk || !S.trash.length) return;
-    const kept = store.purgeTrash(S.trash, Date.now());
-    if (kept.length === S.trash.length) return;
-    S.trash = kept;
+    if (appLocked() || M.blocked || !S.storageOk) { binSeenExpired = new Set(); return; }
+    const step = store.purgeStep({ notes: S.notes, trash: S.trash, now: Date.now(), runningMs: performance.now() - binStartedAt, seen: binSeenExpired });
+    binSeenExpired = step.seen;
+    if (!step.removed) return;
+    S.trash = step.trash;
     persistNow();
   }
 
@@ -3141,11 +3174,17 @@
     if (p && p.binned && p.note.id === id) return undoDelete(p); // still in its undo window: the note itself returns
     const entry = S.trash.find((e) => e.note.id === id);
     if (!entry) { toast('That note is no longer in the bin.'); return false; }
-    if (S.notes.length >= store.LIMITS.notes) {
+    // The blank note made when the last note was deleted goes, as with Undo, unless it has been used.
+    const blank = S.notes.length === 1 && isUnusedBlank(S.notes[0]) ? S.notes[0] : null;
+    if (!blank && S.notes.length >= store.LIMITS.notes) {
       toast(`You have reached ${store.LIMITS.notes} notes. Delete some to make room.`, 'error');
       return false;
     }
     const note = { ...entry.note, history: entry.note.history.map((v) => ({ t: v.t, body: v.body })), file: null };
+    if (blank) {
+      S.notes = [];
+      S.meta.delete(blank.id);
+    }
     if (noteById(note.id)) note.id = store.newId(); // a note with this id came in meanwhile (an import)
     const said = [];
     // The 101st distinct folder is not allowed: the note returns with no folder.
@@ -3169,7 +3208,7 @@
     return true;
   }
 
-  /** Removes one note of the bin from storage at once. */
+  /** Removes one note of the bin for good. Returns false when it is not in the bin any more. */
   function deleteFromBin(id) {
     if (appLocked()) return false;
     endPendingFor(new Set([id]));
@@ -3177,6 +3216,7 @@
     S.trash = S.trash.filter((e) => e.note.id !== id);
     if (S.trash.length === before) return false;
     persistNow();
+    warnNotWritten();
     return true;
   }
 
@@ -3185,55 +3225,53 @@
     endPendingFor(new Set(S.trash.map((e) => e.note.id)));
     S.trash = [];
     persistNow();
-    toast('The bin is empty.');
+    if (!warnNotWritten()) toast('The bin is empty.');
   }
 
   const binCount = (n) => `${n} deleted note${n === 1 ? '' : 's'}`;
 
-  /** The bin: every deleted note, newest first, with Restore and Delete forever. It shows note titles, so any lock closes it. */
+  /**
+   * The bin: every deleted note, newest first, with Restore and Delete forever. It shows note titles, so any lock
+   * closes it. A row's button closes the dialog; after its question the bin opens again with fresh rows.
+   */
   async function openBin() {
-    for (let round = 0; round < 20; round++) { // reopened only after a cancelled "Empty the bin"
+    let focus = null; // { id, remove }: the row button to focus when the bin opens again
+    for (let round = 0; round < BIN_ROUNDS; round++) {
       if (appLocked() || !S.trash.length) return;
       const now = Date.now();
-      let restoreId = null;
-      const count = h('p', { class: 'bin-count' });
+      let picked = null; // { op, id }
+      const pick = (op, id) => {
+        if (appLocked()) return;
+        picked = { op, id };
+        if (finishCurrentDialog) finishCurrentDialog('row');
+      };
       const list = h('ul', { class: 'bin-list' });
-      const showCount = () => { count.textContent = S.trash.length ? `${binCount(S.trash.length)}, newest first.` : 'The bin is empty.'; };
-      const entries = [...S.trash].sort((a, b) => b.deletedAt - a.deletedAt).slice(0, store.LIMITS.trash);
+      const buttons = new Map();
+      const entries = [...S.trash].sort((a, b) => b.deletedAt - a.deletedAt).slice(0, store.LIMITS.trash + 1);
+      const order = entries.map((e) => e.note.id);
       for (const entry of entries) {
         const id = entry.note.id;
-        const left = Math.max(0, Math.ceil((entry.deletedAt + store.LIMITS.trashMs - now) / DAY_MS));
+        const left = store.trashDaysLeft(entry.deletedAt, now);
         const where = entry.note.folder ? `In ${entry.note.folder}. ` : '';
+        const due = left > 0 ? `${left} day${left === 1 ? '' : 's'} left` : 'due to be removed';
         const restore = h('button', { type: 'button', class: 'btn bin-restore' }, 'Restore');
         const remove = h('button', { type: 'button', class: 'btn-danger bin-remove' }, 'Delete forever');
-        const row = h('li', { class: 'bin-row' },
+        restore.addEventListener('click', () => pick('restore', id));
+        remove.addEventListener('click', () => pick('remove', id));
+        buttons.set(id, { restore, remove });
+        list.append(h('li', { class: 'bin-row' },
           h('span', { class: 'bin-title' }, binTitle(entry.note)),
-          h('span', { class: 'bin-meta' }, `${where}Deleted ${T.relativeTime(entry.deletedAt)}, ${left} day${left === 1 ? '' : 's'} left.`),
-          restore, remove);
-        restore.addEventListener('click', () => {
-          if (appLocked()) return;
-          restoreId = id;
-          if (finishCurrentDialog) finishCurrentDialog('restore');
-        });
-        remove.addEventListener('click', () => {
-          if (!deleteFromBin(id)) return;
-          const next = row.nextElementSibling || row.previousElementSibling;
-          row.remove();
-          showCount();
-          const focus = next ? next.querySelector('button') : null;
-          if (focus) focus.focus();
-          else if (finishCurrentDialog) finishCurrentDialog(null); // the last one: nothing is left to show
-        });
-        list.append(row);
+          // A time in the future (the clock was set back) is shown as now, and never as more than the full time left.
+          h('span', { class: 'bin-meta' }, `${where}Deleted ${T.relativeTime(Math.min(entry.deletedAt, now), now)}, ${due}.`),
+          restore, remove));
       }
-      showCount();
-      const res = await showDialog({
+      const shown = showDialog({
         title: 'Bin',
         className: 'wide bin',
         sensitive: true, // it shows the titles of deleted notes: any lock closes and empties it
         body: [
-          h('p', null, `A deleted note stays here for ${BIN_DAYS} days, then it is removed. The bin holds at most ${store.LIMITS.trash} notes; backups do not include it. ${binStorageText(null)}`),
-          count,
+          h('p', null, `A deleted note stays here for about ${BIN_DAYS} days, then it is removed while CyberPad is running. The bin holds at most ${store.LIMITS.trash} notes; backups do not include it. ${binStorageText(null)}`),
+          h('p', { class: 'bin-count' }, `${binCount(entries.length)}, newest first.`),
           list,
         ],
         actions: [
@@ -3242,8 +3280,34 @@
         ],
         initialFocus: '.modal-actions .btn-primary',
       });
+      const back = focus ? buttons.get(focus.id) : null;
+      if (back) (focus.remove ? back.remove : back.restore).focus();
+      focus = null;
+      const res = await shown;
       if (appLocked()) return;
-      if (res === 'restore' && restoreId) { restoreFromBin(restoreId); return; }
+      if (res === 'row' && picked && picked.op === 'restore') { restoreFromBin(picked.id); return; }
+      if (res === 'row' && picked && picked.op === 'remove') {
+        const id = picked.id;
+        const entry = S.trash.find((e) => e.note.id === id);
+        if (!entry) { toast('That note is no longer in the bin.'); continue; } // the hourly check took it: fresh rows
+        const at = order.indexOf(id);
+        const answer = await showDialog({
+          title: `Delete "${binTitle(entry.note)}" forever?`,
+          className: 'danger',
+          sensitive: true,
+          body: [h('p', null, 'It will be removed from the bin for good. This cannot be undone.')],
+          actions: [
+            { label: 'Delete forever', value: 'forever', className: 'btn-danger' },
+            { label: 'Cancel', submit: true, className: 'btn-primary' }, // the default: Enter and the first focus
+          ],
+        });
+        if (appLocked()) return;
+        if (answer !== 'forever') { focus = { id, remove: true }; continue; }
+        if (!deleteFromBin(id)) toast('That note is no longer in the bin.');
+        const near = order[at + 1] || order[at - 1] || null; // the row that took its place, else the one before
+        focus = near ? { id: near, remove: false } : null;
+        continue;
+      }
       if (res !== 'empty' || !S.trash.length) return;
       const n = S.trash.length;
       const ok = await confirmDialog('Empty the bin?', `${binCount(n)} will be removed from storage for good. This cannot be undone.`, 'Empty the bin', true);
@@ -7461,9 +7525,7 @@
     // (as a change, so closing asks if that write fails). A first run only stores the welcome note.
     if (first.resave) persistNow();
     else if (first.firstRun) saveNow();
-    else if (started.binStale && S.storageOk) persistNow(); // notes the bin let go of on load leave the stored copy now
-    // The bin lets go of a note after 30 days: checked now and once an hour (never on a locked or blocked page).
-    purgeBin();
+    // The bin lets go of a note after about 30 days: checked once an hour, never at start (see purgeBin).
     setInterval(() => { purgeBin(); }, 3600000);
     noteAfterUnlock(lockFlag.change);
     startLinkedFiles(source);

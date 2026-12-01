@@ -28,8 +28,9 @@
     folders: 100,
     vaultChars: 64 * 1024 * 1024, // the stored text of a vault envelope (the desktop's own limit for notes.json)
     trash: 200,                             // notes in the bin
-    trashMs: 30 * 24 * 60 * 60 * 1000,      // how long a note stays in the bin
-    trashFutureMs: 24 * 60 * 60 * 1000,     // how far in the future a "deleted at" time may be (a clock set back)
+    trashMs: 30 * 24 * 60 * 60 * 1000,      // how long a note stays in the bin, at least
+    trashFutureMs: 24 * 60 * 60 * 1000,     // a time further ahead than this means the clock is wrong: no purge
+    trashWarmupMs: 10 * 60 * 1000,          // no purge before the app has run this long
   });
 
   // The whole stored state under a master passphrase is one envelope with this `app` value.
@@ -258,17 +259,37 @@
 
   const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
-  /** True for a "deleted at" time the bin keeps at `now`: not older than 30 days, not more than a day ahead. */
-  function trashTimeOk(at, now) {
-    return isTime(at) && at <= now + LIMITS.trashFutureMs && now - at <= LIMITS.trashMs;
-  }
-
   const oldestFirst = (trash) => [...trash].sort((a, b) => a.deletedAt - b.deletedAt);
 
+  const NOTE_FIELDS = Object.freeze(['id', 'body', 'cipher', 'pinned', 'created', 'updated', 'history', 'file', 'folder', 'lang']);
+  const ENVELOPE_FIELDS = 6; // v, kdf, iter, salt, iv, data
+
   /**
-   * The bin: a list of exactly { note, deletedAt }, oldest first. `note` passes validateNote like a stored note and
-   * never carries a file link; `deletedAt` passes trashTimeOk. An entry with anything wrong is dropped, never
-   * repaired; so is a second entry with the same note id. At most LIMITS.trash entries, the newest ones.
+   * A note of the bin, or null. Stricter than validateNote, which fills in or cleans some fields of a stored note:
+   * here the note must already be exactly what CyberPad writes. Every field is present as an own field and of the
+   * right type, nothing has to be cut, cleaned or defaulted, there is no file link, and an encrypted note carries no
+   * text and no history. A note that would need any repair is refused.
+   */
+  function validateTrashNote(raw, now) {
+    if (!isObj(raw)) return null;
+    for (const k of NOTE_FIELDS) if (!hasOwn(raw, k)) return null;
+    const n = validateNote(raw, now);
+    if (!n) return null;
+    if (raw.cipher !== null && (n.cipher === null || Object.keys(raw.cipher).length !== ENVELOPE_FIELDS)) return null;
+    if (typeof raw.body !== 'string' || raw.body !== n.body) return null;
+    if (typeof raw.pinned !== 'boolean') return null;
+    if (!isTime(raw.created) || !isTime(raw.updated)) return null;
+    if (!Array.isArray(raw.history) || raw.history.length !== n.history.length) return null;
+    if (raw.file !== null) return null;
+    if (raw.folder !== n.folder || raw.lang !== n.lang) return null;
+    return n;
+  }
+
+  /**
+   * The bin: a list of exactly { note, deletedAt }, oldest first. `note` passes validateTrashNote and `deletedAt` is
+   * a time. An entry with anything wrong is dropped, never repaired; so is a second entry with the same note id.
+   * At most LIMITS.trash entries, the newest ones. No entry is dropped here for its age or for a time in the
+   * future: the clock of this computer may be wrong, and age is decided by purgeStep while the app runs.
    */
   function validateTrash(list, now = Date.now()) {
     if (!Array.isArray(list)) return [];
@@ -276,14 +297,13 @@
     const out = [];
     for (const raw of list.slice(0, LIMITS.trash * 5)) {
       if (!isObj(raw) || !hasOwn(raw, 'note') || !hasOwn(raw, 'deletedAt')) continue;
-      if (!trashTimeOk(raw.deletedAt, now)) continue;
-      const note = validateNote(raw.note, now);
+      if (!isTime(raw.deletedAt)) continue;
+      const note = validateTrashNote(raw.note, now);
       if (!note || seen.has(note.id)) continue;
       seen.add(note.id);
-      note.file = null; // the link to a file is dropped when a note goes to the bin
       out.push({ note, deletedAt: raw.deletedAt });
     }
-    return oldestFirst(out).slice(-LIMITS.trash);
+    return capTrash(out);
   }
 
   /** A note as it is stored. An encrypted note never carries plain text or history. */
@@ -302,52 +322,129 @@
     };
   }
 
+  /** A bin entry as it is stored: the note as stored, never with a file link. */
+  const storedTrashEntry = (e) => ({ note: { ...storedNote(e.note), file: null }, deletedAt: e.deletedAt });
+
   /**
    * The bin with `note` added as deleted at `now`: a new list, oldest first. The bin holds a copy of the note as it
    * is stored (an encrypted note: ciphertext only), without its file link. An entry with the same id is replaced.
-   * When the bin is full the oldest entries go.
+   * The list is not cut to LIMITS.trash here: the delete can still be undone, so the oldest entry goes only when it
+   * is final (capTrash). What is written never holds more than the limit (serialize).
    */
   function addToTrash(trash, note, now = Date.now()) {
     const rest = (Array.isArray(trash) ? trash : []).filter((e) => e.note.id !== note.id);
     const copy = { ...storedNote(note), file: null };
     copy.history = copy.history.map((s) => ({ t: s.t, body: s.body }));
-    return oldestFirst([...rest, { note: copy, deletedAt: now }]).slice(-LIMITS.trash);
+    return oldestFirst([...rest, { note: copy, deletedAt: now }]);
   }
 
-  /** The bin without the entries whose time is up at `now` (or is not a time the bin keeps): a new list, oldest first. */
-  function purgeTrash(trash, now = Date.now()) {
-    if (!Array.isArray(trash)) return [];
-    return oldestFirst(trash.filter((e) => trashTimeOk(e.deletedAt, now)));
+  /** The newest LIMITS.trash entries of the bin, oldest first: a new list. */
+  function capTrash(trash) {
+    return oldestFirst(Array.isArray(trash) ? trash : []).slice(-LIMITS.trash);
   }
 
-  /** The characters one bin entry takes in the stored text (its JSON and a comma). */
-  const trashEntryChars = (e) => JSON.stringify({ note: storedNote(e.note), deletedAt: e.deletedAt }).length + 1;
+  /** The whole days a bin entry has left at `now`, for display: 0 to 30. A time in the future counts as just deleted. */
+  function trashDaysLeft(deletedAt, now) {
+    const age = Math.max(0, now - deletedAt);
+    const days = Math.ceil((LIMITS.trashMs - age) / (24 * 60 * 60 * 1000));
+    return Number.isFinite(days) ? Math.max(0, days) : 0;
+  }
+
+  /** True when a note or a bin entry carries a time more than a day ahead of `now`: the clock was set back, or is wrong. */
+  function clockLooksWrong(notes, trash, now) {
+    if (!isTime(now)) return true;
+    const limit = now + LIMITS.trashFutureMs;
+    for (const e of Array.isArray(trash) ? trash : []) if (e.deletedAt > limit) return true;
+    for (const n of Array.isArray(notes) ? notes : []) if (n.created > limit || n.updated > limit) return true;
+    return false;
+  }
 
   /**
-   * The saved state is `excessChars` too long: the bin without its oldest entries, as many as it takes to make up
-   * for that (all of them when the bin is not large enough). A new list, oldest first.
+   * One check of the bin for notes whose time is up, made once an hour while the app runs. Careful with the clock,
+   * because a wrong one must not empty the bin:
+   *   - nothing is removed before the app has run for LIMITS.trashWarmupMs (`runningMs`, from a clock that cannot jump);
+   *   - nothing is removed while the clock looks wrong (clockLooksWrong);
+   *   - an entry goes only when this check and the one before it both found it older than LIMITS.trashMs. `seen` is
+   *     the set of entries the previous check found expired (the caller keeps it in memory between checks).
+   * Returns { trash, removed, seen }: the list (the same one when nothing was removed) and the set for the next check.
    */
-  function trimTrashToFit(trash, excessChars) {
-    const list = oldestFirst(Array.isArray(trash) ? trash : []);
-    if (!(excessChars > 0)) return list;
+  function purgeStep({ notes, trash, now, runningMs, seen }) {
+    const list = Array.isArray(trash) ? trash : [];
+    if (!(runningMs >= LIMITS.trashWarmupMs) || clockLooksWrong(notes, list, now)) return { trash: list, removed: 0, seen: new Set() };
+    const before = seen instanceof Set ? seen : new Set();
+    const next = new Set();
+    const kept = [];
+    for (const e of list) {
+      if (now - e.deletedAt > LIMITS.trashMs) {
+        if (before.has(e)) continue; // expired twice in a row: it goes
+        next.add(e);
+      }
+      kept.push(e);
+    }
+    const removed = list.length - kept.length;
+    return { trash: removed ? kept : list, removed, seen: next };
+  }
+
+  const utf8Length = (s) => new TextEncoder().encode(s).length;
+
+  /**
+   * The state's text is too long to be stored: the bin without its oldest entries, as few as it takes to fit.
+   * `maxChars` is the limit of the stored text. Plain, that is the text itself, counted in characters. `sealed`,
+   * it is the envelope, whose length follows from the UTF-8 bytes of the text, so everything is counted in bytes.
+   * The bin is left as it is when the text fits, and also when removing all of it would still not be enough.
+   * Returns { trash, dropped }; `trash` is the list given when nothing is dropped.
+   */
+  function fitTrash(text, trash, { sealed = false, maxChars } = {}) {
+    const list = Array.isArray(trash) ? trash : [];
+    const same = { trash: list, dropped: 0 };
+    if (typeof text !== 'string' || !list.length || !Number.isFinite(maxChars)) return same;
+    const room = sealed ? maxSealedBytes(maxChars) : maxChars;
+    if (text.length * (sealed ? 3 : 1) <= room) return same; // a character is at most three bytes
+    const size = sealed ? utf8Length : (s) => s.length;
+    const excess = size(text) - room;
+    if (excess <= 0) return same;
+    const sorted = oldestFirst(list);
+    const sizes = sorted.map((e) => size(JSON.stringify(storedTrashEntry(e))) + 1); // with its comma
+    if (sizes.reduce((a, b) => a + b, 0) < excess) return same;
     let freed = 0;
-    let drop = 0;
-    while (drop < list.length && freed < excessChars) { freed += trashEntryChars(list[drop]); drop++; }
-    return list.slice(drop);
+    let dropped = 0;
+    while (dropped < sorted.length && freed < excess) { freed += sizes[dropped]; dropped++; }
+    return { trash: sorted.slice(dropped), dropped };
+  }
+
+  const HISTORY_WHEN_FULL = 3;
+
+  /**
+   * Storage is full: what one more try of the save leaves out. While the bin holds anything, its oldest half (at
+   * least one entry) and no history. Only with an empty bin, the older versions of each note beyond
+   * HISTORY_WHEN_FULL. Null when there is nothing to leave out. Nothing given is changed: the plan holds the lists
+   * to write (`notes`, `trash`) and the bin entries left out (`dropped`). See settleRoom.
+   */
+  function planRoom(notes, trash) {
+    const all = Array.isArray(notes) ? notes : [];
+    const list = oldestFirst(Array.isArray(trash) ? trash : []);
+    if (list.length) {
+      const n = Math.ceil(list.length / 2);
+      return { kind: 'bin', notes: all, trash: list.slice(n), dropped: list.slice(0, n) };
+    }
+    if (!all.some((n) => n.history.length > HISTORY_WHEN_FULL)) return null;
+    return { kind: 'history', notes: all.map((n) => (n.history.length > HISTORY_WHEN_FULL ? { ...n, history: n.history.slice(-HISTORY_WHEN_FULL) } : n)), trash: list, dropped: [] };
   }
 
   /**
-   * Storage is full: what to give up before one more try. While the bin holds anything, its oldest half (at least
-   * one entry) goes and no history is touched. Only with an empty bin are older versions trimmed (`trimHistory`,
-   * to HISTORY_WHEN_FULL per note: the caller does that on its own notes).
+   * After the try that planRoom planned: what the page's own state becomes. Only a save that was written (`ok`)
+   * changes anything; when it failed too, the bin and the history stay as they are. `trash` is the bin as it is
+   * now (it may have changed while the save ran): the entries the plan left out are taken from it.
+   * Returns { trash, removed, trimHistory }.
    */
-  function makeRoom(trash) {
-    const list = oldestFirst(Array.isArray(trash) ? trash : []);
-    if (!list.length) return { trash: list, dropped: 0, trimHistory: true };
-    const dropped = Math.ceil(list.length / 2);
-    return { trash: list.slice(dropped), dropped, trimHistory: false };
+  function settleRoom(plan, ok, trash) {
+    const list = Array.isArray(trash) ? trash : [];
+    if (!plan || ok !== true) return { trash: list, removed: 0, trimHistory: false };
+    if (plan.kind === 'history') return { trash: list, removed: 0, trimHistory: true };
+    const gone = new Set(plan.dropped);
+    const kept = list.filter((e) => !gone.has(e));
+    return { trash: kept, removed: list.length - kept.length, trimHistory: false };
   }
-  const HISTORY_WHEN_FULL = 3;
 
   /** A fresh copy of the defaults: the collapsedFolders array is never shared between callers. */
   function defaultSettings() {
@@ -408,20 +505,16 @@
   }
 
   function emptyState() {
-    return { notes: [], trash: [], trashStale: false, settings: defaultSettings(), activeId: null, error: null };
+    return { notes: [], trash: [], settings: defaultSettings(), activeId: null, error: null };
   }
 
   function validateState(raw, now = Date.now()) {
     // A vault envelope also carries v: 1. It is never read as (empty) notes.
     if (claimsVault(raw)) return { ...emptyState(), error: 'vault' };
     if (!isObj(raw) || raw.v !== SCHEMA) return { ...emptyState(), error: raw == null ? null : 'unsupported' };
-    const hasTrash = hasOwn(raw, 'trash');
-    const trash = hasTrash ? validateTrash(raw.trash, now) : [];
     return {
       notes: validateNotes(raw.notes, now),
-      trash,
-      // The stored list held something the bin does not keep (expired or not valid): the caller saves again to remove it.
-      trashStale: hasTrash && (!Array.isArray(raw.trash) || raw.trash.length !== trash.length),
+      trash: hasOwn(raw, 'trash') ? validateTrash(raw.trash, now) : [],
       settings: validateSettings(raw.settings),
       activeId: isId(raw.activeId) ? raw.activeId : null,
       error: null,
@@ -546,6 +639,12 @@
     return VAULT_OVERHEAD + 4 * Math.ceil((utf8Bytes + 16) / 3);
   }
 
+  /** The most UTF-8 bytes a state can have and still be stored sealed within `maxChars`. */
+  function maxSealedBytes(maxChars = LIMITS.vaultChars) {
+    if (!Number.isFinite(maxChars)) return Infinity;
+    return Math.max(0, 3 * Math.floor((maxChars - VAULT_OVERHEAD) / 4) - 16);
+  }
+
   /** True when a state of that many UTF-8 bytes can be stored sealed within the limit. */
   function fitsSealed(utf8Bytes, maxChars = LIMITS.vaultChars) {
     return sealedChars(utf8Bytes) <= maxChars;
@@ -618,7 +717,7 @@
   function serialize({ notes, settings, activeId, trash }) {
     const out = { v: SCHEMA, activeId, settings, notes: notes.map(storedNote) };
     if (Array.isArray(trash) && trash.length) {
-      out.trash = trash.slice(-LIMITS.trash).map((e) => ({ note: { ...storedNote(e.note), file: null }, deletedAt: e.deletedAt }));
+      out.trash = capTrash(trash).map(storedTrashEntry); // never more than the limit, whatever the caller holds
     }
     return JSON.stringify(out);
   }
@@ -754,7 +853,7 @@
     STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
     newId, cleanFolder, folderList, validateEnvelope, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
     VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
-    validateTrash, addToTrash, purgeTrash, trimTrashToFit, makeRoom, HISTORY_WHEN_FULL,
+    validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,
     makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
   };
 });
