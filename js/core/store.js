@@ -5,11 +5,16 @@
  */
 (function (root, factory) {
   'use strict';
-  const mod = factory();
+  const deps = typeof module === 'object' && module.exports
+    ? { images: require('./images.js') }
+    : { images: root.NP.images };
+  const mod = factory(deps);
   if (typeof module === 'object' && module.exports) module.exports = mod;
   else (root.NP = root.NP || {}).store = mod;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (deps) {
   'use strict';
+
+  const { images } = deps;
 
   const STORAGE_KEY = 'cyberpad.v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['neonpad.v1']); // migrated on first load
@@ -207,6 +212,57 @@
     return typeof v === 'string' && LANGS.includes(v) ? v : '';
   }
 
+  /**
+   * An image of an encrypted note as it is stored: exactly { id, cipher }, the cipher an envelope with exactly its
+   * six fields and a ciphertext no longer than the largest image gives. Null otherwise; nothing is repaired.
+   */
+  function validateSealedImage(raw) {
+    if (!isObj(raw) || Object.keys(raw).length !== 2 || !hasOwn(raw, 'id') || !hasOwn(raw, 'cipher')) return null;
+    if (!images.isId(raw.id) || !isObj(raw.cipher) || Object.keys(raw.cipher).length !== ENVELOPE_FIELDS) return null;
+    const cipher = validateEnvelope(raw.cipher, images.CIPHER_DATA_MAX);
+    return cipher ? { id: raw.id, cipher } : null;
+  }
+
+  /**
+   * The images of a note: a new list of the valid entries, at most images.LIMITS.perNote. A plain note holds
+   * { id, mime, w, h, data } (images.validateEntry), an encrypted one { id, cipher }: an entry of the other kind
+   * is dropped, so plain image data never sits next to ciphertext. A bad entry, or a second one with the same id,
+   * is dropped and the note stays; nothing is repaired.
+   */
+  function validateImages(list, encrypted) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list.slice(0, images.LIMITS.perNote * 5)) {
+      if (out.length >= images.LIMITS.perNote) break;
+      const e = encrypted ? validateSealedImage(raw) : images.validateEntry(raw);
+      if (!e || seen.has(e.id)) continue;
+      seen.add(e.id);
+      out.push(e);
+    }
+    return out;
+  }
+
+  /**
+   * The total limit for images over the notes and the bin: the notes changed last keep theirs first, then the
+   * bin, newest first. Images past the total are dropped from the notes given (see images.capTotal). Returns how
+   * many were dropped.
+   */
+  function capImages(notes, trash) {
+    const order = [
+      ...notes.filter((n) => n.images).sort((a, b) => b.updated - a.updated),
+      ...trash.filter((e) => e.note.images).sort((a, b) => b.deletedAt - a.deletedAt).map((e) => e.note),
+    ];
+    if (!order.length) return 0;
+    const capped = images.capTotal(order.map((n) => n.images));
+    if (!capped.dropped) return 0;
+    order.forEach((n, i) => {
+      if (capped.lists[i].length) n.images = capped.lists[i];
+      else delete n.images;
+    });
+    return capped.dropped;
+  }
+
   function validateNote(n, now = Date.now()) {
     if (!isObj(n) || !isId(n.id)) return null;
     let cipher = null;
@@ -218,7 +274,8 @@
     if (body.length > LIMITS.body) return null;
     const created = isTime(n.created) ? n.created : now;
     const updated = isTime(n.updated) ? n.updated : created;
-    return {
+    const imgs = validateImages(n.images, cipher !== null);
+    const note = {
       id: n.id,
       body: cipher ? '' : body,           // never keep plaintext next to ciphertext
       cipher,
@@ -230,6 +287,8 @@
       folder: cleanFolder(n.folder),
       lang: cleanLang(n.lang),
     };
+    if (imgs.length) note.images = imgs; // a note without images has no such field, as before images existed
+    return note;
   }
 
   function validateNotes(list, now) {
@@ -282,6 +341,10 @@
     if (!Array.isArray(raw.history) || raw.history.length !== n.history.length) return null;
     if (raw.file !== null) return null;
     if (raw.folder !== n.folder || raw.lang !== n.lang) return null;
+    // Images: the field is absent, or a list of at least one entry of which every one is valid as it is.
+    if (hasOwn(raw, 'images')) {
+      if (!Array.isArray(raw.images) || !raw.images.length || !n.images || n.images.length !== raw.images.length) return null;
+    }
     return n;
   }
 
@@ -306,9 +369,25 @@
     return capTrash(out);
   }
 
-  /** A note as it is stored. An encrypted note never carries plain text or history. */
+  /**
+   * The images of a note as they are stored, always rebuilt here. An encrypted note writes { id, cipher } and
+   * nothing else, whatever its entries hold in memory; a plain note writes { id, mime, w, h, data }. An entry of
+   * the wrong kind is left out, so plain image data is never written for an encrypted note.
+   */
+  function storedImages(n) {
+    const list = Array.isArray(n.images) ? n.images : [];
+    if (n.cipher) return list.filter((e) => isObj(e) && isObj(e.cipher) && !hasOwn(e, 'data')).map((e) => ({ id: e.id, cipher: e.cipher }));
+    return list.filter((e) => isObj(e) && typeof e.data === 'string' && !hasOwn(e, 'cipher'))
+      .map((e) => ({ id: e.id, mime: e.mime, w: e.w, h: e.h, data: e.data }));
+  }
+
+  /**
+   * A note as it is stored. An encrypted note never carries plain text, history or plain image data. `images` is
+   * written only when the note has some, so a note without images is stored exactly as before images existed.
+   */
   function storedNote(n) {
-    return {
+    const imgs = storedImages(n);
+    const out = {
       id: n.id,
       body: n.cipher ? '' : n.body,
       cipher: n.cipher,
@@ -320,6 +399,8 @@
       folder: n.folder || '',
       lang: cleanLang(n.lang),
     };
+    if (imgs.length) out.images = imgs;
+    return out;
   }
 
   /** A bin entry as it is stored: the note as stored, never with a file link. */
@@ -512,9 +593,12 @@
     // A vault envelope also carries v: 1. It is never read as (empty) notes.
     if (claimsVault(raw)) return { ...emptyState(), error: 'vault' };
     if (!isObj(raw) || raw.v !== SCHEMA) return { ...emptyState(), error: raw == null ? null : 'unsupported' };
+    const notes = validateNotes(raw.notes, now);
+    const trash = hasOwn(raw, 'trash') ? validateTrash(raw.trash, now) : [];
+    capImages(notes, trash);
     return {
-      notes: validateNotes(raw.notes, now),
-      trash: hasOwn(raw, 'trash') ? validateTrash(raw.trash, now) : [],
+      notes,
+      trash,
       settings: validateSettings(raw.settings),
       activeId: isId(raw.activeId) ? raw.activeId : null,
       error: null,
@@ -743,13 +827,18 @@
       app: BACKUP_APP,
       v: SCHEMA,
       exported: now,
-      notes: notes.map((n) => ({
-        id: n.id, body: n.cipher ? '' : n.body, cipher: n.cipher, pinned: n.pinned,
-        created: n.created, updated: n.updated, history: n.cipher ? [] : n.history,
-        folder: n.folder || '',
-        lang: cleanLang(n.lang),
-        file: null, // a link to a file on this computer never travels in a backup
-      })),
+      notes: notes.map((n) => {
+        const imgs = storedImages(n);
+        const out = {
+          id: n.id, body: n.cipher ? '' : n.body, cipher: n.cipher, pinned: n.pinned,
+          created: n.created, updated: n.updated, history: n.cipher ? [] : n.history,
+          folder: n.folder || '',
+          lang: cleanLang(n.lang),
+          file: null, // a link to a file on this computer never travels in a backup
+        };
+        if (imgs.length) out.images = imgs; // as in the stored state: an encrypted note's images are ciphertext
+        return out;
+      }),
     }, null, 2);
   }
 
@@ -763,7 +852,9 @@
     if (!isObj(raw) || !appOk || raw.v !== SCHEMA || !Array.isArray(raw.notes)) {
       throw new StoreError('not-backup');
     }
-    return validateNotes(raw.notes, now).map((n) => ({ ...n, file: null }));
+    const notes = validateNotes(raw.notes, now).map((n) => ({ ...n, file: null }));
+    capImages(notes, []); // a backup on its own never holds more images than the total limit
+    return notes;
   }
 
   const ENCRYPTED_BACKUP_KIND = 'encrypted-backup';
@@ -851,7 +942,7 @@
 
   return {
     STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
-    newId, cleanFolder, folderList, validateEnvelope, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
+    newId, cleanFolder, folderList, validateEnvelope, validateImages, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
     VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
     validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,
     makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
