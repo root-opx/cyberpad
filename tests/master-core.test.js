@@ -254,3 +254,56 @@ test('the lock flag is one of six constants, and anything else reads as no flag'
     assert.deepEqual(master.decodeLockFlag(bad), { skipBoot: false, clip: false, change: null }, String(bad));
   }
 });
+
+test('a damaged envelope counts as an envelope for another tab and for the write check, like everywhere else', () => {
+  const quiet = { masterOn: false, masterEver: false, starting: false };
+  for (const damaged of [VAULT_TEXT.slice(0, -20), `${VAULT_TEXT}x`, `﻿${VAULT_TEXT}`, VAULT_TEXT.slice(0, 40)]) {
+    assert.equal(store.claimsVaultText(damaged), true);
+    assert.equal(master.tabChange({ ...quiet, newValue: damaged }), 'block');
+    const mark = master.storedMark(damaged);
+    assert.ok(mark.startsWith('vault:'));
+    assert.equal(master.writeAllowed(master.storedMark(PLAIN), mark), false, 'a plain tab does not write over it');
+    assert.equal(master.writeAllowed(master.storedMark(VAULT_TEXT), mark), mark === master.storedMark(VAULT_TEXT), 'nor a tab that knows another envelope');
+  }
+  // A plain state with the marker inside a note is plain to all of them.
+  const marked = stateText('{"app":"cyberpad-vault"} in a note');
+  assert.equal(master.tabChange({ ...quiet, newValue: marked }), 'notice');
+  assert.equal(master.storedMark(marked), 'plain');
+  assert.equal(master.storedMark(`${marked}x`), 'plain');
+});
+
+test('after an outcome that could not be confirmed: two written saves in the previous form settle it, once', () => {
+  const prev = { key: 'previous' };
+  const other = { key: 'new' };
+  const a = master.createSettler(prev);
+  assert.equal(a.saved(prev), false, 'one save: the backup copy may still be in the other form');
+  assert.equal(a.saved(prev), true, 'two: main and backup are in the previous form');
+  assert.equal(a.saved(prev), false, 'said once');
+  assert.equal(a.saved(prev), false);
+  // A save under another key (a new change went through) ends it without settling.
+  const b = master.createSettler(prev);
+  assert.equal(b.saved(prev), false);
+  assert.equal(b.saved(other), false);
+  assert.equal(b.saved(prev), false);
+  assert.equal(b.saved(prev), false);
+  // Plain text as the previous form (a Set that could not be confirmed).
+  const c = master.createSettler(null);
+  assert.equal(c.saved(null), false);
+  assert.equal(c.saved(null), true);
+  const d = master.createSettler(null);
+  assert.equal(d.saved(other), false);
+  assert.equal(d.saved(null), false);
+  assert.equal(d.saved(null), false);
+  // Two keys with the same content are still two keys.
+  const e = master.createSettler(prev);
+  assert.equal(e.saved({ key: 'previous' }), false);
+  assert.equal(e.saved(prev), false);
+});
+
+test('settledText says what is in use, per action', () => {
+  assert.match(master.settledText('set'), /no master passphrase is set/);
+  assert.match(master.settledText('change'), /the previous master passphrase is the one in use/);
+  assert.match(master.settledText('remove'), /still stored encrypted/);
+  assert.equal(master.settledText('constructor'), master.settledText('change'));
+  assert.equal(master.settledText(undefined), master.settledText('change'));
+});

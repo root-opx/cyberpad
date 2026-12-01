@@ -107,7 +107,7 @@
    * `newValue` is the new stored text (null when it was removed).
    */
   function tabChange({ newValue, masterOn, masterEver, starting }) {
-    const nowVault = store.isVaultEnvelope(newValue);
+    const nowVault = store.claimsVaultText(newValue);
     if (masterOn === true || masterEver === true || starting === true || nowVault) return 'block';
     return 'notice';
   }
@@ -118,10 +118,8 @@
    */
   function storedMark(text) {
     if (typeof text !== 'string') return 'none';
-    // A plain state always has its notes list and, unless a note happens to hold the word, not the marker: such a
-    // text is not parsed again on every save.
-    if (text.includes('"notes"') && !text.includes(store.VAULT_APP)) return 'plain';
-    return store.isVaultEnvelope(text) ? `vault:${text.slice(0, 160)}` : 'plain';
+    // The same test as everywhere: also a damaged envelope counts as one (store.claimsVaultText).
+    return store.claimsVaultText(text) ? `vault:${text.slice(0, 160)}` : 'plain';
   }
 
   /**
@@ -153,7 +151,7 @@
       done: 'Master passphrase set. Everything is stored encrypted from now on.',
       'backup-pending': 'Master passphrase set. The copy saved before it is still on disk in plain text until the next save succeeds.',
       failed: 'That could not be saved, so nothing changed: your notes are stored as before, without a master passphrase.',
-      unknown: 'The save could not be confirmed. Your notes may now be stored under the new master passphrase, or as before. Keep the new passphrase, and check when the saving works again.',
+      unknown: 'The save could not be confirmed. Your notes may now be stored under the new master passphrase, or as before. Keep the new passphrase until the saving works again.',
     },
     change: {
       done: 'Master passphrase changed.',
@@ -168,6 +166,37 @@
       unknown: 'The save could not be confirmed. Your notes may now be stored in plain text, or still encrypted. Keep the master passphrase until the saving works again.',
     },
   };
+
+  const SETTLED_TEXT = {
+    set: 'The save that could not be confirmed is settled: your notes are stored as before, and no master passphrase is set.',
+    change: 'The save that could not be confirmed is settled: the previous master passphrase is the one in use.',
+    remove: 'The save that could not be confirmed is settled: your notes are still stored encrypted, under the same master passphrase.',
+  };
+
+  /** After an 'unknown' outcome, once two later saves in the previous form were written: what is true now. */
+  function settledText(action) {
+    return Object.prototype.hasOwnProperty.call(SETTLED_TEXT, action) ? SETTLED_TEXT[action] : SETTLED_TEXT.change;
+  }
+
+  /**
+   * Counts the saves after an 'unknown' outcome. `prev` is the key that stayed in use (null: plain text). Each
+   * written save is passed to saved(key): two under `prev` settle it (the main and the backup copy are then in the
+   * previous form) and it returns true once; a save under any other key ends the count without settling.
+   */
+  function createSettler(prev) {
+    let count = 0;
+    let over = false;
+    return {
+      saved(key) {
+        if (over) return false;
+        if (key !== prev) { over = true; return false; }
+        count += 1;
+        if (count < 2) return false;
+        over = true;
+        return true;
+      },
+    };
+  }
 
   /**
    * What to tell the user after a set, change or remove. `inEffect`: the new form is in use. `error`: show it as an
@@ -209,6 +238,6 @@
 
   return {
     createMasterKey, openEnvelope, openCopies, createBackoff, tabChange, storedMark, writeAllowed, mayHaveLanded,
-    switchResult, encodeLockFlag, decodeLockFlag, FLAG_VALUES,
+    switchResult, settledText, createSettler, encodeLockFlag, decodeLockFlag, FLAG_VALUES,
   };
 });

@@ -38,9 +38,15 @@ The feature is optional and off by default.
   name, iterations between 100,000 and 5,000,000, Base64 fields of the right length, size limits. A text that
   claims to be a vault but fails validation is treated as unreadable (the existing "keep it aside" path), never as
   plain notes.
-- Decision: "claims to be a vault" means the `app` marker, or an object that has one of `kdf`, `salt`, `iv`,
-  `data` and no `notes` list (a damaged or altered envelope). The state parser refuses both by name, because the
-  envelope also carries `v: 1` and would otherwise read as a valid empty state.
+- Decision: "claims to be a vault" is one test, `store.claimsVaultText`, used wherever the question is asked
+  (choosing a copy, the kept-aside rule, another tab, the write check): the text starts like an envelope
+  (`{"app":"cyberpad-vault"` after an optional byte-order mark and white space, looked for in the first 256
+  characters only), whether or not it still parses; or it parses to an object with the `app` marker, or with one
+  of `kdf`, `salt`, `iv`, `data` and no `notes` list. So an envelope that was cut short, has something appended or
+  carries a byte-order mark is still known to have been one. A plain state starts with `{"v":`, so a note that
+  holds the marker never matches. The state parser refuses such objects by name, because the envelope also
+  carries `v: 1` and would otherwise read as a valid empty state. `isVaultEnvelope` (parses and claims) and
+  `parseVaultEnvelope` (strictly valid, the only thing that is unlocked) stay separate from it.
 - Decision: the size limit applies to the whole stored text (64 Mi characters), not only to `data`. The code that
   writes an envelope refuses, with a "too large" reason, any text the reader would not accept, so a text that
   could be written but never read back is not produced. Capacity with a master passphrase is therefore about
@@ -83,13 +89,18 @@ Palette, Vault section:
     the close check retries. A rollback would be a third write that can also fail, and for Set it would write
     plain text again.
   - Decision: the first save fails in a way that may have landed (a timeout): the outcome is not reported as
-    "nothing changed". The previous key stays in use in memory and the new key is not dropped. Where the stored
+    "nothing changed". The previous key stays in use in memory; the new key is not kept (the only key in memory
+    is the one in use, and a switch that is still finishing after the page was cleared or blocked puts none
+    back). Where the stored
     copy can be read back (browser), it decides. Where it cannot (desktop), saves under the previous key are
     repeated (at most six tries, with a growing pause) until two were written, so main and backup are certainly in
     the old form; only then is "nothing changed" reported. If they fail too, the user is told that the change
-    could not be confirmed and that the notes may be stored in either form.
+    could not be confirmed and that the notes may be stored in either form. Once two later saves in the previous
+    form have been written, a message says that it is settled and what is in use.
 - Decision: a change that is running when a lock starts finishes first. If it does not go through, the user is
-  told after the next unlock (in the page, or through the lock flag across the reload).
+  told once: after the next unlock (in the page, or through the lock flag across the reload), or right away when
+  no master passphrase is set after all (a Set that failed), where the page is uncovered again. The pending note
+  is cleared when it is shown and when the window is blocked, so it never appears for a later lock.
 
 ## Starting and unlocking
 
@@ -101,7 +112,7 @@ Palette, Vault section:
   that opens but cannot be read, or a failure of the browser, does not.
 - On the desktop, if the main copy does not open with the passphrase but the backup copy does, CyberPad opens the
   backup. Decision: when the main copy is a well-formed envelope, it may simply be newer and under another
-  passphrase (a change that did not finish), so CyberPad says "Opened the older copy; it uses the previous
+  passphrase (a change that did not finish), so CyberPad says "Opened the older copy; it may use the previous
   passphrase" and asks before it resaves or sets the newer copy aside. **Close without changing anything** leaves
   every file as it is.
 - Decision (silent downgrade): if the main copy claims to be a vault but is not a valid one, and the copy that
@@ -110,7 +121,9 @@ Palette, Vault section:
   passphrase is no longer set. **Continue without a master passphrase** resumes the usual behaviour;
   **Close without changing anything** covers the window with saving off.
 - Decision: in a browser, an unreadable copy that claims to be a vault and cannot be kept aside (quota) is never
-  overwritten: saving stays off and the window is covered.
+  overwritten: saving stays off and the window is covered. On both platforms, after one of the start-up questions
+  was answered with "continue", a copy that then cannot be kept aside is not resaved over either: the dialog
+  promised it would be kept, and on the desktop a save would also rotate it out of the backup file.
 - A plain backup copy next to a valid encrypted main copy is ignored; it is never offered in place of the copy
   that asks for a passphrase.
 - After unlocking, everything behaves as today. Files handed over by "Open with" while the app was locked are
@@ -129,7 +142,8 @@ Palette, Vault section:
 - The reload leaves one marker in `sessionStorage` (`cyberpad.skipBoot`). Decision: it is one of six constants
   (`1`, `clip`, `failed`, `unknown`, `clip failed`, `clip unknown`): skip the boot animation; a clipboard clear
   was still pending (the window had no focus) and must be finished; a change of the master passphrase failed or
-  could not be confirmed while the lock waited. Never anything of the state.
+  could not be confirmed while the lock waited. Never anything of the state; any other value is ignored. A
+  planted `clip` value can cause one clipboard clear and its message at the next start, nothing more.
 - If that last save fails (disk full, storage quota), the page is not reloaded, because that would lose the
   unsaved changes. Instead the window is covered by the unlock screen with a notice "Your latest changes are not
   saved yet" and **Try again**; the notes, keys and screen contents are cleared from the page, and only the
@@ -141,8 +155,12 @@ Palette, Vault section:
     not freed yet may still hold text.
 - Decision: if the state cannot be sealed at all, nothing is cleared (there would be no copy left). The window
   stays covered, hidden and inert, with the notes and the key in memory, and says so. The master passphrase
-  (checked with the probe) uncovers it; **Try again** runs the lock again. If only some notes with their own
-  passphrase could not be sealed, the kept blob lacks those edits and the notice says so.
+  (checked with the probe) uncovers it; **Try again** runs the lock again. If the probe itself cannot be sealed
+  (encryption is not working at all), that is not a wrong attempt: the screen says that closing the window is the
+  only way out and that changes since the last successful save would be lost; the browser asks before leaving and
+  the desktop close check asks when there are unsaved changes. "Open with" files handed over meanwhile are opened
+  after the page is uncovered. If only some notes with their own passphrase could not be sealed, the kept blob
+  lacks those edits and the notice says so.
 - Per-note encrypted notes are locked by this too, since nothing survives the reload.
 - While the app is locking, locked or held: nothing is rendered, shown in a message, put in the title, opened as
   a dialog, exported or imported, and flows that were waiting on something stop when they resume.
@@ -196,7 +214,8 @@ cleared, but that blob is never written over the other tab's copy.
 - `js/core/savequeue.js`: the save queue, and `switchKey` (the all-or-nothing change of key, including writes
   that may have landed).
 - `js/core/master.js`: the decisions, pure and tested directly: `createMasterKey`, `openEnvelope`, `openCopies`,
-  `createBackoff`, `tabChange`, `storedMark` / `writeAllowed`, `mayHaveLanded`, `switchResult`, the lock flag.
+  `createBackoff`, `tabChange`, `storedMark` / `writeAllowed`, `mayHaveLanded`, `switchResult`, `createSettler` /
+  `settledText`, the lock flag.
 - `js/platform.js`: `quarantinedKeys`, `removeQuarantined`, `peekState` (browser only; no bridge message).
 - `js/app.js`: start-up branch, unlock screen, the three Vault commands, the lock path, the covering screens, the
   status mark.

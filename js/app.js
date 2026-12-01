@@ -131,9 +131,9 @@
     blob: null,        // the sealed envelope (the object from vault.seal) of the latest state, kept only until a save succeeds or it is unlocked
     blobSaved: false,  // `blob` has been written to storage
     changing: null,    // a promise of the outcome while the master passphrase is being set, changed or removed
-    changeNote: null,  // 'failed' or 'unknown': such a change ended while a lock was waiting; said after the unlock
+    changeNote: null,  // { action, outcome }: a set, change or remove ended as 'failed' or 'unknown' while a lock was waiting; said once, after the unlock
     uncertain: false,  // a write during such a change was reported as failed but may have landed (a timeout)
-    unconfirmedKey: null, // the new key of a change whose first save could not be confirmed: not dropped while it may be on disk
+    settler: null,     // after an 'unknown' outcome: { action, count } until two saves in the previous form are written (master.createSettler)
     ever: false,       // a master key is or was in use in this window, or a change of it was tried
     storedMark: 'none', // browser: a mark of the stored text this tab last read or wrote (master.storedMark)
     start: null,       // while the start-up unlock screen is shown: { copies: [{ envelope, source }], resolve }
@@ -312,6 +312,11 @@
     S.lastStateChars = res.stored.length;
     S.savedSeq = res.snap.seq;
     M.written = res.snap.key;
+    if (M.settler && !M.changing) {
+      // After a change that could not be confirmed: two written saves in the previous form settle it, and that is said.
+      const { action, count } = M.settler;
+      if (count.saved(res.snap.key)) { M.settler = null; toast(master.settledText(action), 'info'); }
+    }
     if (!platform.isDesktop) M.storedMark = master.storedMark(res.stored);
     if (res.retried) toast('Storage was full, so older versions were removed to make room.', 'error');
     syncLinkedFiles();
@@ -416,7 +421,7 @@
     if (!loaded.storageOk) setTimeout(() => toast('This browser is blocking storage, so notes will be lost when you close the tab.', 'error'), 0);
 
     /** Sets unreadable copies aside and says so. Resolves { firstRun, resave }: what the first save has to do. */
-    const settle = async () => {
+    const settle = async (asked = false) => {
       let resave = false;
       if (unreadable && S.storageOk) {
         // The browser keeps the raw string; the desktop host renames whichever files exist.
@@ -432,8 +437,10 @@
         }
         // The unreadable legacy copy could not be kept, so it is the only raw copy: the first save must not remove it.
         if (!kept) S.legacyKey = null;
-        // Browser: an encrypted copy that could not be kept aside is still the only copy. Nothing may be saved over it.
-        if (!kept && !platform.isDesktop && store.isVaultEnvelope(loaded.main)) {
+        // The copy could not be kept aside. After the start-up question the user was told it would be, so nothing
+        // is resaved (on the desktop a save would also rotate it out of the backup file). In the browser a copy
+        // that claims to be a vault, even a damaged one, is still the only copy: nothing may be saved over it.
+        if (!kept && (asked || (!platform.isDesktop && store.claimsVaultText(loaded.main)))) {
           blockWindow('nokeep');
           return { firstRun: false, resave: false };
         }
@@ -450,7 +457,7 @@
       // Nothing is saved, set aside or written to a linked file until the user has answered (see init).
       const storageOk = S.storageOk;
       S.storageOk = false;
-      return { source, ask, settle: () => { S.storageOk = storageOk; return settle(); } };
+      return { source, ask, settle: () => { S.storageOk = storageOk; return settle(true); } };
     }
     return { source, ask: null, ...(await settle()) };
   }
@@ -802,14 +809,15 @@
     held: { unlock: true, button: 'Try again', notice: 'Your notes could not be encrypted, so they could not be locked away: they are still in memory, hidden behind this screen. Try again, or unlock to keep working.' },
     conflict: { button: 'Reload', notice: OTHER_TAB },
     closed: { button: 'Start again', notice: 'Nothing was changed, and nothing is saved from this window. You can close it now.' },
-    nokeep: { button: 'Start again', notice: 'The unreadable encrypted copy could not be kept aside, so nothing is saved from this window: it is still the only copy. Make room in storage, then start again.' },
+    nokeep: { button: 'Start again', notice: 'The unreadable copy could not be kept aside, so nothing is saved from this window and what is stored is as it was. Make room on the disk or in storage, then start again.' },
+    stuck: { unlock: true, button: 'Try again', notice: 'Encryption is not working in this window, so your notes can be neither locked away nor shown again. They are still in memory, hidden behind this screen. Try again may work. If it does not, closing the window is the only way out, and changes made since the last successful save would be lost; the desktop app asks before it closes.' },
   };
   const LOCK_FLAG = 'cyberpad.skipBoot';
 
   /** Set just before a lock reloads the page: one of the constants of master.FLAG_VALUES, never anything of the state. */
   function markLockReload() {
     try {
-      sessionStorage.setItem(LOCK_FLAG, master.encodeLockFlag({ clip: clip.pending, change: M.changeNote }));
+      sessionStorage.setItem(LOCK_FLAG, master.encodeLockFlag({ clip: clip.pending, change: M.changeNote ? M.changeNote.outcome : null }));
     } catch (e) {
       // Storage is unavailable: the boot animation simply plays after the reload.
     }
@@ -920,6 +928,7 @@
     let older = false;
     let unsupported = false;
     let broken = false;
+    let stuck = false;   // held, and the passphrase cannot even be checked: encryption is not working
     try {
       if (M.held) {
         right = await isMasterPassphrase(pass);
@@ -933,6 +942,7 @@
       }
     } catch (err) {
       broken = true;
+      stuck = M.held && !!err && err.name === 'ProbeError';
       console.error('master unlock failed', errName(err)); // the name only: never the passphrase or the text
     } finally {
       M.busy = false;
@@ -943,6 +953,7 @@
     if (M.blocked) return; // another tab changed the notes meanwhile: the screen now says so
     if (!opened && !right) {
       // Only a refused passphrase counts as a wrong attempt, never a copy that cannot be read or a failure of the browser.
+      if (stuck) { showMasterScreen('stuck'); return; }
       if (broken) els.masterError.textContent = 'Unlocking failed in this browser.';
       else if (unsupported) els.masterError.textContent = MASTER_UNSUPPORTED;
       else { M.backoff.fail(); els.masterError.textContent = MASTER_WRONG; }
@@ -1014,15 +1025,17 @@
       // A change of the master passphrase that is under way finishes first: its saves decide which key is in use.
       // If it did not go through, the user is told after the unlock (the dialog that would say so is closed).
       if (M.changing) {
-        const outcome = await M.changing;
-        if (outcome === 'failed' || outcome === 'unknown') M.changeNote = outcome;
+        const { action, outcome } = await M.changing;
+        if (outcome === 'failed' || outcome === 'unknown') M.changeNote = { action, outcome };
       }
       if (M.blocked) return;
       if (!masterOn()) {
-        // The master passphrase was removed meanwhile: there is nothing to lock the app with.
+        // No master passphrase after all (it was removed meanwhile, or setting it did not go through): there is
+        // nothing to lock the app with. The page is uncovered, and a change that failed is said right away.
         M.locking = false;
         hideMasterScreen();
         renderAll();
+        noteAfterUnlock();
         return;
       }
       commitEditor();
@@ -1100,12 +1113,14 @@
     hideMasterScreen();
     renderAll();
     noteAfterUnlock();
+    drainOpens(); // files handed over while the page was covered
     if (isEditable(active())) els.editor.focus();
   }
 
   /** Clears the state, every cache of note text and everything on screen. The page keeps running, locked. */
   function wipePage() {
     M.gen += 1; // every flow that was waiting on something now finds that its page is gone
+    M.settler = null;
     for (const t of S.sealTimers.values()) clearTimeout(t);
     S.sealTimers.clear();
     for (const t of [S.saveTimer, previewTimer, statusTimer, listTimer, findTimer, secretTimer, selTimer]) clearTimeout(t);
@@ -1187,6 +1202,7 @@
       return;
     }
     M.blocked = true;
+    M.changeNote = null;
     M.start = null;
     M.locked = true;
     M.held = false;
@@ -1305,15 +1321,26 @@
     else els.unlockPass.focus();
   }
 
+  // Across a reload only the outcome is known (the lock flag holds constants), so these two say it for any action.
   const CHANGE_NOTE = {
     failed: 'The change of the master passphrase did not go through before CyberPad locked: nothing changed, the passphrase is the one you just used.',
     unknown: 'The change of the master passphrase could not be confirmed before CyberPad locked. Your notes may be stored in either form: keep both passphrases until the saving works again.',
   };
 
-  /** After an unlock: what a set, change or remove ended as while the lock was waiting for it. */
-  function noteAfterUnlock(change = M.changeNote) {
+  /**
+   * Says, once, what a set, change or remove ended as while a lock was waiting for it. `note` is { action, outcome }
+   * from this page, or the outcome alone when it comes from the lock flag. The pending note is always cleared here,
+   * so it can never be shown again for a later, unrelated lock.
+   */
+  function noteAfterUnlock(note = M.changeNote) {
     M.changeNote = null;
-    if (Object.prototype.hasOwnProperty.call(CHANGE_NOTE, change)) toast(CHANGE_NOTE[change], 'error');
+    if (note === null || note === undefined) return;
+    if (typeof note === 'string') {
+      if (Object.prototype.hasOwnProperty.call(CHANGE_NOTE, note)) toast(CHANGE_NOTE[note], 'error');
+      return;
+    }
+    if (note.outcome !== 'failed' && note.outcome !== 'unknown') return;
+    toast(`While CyberPad was locking: ${master.switchResult(note.action, note.outcome).text}`, 'error');
   }
 
   /**
@@ -1323,7 +1350,15 @@
   async function isMasterPassphrase(pass) {
     const key = M.keyInfo;
     if (!key) return false;
-    const probe = await vault.seal(key, '', 'state');
+    let probe = null;
+    try {
+      probe = await vault.seal(key, '', 'state');
+    } catch (err) {
+      // Not an answer about the passphrase: encryption itself is not working.
+      const broken = new Error('probe');
+      broken.name = 'ProbeError';
+      throw broken;
+    }
     try {
       await vault.unlock(pass, probe, 'state');
       return true;
@@ -1342,7 +1377,7 @@
     if (typeof current !== 'string') return undefined;
     const envelope = store.parseVaultEnvelope(current);
     if (next) return envelope && envelope.salt === next.salt ? 'next' : 'other';
-    return store.isVaultEnvelope(current) ? 'other' : 'next';
+    return store.claimsVaultText(current) ? 'other' : 'next';
   }
 
   /**
@@ -1350,34 +1385,40 @@
    * savequeue.switchKey's (all or nothing; a write that may have landed without being confirmed is settled before
    * anything is reported). Resolves 'done', 'backup-pending', 'failed' or 'unknown'.
    */
-  async function switchMasterKey(next) {
+  async function switchMasterKey(next, action) {
     if (M.changing || appLocked() || !S.storageOk) return 'failed';
     let release;
     M.changing = new Promise((resolve) => { release = resolve; });
     let outcome = 'failed';
+    const prev = M.keyInfo;
+    const gen = M.gen;
+    // Once the page is cleared or blocked the switch may still be finishing: it must not put a key back into memory.
+    const live = () => gen === M.gen && !M.blocked;
     try {
       await flushSeals();
       M.ever = true; // from here on a key is, or may be, involved in what this tab stores
       M.uncertain = false;
+      M.settler = null;
       outcome = await window.NP.savequeue.switchKey({
         getKey: () => M.keyInfo,
-        setKey: (key) => { M.keyInfo = key; },
+        setKey: (key) => { if (live()) M.keyInfo = key; },
         getWritten: () => M.written,
-        setWritten: (key) => { M.written = key; },
+        setWritten: (key) => { if (live()) M.written = key; },
         idle: () => saveQueue.idle(),
         save: () => saveNow(),
         saveAgain: () => persistNow(),
         uncertain: () => M.uncertain,
         readBack: () => readBackForm(next),
         wait: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
-        unconfirmed: (key) => { M.unconfirmedKey = key === undefined ? null : key; },
       }, next);
     } catch (err) {
       console.error('master change failed', errName(err));
       outcome = M.keyInfo === next && M.written === next ? 'backup-pending' : (M.uncertain ? 'unknown' : 'failed');
     } finally {
+      // Not confirmed: the previous form stays in use, and two written saves in it will settle the question (afterSave).
+      if (outcome === 'unknown' && live()) M.settler = { action, count: master.createSettler(prev) };
       M.changing = null;
-      release(outcome);
+      release({ action, outcome });
       updateStatus();
     }
     return outcome;
@@ -1478,7 +1519,7 @@
           return await runMasterChange('set', form, label, 'Encrypting…', err, async () => {
             const keyInfo = await master.createMasterKey(fields.pass1.value);
             fields.clear();
-            return switchMasterKey(keyInfo);
+            return switchMasterKey(keyInfo, 'set');
           }, () => {
             const removed = left.box && left.box.checked ? platform.removeQuarantined() : 0;
             return removed ? ` ${removed} unreadable ${removed === 1 ? 'copy' : 'copies'} deleted from browser storage.` : '';
@@ -1526,7 +1567,7 @@
             const keyInfo = await master.createMasterKey(fields.pass1.value);
             fields.clear();
             current.input.value = '';
-            return switchMasterKey(keyInfo);
+            return switchMasterKey(keyInfo, 'change');
           });
         } finally {
           if (checked) fields.clear(); // a wrong current passphrase keeps the new one typed
@@ -1562,7 +1603,7 @@
           const wrong = await checkCurrentMaster(current.input);
           if (wrong) return { refused: wrong, focus: current.input };
           current.input.value = '';
-          return switchMasterKey(null);
+          return switchMasterKey(null, 'remove');
         });
       },
     });
@@ -1592,7 +1633,7 @@
       },
       older: {
         title: 'Opened the older copy',
-        what: 'Opened the older copy; it uses the previous passphrase. The newer copy did not open with the passphrase you typed: it may use a newer passphrase, from a change that did not finish.',
+        what: 'Opened the older copy; it may use the previous passphrase. The newer copy did not open with the passphrase you typed: it may use a newer passphrase, from a change that did not finish, or it may be damaged.',
         then: `If you keep the older copy, the newer one is set aside ${place} and your notes are saved under the passphrase you typed. To open the newer copy instead, change nothing, start CyberPad again and type the newer passphrase.`,
         go: 'Keep the older copy',
       },
@@ -7077,7 +7118,7 @@
       window.addEventListener('beforeunload', (e) => {
         if (S.saveTimer) saveNow();
         // With a master passphrase a save is encrypted first, so it cannot finish inside this handler: ask to stay.
-        const sealingState = (masterOn() && saveQueue.busy()) || (M.locked && hasUnsavedChanges());
+        const sealingState = (masterOn() && saveQueue.busy()) || (M.locked && hasUnsavedChanges()) || M.held; // held: the notes exist only in this page
         if (S.sealTimers.size || S.sealing.size || sealingState) {
           for (const id of [...S.sealTimers.keys()]) sealNow(id);
           e.preventDefault();

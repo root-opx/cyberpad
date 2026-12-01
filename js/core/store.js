@@ -370,7 +370,38 @@
     return { v: 1, kdf: raw.kdf, iter: raw.iter, salt: raw.salt, iv: raw.iv, data: raw.data };
   }
 
-  /** True when the stored text says it is a vault envelope (valid or not): such a text is never read as notes. */
+  const VAULT_HEAD_CHARS = 256;
+  const VAULT_HEAD_RE = /^\{\s{0,32}"app"\s{0,32}:\s{0,32}"cyberpad-vault"/;
+
+  /**
+   * True when a text starts the way an envelope does: `{"app":"cyberpad-vault"`, after an optional byte-order mark
+   * and white space. Only the first 256 characters are looked at. This is how a text that no longer parses (cut
+   * short, with something appended, with a byte-order mark) is still known to have been an envelope. A plain
+   * state starts with `{"v":`, so a note that merely holds the word can never match.
+   */
+  function startsLikeVault(text) {
+    if (typeof text !== 'string') return false;
+    const head = text.slice(0, VAULT_HEAD_CHARS);
+    let i = 0;
+    while (i < head.length && (head[i] === '\uFEFF' || head[i] === ' ' || head[i] === '\t' || head[i] === '\n' || head[i] === '\r')) i++;
+    return VAULT_HEAD_RE.test(head.slice(i, i + 96));
+  }
+
+  /**
+   * The one answer to "does this stored text claim to be a vault": it starts like an envelope (whether or not it
+   * still parses), or it parses to an object that claims it (the marker anywhere among its own fields, or envelope
+   * fields without a notes list). Such a text is never notes, is never replaced unasked, and marks a tab as out of
+   * step. Whether it is a valid envelope that can be unlocked is parseVaultEnvelope's job.
+   */
+  function claimsVaultText(text) {
+    if (typeof text !== 'string') return false;
+    if (startsLikeVault(text)) return true;
+    // A serialized plain state has its notes list and, unless a note holds the word, not the marker: not parsed again.
+    if (text.includes('"notes"') && !text.includes(VAULT_APP)) return false;
+    return isVaultEnvelope(text);
+  }
+
+  /** True when the stored text parses to something that says it is a vault envelope (valid or not). See claimsVaultText for texts that do not parse. */
   function isVaultEnvelope(text) {
     if (typeof text !== 'string') return false;
     try { return claimsVault(JSON.parse(text)); } catch (err) {
@@ -428,11 +459,14 @@
   function readCopy(text, now) {
     if (typeof text !== 'string') return { kind: 'none' };
     let raw;
+    // A text that starts like an envelope but does not parse (cut short, something appended, a byte-order mark)
+    // still claims to be one: the caller must not let a plain copy take its place unasked.
+    const damaged = () => (startsLikeVault(text) ? { kind: 'unreadable', claimsVault: true } : { kind: 'unreadable' });
     try { raw = JSON.parse(text); } catch (err) {
-      if (err instanceof SyntaxError) return { kind: 'unreadable' };
+      if (err instanceof SyntaxError) return damaged();
       throw err;
     }
-    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { kind: 'unreadable' };
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return damaged();
     if (claimsVault(raw)) {
       const envelope = text.length <= LIMITS.vaultChars ? validateVaultEnvelope(raw) : null;
       return envelope ? { kind: 'vault', envelope } : { kind: 'unreadable', claimsVault: true };
@@ -631,7 +665,7 @@
   return {
     STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
     newId, cleanFolder, folderList, validateEnvelope, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
-    VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
+    VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
     makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
   };
 });
