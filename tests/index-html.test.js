@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+// The version tag on script and stylesheet addresses (see tests/asset-version.test.js) is left out here.
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').replace(/\?v=[0-9.]+"/g, '"');
 
 test('the early theme script is loaded before the stylesheet', () => {
   const script = html.indexOf('<script src="js/early-theme.js"></script>');

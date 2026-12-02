@@ -1753,3 +1753,163 @@ test('images: what could not be kept on load is counted, once, as a number', () 
   assert.equal(none.dropped, 0);
   assert.doesNotThrow(() => store.parseBackup(JSON.stringify({ app: 'cyberpad', v: 1, notes: [] }), 5, 'not an object'));
 });
+
+// ---- text width and ruler ----
+
+test('textWidth setting: a whole number from 60 to 240 or the string full; anything else falls back to 74', () => {
+  assert.equal(store.DEFAULT_SETTINGS.textWidth, 74);
+  assert.equal(store.TEXT_WIDTH_DEFAULT, 74);
+  assert.equal(store.TEXT_WIDTH_MIN, 60);
+  assert.equal(store.TEXT_WIDTH_MAX, 240);
+  assert.equal(store.TEXT_WIDTH_FULL, 'full');
+  const w = (v) => store.validateSettings({ textWidth: v }).textWidth;
+  for (const v of [60, 61, 74, 100, 130, 239, 240, 'full']) assert.equal(w(v), v, String(v));
+  const bad = [59, 241, 0, -74, 1e9, 74.5, 60.0001, NaN, Infinity, -Infinity, '74', '100', '74ch', 'Full', 'FULL', 'full ', 'wide', '', null, undefined,
+    true, false, [], [74], ['full'], {}, { valueOf: () => 100 }, { toString: () => 'full' }, '100ch; color: red', '9999ch', 'calc(1px)', 'var(--x)'];
+  for (const v of bad) assert.equal(w(v), 74, JSON.stringify(v) || String(v));
+  // The validator used by the page is the same function.
+  for (const v of [60, 240, 'full']) assert.equal(store.validTextWidth(v), v);
+  for (const v of bad) assert.equal(store.validTextWidth(v), 74);
+  assert.equal(store.validTextWidth(), 74);
+});
+
+test('ruler setting: a boolean, off by default; anything else falls back to off', () => {
+  assert.equal(store.DEFAULT_SETTINGS.ruler, false);
+  assert.equal(store.validateSettings({ ruler: true }).ruler, true);
+  assert.equal(store.validateSettings({ ruler: false }).ruler, false);
+  for (const v of ['true', 1, 0, null, undefined, {}, [], 'on']) assert.equal(store.validateSettings({ ruler: v }).ruler, false, JSON.stringify(v));
+});
+
+test('textWidth and ruler: old states without the fields get the defaults, and both survive serialize then load', () => {
+  assert.equal(store.validateSettings(null).textWidth, 74);
+  assert.equal(store.validateSettings({}).textWidth, 74);
+  assert.equal(store.validateSettings(null).ruler, false);
+  const old = store.validateState({ v: 1, settings: { theme: 'amber', lineNumbers: 'all' }, notes: [] });
+  assert.equal(old.settings.textWidth, 74);
+  assert.equal(old.settings.ruler, false);
+  assert.equal(old.settings.theme, 'amber');
+  for (const textWidth of [60, 86, 240, 'full']) {
+    const back = store.parseStored(store.serialize({ notes: [], settings: { ...store.DEFAULT_SETTINGS, textWidth, ruler: true }, activeId: null }));
+    assert.equal(back.settings.textWidth, textWidth);
+    assert.equal(back.settings.ruler, true);
+  }
+  const tampered = store.validateState({ v: 1, settings: { textWidth: '9999ch', ruler: 'yes' }, notes: [] });
+  assert.equal(tampered.settings.textWidth, 74);
+  assert.equal(tampered.settings.ruler, false);
+});
+
+test('text width presets: Normal 74, Wide 100, Extra wide 130, Full width, in that order, and every value is valid', () => {
+  assert.deepEqual(store.TEXT_WIDTH_PRESETS.map((p) => [p.value, p.name]), [[74, 'Normal'], [100, 'Wide'], [130, 'Extra wide'], ['full', 'Full width']]);
+  assert.ok(Object.isFrozen(store.TEXT_WIDTH_PRESETS));
+  for (const p of store.TEXT_WIDTH_PRESETS) {
+    assert.ok(Object.isFrozen(p));
+    assert.equal(store.validTextWidth(p.value), p.value);
+  }
+});
+
+test('nextTextWidth: cycles the presets; from a custom or invalid width the next step is Normal', () => {
+  assert.equal(store.nextTextWidth(74), 100);
+  assert.equal(store.nextTextWidth(100), 130);
+  assert.equal(store.nextTextWidth(130), 'full');
+  assert.equal(store.nextTextWidth('full'), 74);
+  for (const v of [60, 76, 98, 102, 128, 240]) assert.equal(store.nextTextWidth(v), 74, String(v));
+  // An invalid value counts as the default (74), whose next step is Wide.
+  for (const v of [undefined, null, '100', 59, 241, 74.5, {}, NaN]) assert.equal(store.nextTextWidth(v), 100, String(v));
+  // Every step gives a value the validator accepts.
+  let v = 74;
+  for (let i = 0; i < 9; i++) { v = store.nextTextWidth(v); assert.equal(store.validTextWidth(v), v); }
+});
+
+test('clampTextWidth: a whole number inside 60 to 240, whatever number comes in; not a number gives 74', () => {
+  assert.equal(store.clampTextWidth(74), 74);
+  assert.equal(store.clampTextWidth(59), 60);
+  assert.equal(store.clampTextWidth(-1e9), 60);
+  assert.equal(store.clampTextWidth(-Infinity), 60);
+  assert.equal(store.clampTextWidth(241), 240);
+  assert.equal(store.clampTextWidth(1e9), 240);
+  assert.equal(store.clampTextWidth(Infinity), 240);
+  assert.equal(store.clampTextWidth(99.4), 99);
+  assert.equal(store.clampTextWidth(99.5), 100);
+  assert.equal(store.clampTextWidth(239.9), 240);
+  for (const v of [NaN, '100', 'full', null, undefined, {}, [], true]) assert.equal(store.clampTextWidth(v), 74, String(v));
+  // Whatever it returns, the validator accepts unchanged.
+  for (const v of [-5, 0, 59.5, 60, 61.49, 150.5, 240, 240.4, 500, NaN]) {
+    const c = store.clampTextWidth(v);
+    assert.ok(Number.isInteger(c) && c >= 60 && c <= 240, String(v));
+    assert.equal(store.validTextWidth(c), c);
+  }
+});
+
+test('textWidthLabel: the preset names, Custom (N characters) for any other width, Normal for an invalid value', () => {
+  assert.equal(store.textWidthLabel(74), 'Normal');
+  assert.equal(store.textWidthLabel(100), 'Wide');
+  assert.equal(store.textWidthLabel(130), 'Extra wide');
+  assert.equal(store.textWidthLabel('full'), 'Full width');
+  assert.equal(store.textWidthLabel(86), 'Custom (86 characters)');
+  assert.equal(store.textWidthLabel(60), 'Custom (60 characters)');
+  assert.equal(store.textWidthLabel(240), 'Custom (240 characters)');
+  for (const v of [undefined, null, '86', 59, 241, 86.5, '<b>', {}]) assert.equal(store.textWidthLabel(v), 'Normal', String(v));
+});
+
+// ---- split ratio ----
+
+test('splitRatio setting: a whole percentage from 20 to 80, default 50; anything else falls back to 50', () => {
+  assert.equal(store.DEFAULT_SETTINGS.splitRatio, 50);
+  assert.equal(store.SPLIT_RATIO_MIN, 20);
+  assert.equal(store.SPLIT_RATIO_MAX, 80);
+  assert.equal(store.SPLIT_RATIO_DEFAULT, 50);
+  const r = (v) => store.validateSettings({ splitRatio: v }).splitRatio;
+  for (const v of [20, 21, 49, 50, 51, 60, 79, 80]) assert.equal(r(v), v, String(v));
+  const bad = [19, 81, 0, 100, -50, 1e9, 50.5, 20.0001, NaN, Infinity, -Infinity, '60', '60%', '60fr', 'full', '', null, undefined, true, false,
+    [], [60], {}, { valueOf: () => 60 }, '60fr; color: red', 'calc(1px)', 'var(--x)'];
+  for (const v of bad) assert.equal(r(v), 50, JSON.stringify(v) || String(v));
+  for (const v of bad) assert.equal(store.validSplitRatio(v), 50);
+  assert.equal(store.validSplitRatio(), 50);
+  assert.equal(store.validateSettings(null).splitRatio, 50);
+  assert.equal(store.validateSettings({}).splitRatio, 50);
+});
+
+test('splitRatio: old states get 50, a stored ratio survives serialize then load, a tampered one is dropped', () => {
+  const old = store.validateState({ v: 1, settings: { theme: 'amber', textWidth: 100 }, notes: [] });
+  assert.equal(old.settings.splitRatio, 50);
+  assert.equal(old.settings.textWidth, 100);
+  for (const splitRatio of [20, 37, 50, 80]) {
+    const back = store.parseStored(store.serialize({ notes: [], settings: { ...store.DEFAULT_SETTINGS, splitRatio }, activeId: null }));
+    assert.equal(back.settings.splitRatio, splitRatio);
+  }
+  assert.equal(store.validateState({ v: 1, settings: { splitRatio: '60fr' }, notes: [] }).settings.splitRatio, 50);
+});
+
+test('clampSplitRatio: a whole number inside 20 to 80, whatever number comes in; not a number gives 50', () => {
+  assert.equal(store.clampSplitRatio(50), 50);
+  assert.equal(store.clampSplitRatio(19.4), 20);
+  assert.equal(store.clampSplitRatio(-1e9), 20);
+  assert.equal(store.clampSplitRatio(-Infinity), 20);
+  assert.equal(store.clampSplitRatio(80.6), 80);
+  assert.equal(store.clampSplitRatio(Infinity), 80);
+  assert.equal(store.clampSplitRatio(61.4), 61);
+  assert.equal(store.clampSplitRatio(61.5), 62);
+  for (const v of [NaN, '60', null, undefined, {}, [], true]) assert.equal(store.clampSplitRatio(v), 50, String(v));
+  for (const v of [-5, 0, 19.5, 20, 33.3, 79.9, 80, 500]) {
+    const c = store.clampSplitRatio(v);
+    assert.ok(Number.isInteger(c) && c >= 20 && c <= 80, String(v));
+    assert.equal(store.validSplitRatio(c), c);
+  }
+});
+
+test('stepSplitRatio: moves by the step and stops at 20 and 80; an invalid current counts as 50', () => {
+  assert.equal(store.stepSplitRatio(50, 2), 52);
+  assert.equal(store.stepSplitRatio(50, -2), 48);
+  assert.equal(store.stepSplitRatio(50, 10), 60);
+  assert.equal(store.stepSplitRatio(75, 10), 80);
+  assert.equal(store.stepSplitRatio(79, 2), 80);
+  assert.equal(store.stepSplitRatio(80, 2), 80);
+  assert.equal(store.stepSplitRatio(25, -10), 20);
+  assert.equal(store.stepSplitRatio(20, -2), 20);
+  assert.equal(store.stepSplitRatio(33, 2), 35);
+  for (const cur of [undefined, null, '60', 19, 81, 50.5, NaN]) assert.equal(store.stepSplitRatio(cur, 2), 52, String(cur));
+  for (const d of [undefined, null, '2', NaN, Infinity, {}]) assert.equal(store.stepSplitRatio(60, d), 60, String(d));
+  let v = 50;
+  for (let i = 0; i < 40; i++) { v = store.stepSplitRatio(v, 2); assert.equal(store.validSplitRatio(v), v); }
+  assert.equal(v, 80);
+});

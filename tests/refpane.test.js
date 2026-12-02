@@ -12,7 +12,8 @@ const RP = require('../js/core/refpane.js');
 
 const root = path.join(__dirname, '..');
 const app = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
-const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+// The version tag on script and stylesheet addresses (see tests/asset-version.test.js) is left out here.
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8').replace(/\?v=[0-9.]+"/g, '"');
 const css = fs.readFileSync(path.join(root, 'css', 'style.css'), 'utf8');
 const render = fs.readFileSync(path.join(root, 'js', 'ui', 'render.js'), 'utf8');
 

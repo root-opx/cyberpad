@@ -91,6 +91,13 @@
   --gap: 0.75rem;
   --sidebar-w: 16.5rem;
   --radius: 2px;
+  /* The text column's width. Script replaces it with the validated setting: a whole number of ch, or a value wider than any pane for Full width. */
+  --text-w: 74ch;
+  /* Split layout: the two columns and where the divider stands. Script replaces all three together with the validated
+     ratio (for 60: 60fr, 40fr, 60%) and takes them away again at 50, so these equal halves are what applies then. */
+  --split-l: 1fr;
+  --split-r: 1fr;
+  --split-x: 50%;
   color-scheme: dark;
 }
 
@@ -523,9 +530,10 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 }
 
 .panes {
+  position: relative; /* for the divider */
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, var(--split-l)) minmax(0, var(--split-r));
   min-height: 0;
 }
 
@@ -535,6 +543,54 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 .workspace[data-view="preview"] .pane-editor { display: none; }
 
 .pane { position: relative; min-width: 0; min-height: 0; }
+
+/* The divider between the two panes of the Split layout. It takes no column: it lies over the first 24 pixels of
+   the right-hand pane (its padding), so the editor's scroll bar stays free, and the line you see is that pane's own
+   left border. Shown by script only in Split layout, outside Zen mode, on a window wider than a phone. */
+.divider {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  bottom: 0;
+  left: var(--split-x);
+  width: 24px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.divider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: transparent;
+}
+/* A short grip, so the line reads as something to drag. */
+.divider::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 1.25rem);
+  left: 3px;
+  width: 3px;
+  height: 2.5rem;
+  border-radius: var(--radius);
+  background: var(--line);
+}
+.divider:hover::before { background: var(--cool); }
+.divider:hover::after { background: var(--cool); }
+.divider.dragging::before,
+.divider.dragging::after { background: var(--hot); }
+.divider:focus-visible { outline: 2px solid var(--cool); outline-offset: -2px; }
+.divider:focus-visible::before { background: var(--cool); }
+@media (forced-colors: active) {
+  .divider::after { background: CanvasText; }
+  .divider:hover::before, .divider.dragging::before, .divider:focus-visible::before { background: Highlight; }
+}
+/* In Split layout the divider decides the widths: neither pane is limited by the text width. */
+.workspace[data-view="split"] .preview,
+.workspace[data-view="split"] .backlinks { max-width: none; }
 
 .pane-preview {
   overflow-y: auto;
@@ -597,12 +653,28 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 .segmented button[aria-disabled="true"],
 .segmented button[aria-disabled="true"]:hover { color: var(--dim); opacity: 0.5; cursor: not-allowed; }
 
+/* The editor's side padding, in one place: the editor and the ruler above it both use these two, so they cannot
+   drift apart. The colouring layer and the measuring copy read the editor's computed padding from script.
+   --ed-centred tells script whether the text column is centred (a wider text moves both edges) or starts at a
+   fixed left edge (split layout, script notes, line numbers). The percentages are of the pane's width. */
+.pane-editor {
+  --ed-pad-l: max(1.5rem, calc((100% - var(--text-w)) / 2));
+  --ed-pad-r: max(1.5rem, calc((100% - var(--text-w)) / 2));
+  --ed-centred: 1;
+  --ruler-h: 1.5rem;
+}
+.workspace[data-view="split"] .pane-editor { --ed-pad-l: 1.5rem; --ed-pad-r: 1.5rem; --ed-centred: 0; }
+/* Script note: code does not wrap and is not centred. */
+.workspace .pane-editor.is-script { --ed-pad-l: 1.5rem; --ed-pad-r: 1.5rem; --ed-centred: 0; }
+/* Line numbers: the text starts right after the gutter. Last of the three, so it wins over them. */
+.workspace .pane-editor.has-gutter { --ed-pad-l: 0.5rem; --ed-pad-r: 1.5rem; --ed-centred: 0; }
+
 #editor {
   display: block;
   width: 100%;
   height: 100%;
   margin: 0;
-  padding: 1.5rem max(1.5rem, calc((100% - 74ch) / 2)) 40vh;
+  padding: 1.5rem var(--ed-pad-r) 40vh var(--ed-pad-l);
   border: 0;
   outline: none;
   resize: none;
@@ -616,11 +688,8 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
   overflow-wrap: break-word;
 }
 
-.workspace[data-view="split"] #editor { padding-inline: 1.5rem; }
-
-/* Script note: code does not wrap and is not centred; long lines scroll sideways. */
+/* Script note: code does not wrap; long lines scroll sideways. */
 .pane-editor.is-script #editor {
-  padding: 1.5rem 1.5rem 40vh;
   tab-size: 4;
   white-space: pre;
   overflow-wrap: normal;
@@ -656,7 +725,6 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 .pane-editor.has-gutter #editor {
   margin-left: var(--gutter-w, 3.5rem);
   width: calc(100% - var(--gutter-w, 3.5rem));
-  padding-inline: 0.5rem 1.5rem;
 }
 
 /* Off-screen copy of the note used to find where wrapped lines start. It holds note text, so script empties it
@@ -727,6 +795,95 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
   .hl { display: none !important; }
   .pane-editor.hl-on #editor { color: CanvasText; }
   .pane-editor.hl-on #editor::selection { background: Highlight; color: HighlightText; }
+}
+
+/* ---------- ruler: an optional strip above the editor, aligned with the text column ---------- */
+/* Shown only while the pane has .has-ruler (set by script from the setting). The editor, the colouring layer and
+   the gutter then start below the strip. The strip has the editor's font size and side padding, so 1ch here is one
+   character there. Nothing in it holds note text. */
+.ruler {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--ruler-h);
+  padding: 0 var(--ed-pad-r) 0 var(--ed-pad-l);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--dim);
+  font-size: var(--fs-editor);
+  line-height: 1;
+  user-select: none;
+}
+.pane-editor.has-ruler .ruler { display: block; }
+.pane-editor.has-gutter .ruler { left: var(--gutter-w, 3.5rem); }
+.pane-editor.has-ruler #editor { height: calc(100% - var(--ruler-h)); margin-top: var(--ruler-h); }
+.pane-editor.has-ruler .hl,
+.pane-editor.has-ruler .gutter { top: var(--ruler-h); }
+
+/* A short tick every 10 characters and a taller one every 20, drawn as two backgrounds: no element per tick. */
+.ruler-scale {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background-image:
+    repeating-linear-gradient(90deg, var(--dim) 0 1px, transparent 1px 20ch),
+    repeating-linear-gradient(90deg, var(--dim) 0 1px, transparent 1px 10ch);
+  background-repeat: no-repeat;
+  background-position: 0 100%, 0 100%;
+  background-size: 100% 60%, 100% 30%;
+}
+/* The numbers are one line of fixed text in the editor's monospace font: each one starts at its own column. */
+.ruler-nums {
+  position: absolute;
+  top: 0.1rem;
+  left: 0;
+  padding-left: 3px;
+  white-space: pre;
+}
+/* Measures 100 characters of the ruler's font for script. Inside the scale, which clips it. */
+.ruler-probe { position: absolute; top: 0; left: 0; width: 100ch; height: 0; visibility: hidden; pointer-events: none; }
+
+/* The handle marks the right edge of the text column: the text width, or the pane's edge when that is narrower.
+   Its box is the 24 by 24 pixel hit area; the visible mark is drawn inside it. It moves with the pointer, with no easing. */
+.ruler-handle {
+  position: absolute;
+  top: 0;
+  left: calc(var(--ed-pad-l) + min(var(--text-w), 100% - var(--ed-pad-l) - var(--ed-pad-r)));
+  width: 1.5rem;
+  min-width: 24px;
+  height: 100%;
+  min-height: 24px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+  transition: none;
+}
+.ruler-handle::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 0;
+  left: calc(50% - 3px);
+  width: 6px;
+  border-radius: var(--radius);
+  background: var(--cool);
+}
+/* No handle where the text width does not limit the editor (the same three cases as --ed-centred: 0): the strip
+   stays as a measure of the columns. Not displayed, so it is out of the tab order too. */
+.workspace[data-view="split"] .ruler-handle,
+.pane-editor.is-script .ruler-handle,
+.pane-editor.has-gutter .ruler-handle { display: none; }
+.ruler-handle:hover::before,
+.ruler-handle.dragging::before { background: var(--hot); }
+.ruler-handle:focus-visible { outline: 2px solid var(--cool); outline-offset: -2px; }
+.ruler-handle:focus-visible::before { background: var(--ink); }
+
+@media (forced-colors: active) {
+  .ruler-scale { background-image: none; border-bottom: 1px solid CanvasText; }
+  .ruler-handle::before { background: Highlight; }
 }
 
 /* ---------- find bar ---------- */
@@ -845,7 +1002,7 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 
 /* ---------- preview ---------- */
 .preview {
-  max-width: 72ch;
+  max-width: calc(var(--text-w) - 2ch); /* 2 characters narrower than the editor's column */
   margin: 0 auto;
   padding: 1.5rem 1.75rem 2rem;
   overflow-wrap: break-word;
@@ -974,7 +1131,7 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 .preview-empty { color: var(--dim); }
 
 .backlinks {
-  max-width: 72ch;
+  max-width: calc(var(--text-w) - 2ch);
   margin: 0 auto;
   padding: 0 1.75rem 3rem;
   font-size: var(--fs-s);
@@ -1530,6 +1687,14 @@ body.crt::after {
 /* ---------- zen ---------- */
 .app.zen { grid-template-columns: 0 minmax(0, 1fr); grid-template-rows: 0 minmax(0, 1fr) 0; }
 .app.zen .titlebar, .app.zen .statusbar, .app.zen .sidebar { visibility: hidden; overflow: hidden; border: 0; padding: 0; }
+.app.zen .pane-editor.has-ruler .ruler { display: none; }
+/* Zen mode: equal halves and no divider (the saved ratio is kept). Wide windows only: on a phone the panes stack. */
+.app.zen .divider { display: none; }
+@media (min-width: 761px) {
+  .app.zen .workspace[data-view="split"] .panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+.app.zen .pane-editor.has-ruler #editor { height: 100%; margin-top: 0; }
+.app.zen .pane-editor.has-ruler .hl, .app.zen .pane-editor.has-ruler .gutter { top: 0; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 1100px) {
@@ -1585,8 +1750,15 @@ body.crt::after {
   .pane-ref { position: absolute; inset: 0; z-index: 5; border-left: 0; }
   .ref-actions .chip { min-height: 2.75rem; }
 
-  #editor, .workspace[data-view="split"] #editor, .pane-editor.is-script #editor { padding: 1rem 1rem 30vh; }
-  .pane-editor.has-gutter #editor { padding-inline: 0.5rem 1rem; }
+  .workspace .pane-editor, .workspace[data-view="split"] .pane-editor, .workspace .pane-editor.is-script { --ed-pad-l: 1rem; --ed-pad-r: 1rem; --ed-centred: 0; }
+  .workspace .pane-editor.has-gutter { --ed-pad-l: 0.5rem; --ed-pad-r: 1rem; }
+  #editor { padding-block: 1rem 30vh; }
+  /* No ruler at this width (the editor takes back its strip). */
+  .pane-editor.has-ruler .ruler { display: none; }
+  .pane-editor.has-ruler #editor { height: 100%; margin-top: 0; }
+  .pane-editor.has-ruler .hl, .pane-editor.has-ruler .gutter { top: 0; }
+  /* No divider either: the panes stack. */
+  .divider { display: none; }
   .preview { padding: 1rem; }
   .history { grid-template-columns: 1fr; grid-template-rows: 8rem 1fr; }
   .history-list { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -1723,7 +1895,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   }
 
   .titlebar, .sidebar, .scrim, .statusbar, .findbar, .alertbar, .pane-editor, .pane-ref, .backlinks,
-  .copy-btn, .toasts, .boot, .dropzone, .slash, .seltools, .gutter, .gutter-mirror, .hl, dialog { display: none !important; }
+  .copy-btn, .toasts, .boot, .dropzone, .slash, .seltools, .gutter, .gutter-mirror, .hl, .ruler, .divider, dialog { display: none !important; }
   body.crt::after { display: none; }
 
   .workspace[data-view] .pane-preview { display: block; border: 0; }

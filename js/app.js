@@ -29,6 +29,8 @@
     fileInput: $('file-input'), hashFileInput: $('hash-file-input'), wordmark: document.querySelector('.wordmark-text'),
     secretAlert: $('secret-alert'), secretAlertText: $('secret-alert-text'),
     gutter: $('gutter'), gutterMirror: $('gutter-mirror'), hl: $('hl'),
+    ruler: $('ruler'), rulerHandle: $('ruler-handle'), rulerProbe: $('ruler-probe'),
+    divider: $('divider'), panes: document.querySelector('.panes'),
     stVault: $('st-vault'),
     masterLock: $('master-lock'), masterForm: $('master-form'), masterPass: $('master-pass'), masterField: $('master-field'),
     masterIntro: $('master-intro'), masterNotice: $('master-notice'), masterError: $('master-error'),
@@ -1833,6 +1835,375 @@
     els.btnSound.setAttribute('aria-pressed', String(s.sound));
     els.btnSidebar.setAttribute('aria-expanded', String(narrow.matches ? els.app.classList.contains('sidebar-open') : s.sidebar));
     syncHostTheme();
+    const rulerChanged = syncRuler();
+    const widthChanged = !rul.drag && applyTextWidth(s.textWidth); // a drag in progress keeps its own width until it ends
+    const dividerChanged = syncDivider();
+    const splitChanged = !spl.drag && applySplitRatio(s.splitRatio);
+    if (rulerChanged || widthChanged || dividerChanged || splitChanged) refreshEditorLayout();
+  }
+
+  // -------------------------------------------------- text width and ruler
+  //
+  // The text column's width is one custom property on the root element, --text-w. The stylesheet derives the editor's
+  // side padding, the preview's and the reference pane's width and the ruler handle's place from it, so script only
+  // sets that one value and then refreshes what caches the editor's geometry (refreshEditorLayout). The ruler is
+  // static markup: a strip of ticks drawn by the stylesheet and one handle, a slider. A drag reads the pointer's
+  // position on every event (constant work), lays out at most once per animation frame, and saves once at its end.
+  const TEXT_W_FULL_CSS = '9999ch'; // Full width: wider than any pane, so the column takes the whole pane
+  const RULER_STEP = 2;       // characters per arrow key and per drag step
+  const RULER_PAGE = 10;      // characters per Page Up or Page Down
+  const RULER_SLOP = 3;       // pixels the pointer must travel before a press counts as a drag
+  const RULER_EDGE_REM = 1.5; // the editor's smallest side padding (the stylesheet's 1.5rem)
+  const rul = { shown: store.TEXT_WIDTH_DEFAULT, drag: null, raf: 0 }; // shown: the width on screen (the stylesheet starts at the default)
+
+  /**
+   * The one place that sets --text-w. Whatever comes in goes through the store's validator first, so the value written
+   * is always "<whole number from 60 to 240>ch" or the fixed Full width value. Returns true when the width changed.
+   */
+  function applyTextWidth(value) {
+    const v = store.validTextWidth(value);
+    if (v === rul.shown) return false;
+    rul.shown = v;
+    const full = v === store.TEXT_WIDTH_FULL;
+    document.documentElement.style.setProperty('--text-w', full ? TEXT_W_FULL_CSS : `${v}ch`);
+    els.rulerHandle.setAttribute('aria-valuenow', String(full ? store.TEXT_WIDTH_MAX : v));
+    els.rulerHandle.setAttribute('aria-valuetext', full ? 'Full width' : `${v} characters`);
+    return true;
+  }
+
+  /** Shows the ruler when the setting is on and there is an editor to measure. Returns true when that changed. */
+  function syncRuler() {
+    const show = S.settings.ruler === true && !appLocked() && !els.editor.hidden;
+    if (!show) cancelRulerDrag();
+    // The markup starts hidden, so a page whose stylesheet or script is an older cached copy never shows a bare ruler.
+    els.ruler.hidden = !show;
+    if (els.editorPane.classList.contains('has-ruler') === show) return false;
+    els.editorPane.classList.toggle('has-ruler', show);
+    return true;
+  }
+
+  /** The editor's padding or height changed: everything that remembers where its text is looks again. */
+  function refreshEditorLayout() {
+    if (appLocked()) return;
+    hideSeltools();
+    if (S.slash.open) renderSlash();
+    if (g.on) drawGutter(); // re-measures the wrapped lines when the editor's width or padding changed (gutterKey)
+    hlRefresh();
+    scheduleBracket();
+  }
+
+  /** Sets and saves the text width (a palette command, a key press, the end of a drag). */
+  function commitTextWidth(value) {
+    const v = store.validTextWidth(value);
+    if (v !== S.settings.textWidth) {
+      S.settings.textWidth = v;
+      saveSettings();
+    } else if (applyTextWidth(v)) {
+      refreshEditorLayout();
+    }
+  }
+
+  function cycleTextWidth() {
+    commitTextWidth(store.nextTextWidth(S.settings.textWidth));
+    const split = paneLayout().view === 'split'; // also while a reference note is beside the editor
+    toast(`Text width: ${store.textWidthLabel(S.settings.textWidth)}.${split ? ' It applies in the Write and Read layouts. In Split, the divider between the panes sets the widths.' : ''}`);
+  }
+
+  function toggleRuler() {
+    S.settings.ruler = !S.settings.ruler;
+    saveSettings();
+    const unseen = S.settings.ruler && (narrow.matches || els.app.classList.contains('zen') || paneLayout().view === 'preview');
+    toast(!S.settings.ruler ? 'Ruler off.' : unseen ? 'Ruler on. It shows above the editor, outside Zen mode, on a window wider than a phone.' : 'Ruler on.');
+  }
+
+  /**
+   * Where the text column is and how wide a character is, read once when a drag or a key press starts.
+   * `fit` is how many characters the pane can show at most. A centred column grows on both sides of `mid`;
+   * otherwise it grows from `left`.
+   */
+  function rulerGeometry() {
+    const r = els.ruler.getBoundingClientRect();
+    const ch = els.rulerProbe.getBoundingClientRect().width / 100;
+    if (!(r.width > 0) || !(ch > 0)) return null; // the ruler is not on screen
+    const cs = getComputedStyle(els.ruler);
+    const centred = cs.getPropertyValue('--ed-centred').trim() === '1';
+    const edge = RULER_EDGE_REM * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    const padL = centred ? edge : parseFloat(cs.paddingLeft) || 0;
+    const padR = centred ? edge : parseFloat(cs.paddingRight) || 0;
+    return { ch, centred, mid: r.left + r.width / 2, left: r.left + padL, fit: (r.width - padL - padR) / ch };
+  }
+
+  /** The text width for the handle at x: a step inside the range, or Full width at the pane's edge and beyond. */
+  function rulerWidthAt(geo, x) {
+    const chars = geo.centred ? (2 * (x - geo.mid)) / geo.ch : (x - geo.left) / geo.ch;
+    if (chars >= geo.fit) return store.TEXT_WIDTH_FULL;
+    return store.clampTextWidth(Math.round(chars / RULER_STEP) * RULER_STEP);
+  }
+
+  /** The width one key press away. Past what the pane can show, the next step up is Full width. */
+  function rulerKeyStep(current, delta) {
+    const geo = rulerGeometry();
+    const fit = geo ? geo.fit : Infinity;
+    if (current === store.TEXT_WIDTH_FULL) {
+      if (delta > 0) return current;
+      return store.clampTextWidth(Math.floor(Math.min(fit, store.TEXT_WIDTH_MAX) / RULER_STEP) * RULER_STEP);
+    }
+    if (delta > 0 && current + delta > fit) return store.TEXT_WIDTH_FULL;
+    // A width wider than the pane steps down from the pane's own width, so the first press already shows.
+    const base = current > fit ? Math.ceil(fit / RULER_STEP) * RULER_STEP : current;
+    return store.clampTextWidth(base + delta);
+  }
+
+  function onRulerPointerDown(e) {
+    if (appLocked() || rul.drag || e.button !== 0 || e.isPrimary === false) return;
+    const geo = rulerGeometry();
+    if (!geo) return;
+    const hd = els.rulerHandle;
+    const box = hd.getBoundingClientRect();
+    hd.setPointerCapture(e.pointerId);
+    // grab: how far from the handle's middle the press landed, so the handle does not jump under the pointer.
+    rul.drag = { id: e.pointerId, geo, grab: e.clientX - (box.left + box.width / 2), x0: e.clientX, x: e.clientX, moved: false };
+    hd.classList.add('dragging');
+  }
+
+  function onRulerPointerMove(e) {
+    const d = rul.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (appLocked()) { cancelRulerDrag(); return; }
+    d.x = e.clientX;
+    if (!d.moved && Math.abs(d.x - d.x0) < RULER_SLOP) return;
+    d.moved = true;
+    if (!rul.raf) rul.raf = requestAnimationFrame(rulerFrame);
+  }
+
+  /** At most once per frame while dragging: the newest pointer position becomes the width on screen. Nothing is saved. */
+  function rulerFrame() {
+    rul.raf = 0;
+    const d = rul.drag;
+    if (!d) return;
+    if (appLocked()) { cancelRulerDrag(); return; }
+    if (applyTextWidth(rulerWidthAt(d.geo, d.x - d.grab))) refreshEditorLayout();
+  }
+
+  function onRulerPointerUp(e) {
+    const d = rul.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (appLocked()) { cancelRulerDrag(); return; }
+    const moved = d.moved || Math.abs(e.clientX - d.x0) >= RULER_SLOP;
+    const v = moved ? rulerWidthAt(d.geo, e.clientX - d.grab) : S.settings.textWidth;
+    endRulerDrag();
+    commitTextWidth(v); // the one save of the drag
+  }
+
+  /** Forgets the drag and lets go of the pointer. The width on screen stays as it is. */
+  function endRulerDrag() {
+    const d = rul.drag;
+    if (!d) return;
+    rul.drag = null;
+    cancelAnimationFrame(rul.raf);
+    rul.raf = 0;
+    const hd = els.rulerHandle;
+    hd.classList.remove('dragging');
+    if (hd.hasPointerCapture(d.id)) hd.releasePointerCapture(d.id);
+  }
+
+  /** Ends a drag without saving and puts back the saved width (Escape, a cancelled pointer, lost focus, a lock). */
+  function cancelRulerDrag() {
+    if (!rul.drag) return;
+    endRulerDrag();
+    if (applyTextWidth(S.settings.textWidth)) refreshEditorLayout();
+  }
+
+  function onRulerKeydown(e) {
+    if (appLocked() || rul.drag || e.ctrlKey || e.metaKey || e.altKey) return;
+    const cur = S.settings.textWidth;
+    let next;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') next = rulerKeyStep(cur, -RULER_STEP);
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') next = rulerKeyStep(cur, RULER_STEP);
+    else if (e.key === 'PageDown') next = rulerKeyStep(cur, -RULER_PAGE);
+    else if (e.key === 'PageUp') next = rulerKeyStep(cur, RULER_PAGE);
+    else if (e.key === 'Home') next = store.TEXT_WIDTH_MIN;
+    else if (e.key === 'End') next = store.TEXT_WIDTH_FULL;
+    else return;
+    e.preventDefault();
+    commitTextWidth(next);
+  }
+
+  // ------------------------------------------------------- split divider
+  //
+  // In Split layout a divider between the editor and the right-hand pane (the preview, or the reference note) sets
+  // how the width is shared. The setting is one whole percentage for the editor, 20 to 80. The stylesheet takes the
+  // two columns and the divider's place from three custom properties on the root element, all written in
+  // applySplitRatio from the validated number. At 50 they are taken away, so the stylesheet's own equal halves apply.
+  // The divider is shown, and its keys and pointer answer, only in Split layout on a wide window outside Zen mode.
+  const SPLIT_STEP = 2;  // per arrow key
+  const SPLIT_PAGE = 10; // per Page Up or Page Down
+  const SPLIT_SLOP = 3;  // pixels the pointer must travel before a press counts as a drag
+  const SPLIT_PROPS = Object.freeze(['--split-l', '--split-r', '--split-x']);
+  const spl = { shown: store.SPLIT_RATIO_DEFAULT, drag: null, raf: 0 }; // shown: the ratio on screen
+
+  /**
+   * The one place that sets the split properties. Whatever comes in goes through the store's validator first, so
+   * the values written are always "<20 to 80>fr", "<80 to 20>fr" and "<20 to 80>%". Returns true when the ratio changed.
+   */
+  function applySplitRatio(value) {
+    const v = store.validSplitRatio(value);
+    if (v === spl.shown) return false;
+    spl.shown = v;
+    const st = document.documentElement.style;
+    if (v === store.SPLIT_RATIO_DEFAULT) {
+      for (const p of SPLIT_PROPS) st.removeProperty(p);
+    } else {
+      st.setProperty('--split-l', `${v}fr`);
+      st.setProperty('--split-r', `${100 - v}fr`);
+      st.setProperty('--split-x', `${v}%`);
+    }
+    els.divider.setAttribute('aria-valuenow', String(v));
+    els.divider.setAttribute('aria-valuetext', `Editor ${v}%, preview ${100 - v}%`);
+    return true;
+  }
+
+  /** Shows the divider only where there are two panes side by side. Returns true when that changed. */
+  function syncDivider() {
+    const show = !appLocked() && paneLayout().view === 'split' && !narrow.matches && !els.app.classList.contains('zen');
+    if (!show) cancelSplitDrag();
+    if (els.divider.hidden === !show) return false;
+    els.divider.hidden = !show;
+    return true;
+  }
+
+  /** Sets and saves the ratio (a key press, the end of a drag, the reset command). */
+  function commitSplitRatio(value) {
+    const v = store.validSplitRatio(value);
+    if (v !== S.settings.splitRatio) {
+      S.settings.splitRatio = v;
+      saveSettings();
+    } else if (applySplitRatio(v)) {
+      refreshEditorLayout();
+    }
+  }
+
+  function resetSplitRatio() {
+    commitSplitRatio(store.SPLIT_RATIO_DEFAULT);
+    toast('The two panes are equal halves again.');
+  }
+
+  /** The ratio for the line between the panes at x. `box` is the panes' place, read once when the drag starts. */
+  function splitRatioAt(box, x) {
+    return store.clampSplitRatio(((x - box.left) / box.width) * 100);
+  }
+
+  function onSplitPointerDown(e) {
+    if (appLocked() || spl.drag || els.divider.hidden || e.button !== 0 || e.isPrimary === false) return;
+    const r = els.panes.getBoundingClientRect();
+    if (!(r.width > 0)) return;
+    els.divider.setPointerCapture(e.pointerId);
+    // grab: how far from the line the press landed, so the line does not jump under the pointer.
+    const line = r.left + (r.width * spl.shown) / 100;
+    spl.drag = { id: e.pointerId, box: { left: r.left, width: r.width }, grab: e.clientX - line, x0: e.clientX, x: e.clientX, moved: false };
+    els.divider.classList.add('dragging');
+  }
+
+  function onSplitPointerMove(e) {
+    const d = spl.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (appLocked()) { cancelSplitDrag(); return; }
+    d.x = e.clientX;
+    if (!d.moved && Math.abs(d.x - d.x0) < SPLIT_SLOP) return;
+    d.moved = true;
+    if (!spl.raf) spl.raf = requestAnimationFrame(splitFrame);
+  }
+
+  /** At most once per frame while dragging: the newest pointer position becomes the ratio on screen. Nothing is saved. */
+  function splitFrame() {
+    spl.raf = 0;
+    const d = spl.drag;
+    if (!d) return;
+    if (appLocked()) { cancelSplitDrag(); return; }
+    if (applySplitRatio(splitRatioAt(d.box, d.x - d.grab))) refreshEditorLayout();
+  }
+
+  function onSplitPointerUp(e) {
+    const d = spl.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (appLocked()) { cancelSplitDrag(); return; }
+    const moved = d.moved || Math.abs(e.clientX - d.x0) >= SPLIT_SLOP;
+    const v = moved ? splitRatioAt(d.box, e.clientX - d.grab) : S.settings.splitRatio;
+    endSplitDrag();
+    commitSplitRatio(v); // the one save of the drag
+  }
+
+  /** Forgets the drag and lets go of the pointer. The ratio on screen stays as it is. */
+  function endSplitDrag() {
+    const d = spl.drag;
+    if (!d) return;
+    spl.drag = null;
+    cancelAnimationFrame(spl.raf);
+    spl.raf = 0;
+    els.divider.classList.remove('dragging');
+    if (els.divider.hasPointerCapture(d.id)) els.divider.releasePointerCapture(d.id);
+  }
+
+  /** Ends a drag without saving and puts back the saved ratio (Escape, a cancelled pointer, lost focus, a lock). */
+  function cancelSplitDrag() {
+    if (!spl.drag) return;
+    endSplitDrag();
+    if (applySplitRatio(S.settings.splitRatio)) refreshEditorLayout();
+  }
+
+  function onSplitKeydown(e) {
+    if (appLocked() || spl.drag || els.divider.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+    const cur = S.settings.splitRatio;
+    let next;
+    if (e.key === 'ArrowLeft') next = store.stepSplitRatio(cur, -SPLIT_STEP);
+    else if (e.key === 'ArrowRight') next = store.stepSplitRatio(cur, SPLIT_STEP);
+    else if (e.key === 'PageDown') next = store.stepSplitRatio(cur, -SPLIT_PAGE);
+    else if (e.key === 'PageUp') next = store.stepSplitRatio(cur, SPLIT_PAGE);
+    else if (e.key === 'Home') next = store.SPLIT_RATIO_MIN;
+    else if (e.key === 'End') next = store.SPLIT_RATIO_MAX;
+    else return;
+    e.preventDefault();
+    commitSplitRatio(next);
+  }
+
+  function wireDivider() {
+    const dv = els.divider;
+    dv.addEventListener('pointerdown', onSplitPointerDown);
+    dv.addEventListener('pointermove', onSplitPointerMove);
+    dv.addEventListener('pointerup', onSplitPointerUp);
+    dv.addEventListener('pointercancel', () => cancelSplitDrag());
+    dv.addEventListener('lostpointercapture', () => cancelSplitDrag()); // after a normal end the drag is already forgotten
+    dv.addEventListener('keydown', onSplitKeydown);
+    dv.addEventListener('dblclick', () => { if (!appLocked() && !dv.hidden) { cancelSplitDrag(); commitSplitRatio(store.SPLIT_RATIO_DEFAULT); } });
+    window.addEventListener('blur', () => cancelSplitDrag());
+    window.addEventListener('resize', () => cancelSplitDrag()); // the measurements of the drag no longer hold
+    // Escape during a drag puts the old ratio back, wherever the focus is, and does nothing else.
+    document.addEventListener('keydown', (e) => {
+      if (!spl.drag || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelSplitDrag();
+    }, true);
+  }
+
+  function wireRuler() {
+    const hd = els.rulerHandle;
+    hd.addEventListener('pointerdown', onRulerPointerDown);
+    hd.addEventListener('pointermove', onRulerPointerMove);
+    hd.addEventListener('pointerup', onRulerPointerUp);
+    hd.addEventListener('pointercancel', () => cancelRulerDrag());
+    hd.addEventListener('lostpointercapture', () => cancelRulerDrag()); // after a normal end the drag is already forgotten
+    hd.addEventListener('keydown', onRulerKeydown);
+    hd.addEventListener('dblclick', () => { if (!appLocked()) { cancelRulerDrag(); commitTextWidth(store.TEXT_WIDTH_DEFAULT); } });
+    window.addEventListener('blur', () => cancelRulerDrag());
+    window.addEventListener('resize', () => cancelRulerDrag()); // the measurements of the drag no longer hold
+    // Escape during a drag puts the old width back, wherever the focus is, and does nothing else.
+    document.addEventListener('keydown', (e) => {
+      if (!rul.drag || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelRulerDrag();
+    }, true);
   }
 
   const EDITOR_PLACEHOLDER = els.editor.placeholder;
@@ -1861,6 +2232,7 @@
     els.editor.placeholder = isScript(note) ? 'Start typing.' : EDITOR_PLACEHOLDER;
     document.title = note ? `${titleOf(note)} | CyberPad` : 'CyberPad';
     g.hold = false;
+    syncRuler(); // before the two below: the ruler's strip changes the editor's height
     updateGutter();
     updateHl();
   }
@@ -5220,6 +5592,9 @@
       C('Settings', S.settings.sound ? 'Turn off typing sounds' : 'Turn on typing sounds', toggleSound),
       C('Settings', S.settings.arrows ? 'Turn off arrow replacement' : 'Turn on arrow replacement', toggleArrows),
       C('Settings', lineNumbersTitle(), cycleLineNumbers),
+      C('Settings', `Text width: ${store.textWidthLabel(S.settings.textWidth)} (change)`, () => cycleTextWidth()),
+      C('Settings', S.settings.ruler ? 'Hide the ruler' : 'Show the ruler', () => toggleRuler()),
+      C('Settings', `Reset the split divider (now ${S.settings.splitRatio} / ${100 - S.settings.splitRatio})`, () => resetSplitRatio(), null, S.settings.splitRatio !== store.SPLIT_RATIO_DEFAULT),
       C('Settings', S.settings.syntaxColors ? 'Turn off syntax colouring' : 'Turn on syntax colouring', toggleSyntaxColors),
       C('Settings', S.settings.boot ? 'Skip the boot screen on start' : 'Show the boot screen on start', toggleBoot),
       C('Settings', S.settings.selectionToolbar ? 'Turn off the selection toolbar' : 'Turn on the selection toolbar', toggleSelectionToolbar),
@@ -7292,6 +7667,7 @@
     if (on) toast('Zen mode on. Press Alt+Z to leave.');
     // Zen mode hides the reference pane (and empties it: see renderRef); leaving Zen mode shows it again.
     if (refOpen()) { applySettings(); renderPreview(); }
+    else if (syncDivider()) refreshEditorLayout(); // Zen mode has no divider and equal halves
     if (isEditable(active())) els.editor.focus();
   }
 
@@ -8758,6 +9134,8 @@
     ed.addEventListener('paste', onEditorPaste);
     els.stLang.addEventListener('click', chooseLanguage);
     wireSeltools();
+    wireRuler();
+    wireDivider();
     ['keyup', 'mouseup', 'select', 'focus'].forEach((t) => ed.addEventListener(t, scheduleStatus));
     ed.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ed) closeSlash(); }, 120));
     ed.addEventListener('mousedown', () => { arrowMemo = null; closeSlash(); });

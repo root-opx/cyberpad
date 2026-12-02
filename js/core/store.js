@@ -63,6 +63,64 @@
   const AUTOLOCK = Object.freeze([1, 5, 10, 30, 60]);
   // The languages the fixed text of a pentest report can be written in (same ids as js/core/pentest.js).
   const REPORT_LANGUAGES = Object.freeze(['en', 'it']);
+  // Text width: the editor's column in characters, a whole number in this range, or the one string 'full'.
+  const TEXT_WIDTH_MIN = 60;
+  const TEXT_WIDTH_MAX = 240;
+  const TEXT_WIDTH_DEFAULT = 74;
+  const TEXT_WIDTH_FULL = 'full';
+  // The palette command steps through these, in this order.
+  const TEXT_WIDTH_PRESETS = Object.freeze([
+    Object.freeze({ value: TEXT_WIDTH_DEFAULT, name: 'Normal' }),
+    Object.freeze({ value: 100, name: 'Wide' }),
+    Object.freeze({ value: 130, name: 'Extra wide' }),
+    Object.freeze({ value: TEXT_WIDTH_FULL, name: 'Full width' }),
+  ]);
+
+  /** The stored text width, validated: a whole number from 60 to 240 or 'full'. Anything else gives the default. */
+  function validTextWidth(v) {
+    if (v === TEXT_WIDTH_FULL) return TEXT_WIDTH_FULL;
+    return Number.isInteger(v) && v >= TEXT_WIDTH_MIN && v <= TEXT_WIDTH_MAX ? v : TEXT_WIDTH_DEFAULT;
+  }
+
+  /** A number from a drag or a key press, rounded to a whole number inside the range. Not a number gives the default. */
+  function clampTextWidth(n) {
+    if (typeof n !== 'number' || Number.isNaN(n)) return TEXT_WIDTH_DEFAULT;
+    return Math.min(TEXT_WIDTH_MAX, Math.max(TEXT_WIDTH_MIN, Math.round(n)));
+  }
+
+  /** The palette's next step: the preset after the current one; from a custom width, Normal. */
+  function nextTextWidth(current) {
+    const i = TEXT_WIDTH_PRESETS.findIndex((p) => p.value === validTextWidth(current));
+    return i === -1 ? TEXT_WIDTH_DEFAULT : TEXT_WIDTH_PRESETS[(i + 1) % TEXT_WIDTH_PRESETS.length].value;
+  }
+
+  // Split layout: the share of the panes' width the editor gets, a whole percentage in this range.
+  const SPLIT_RATIO_MIN = 20;
+  const SPLIT_RATIO_MAX = 80;
+  const SPLIT_RATIO_DEFAULT = 50;
+
+  /** The stored split ratio, validated: a whole number from 20 to 80. Anything else gives the default. */
+  function validSplitRatio(v) {
+    return Number.isInteger(v) && v >= SPLIT_RATIO_MIN && v <= SPLIT_RATIO_MAX ? v : SPLIT_RATIO_DEFAULT;
+  }
+
+  /** A number from a drag, rounded to a whole percentage inside the range. Not a number gives the default. */
+  function clampSplitRatio(n) {
+    if (typeof n !== 'number' || Number.isNaN(n)) return SPLIT_RATIO_DEFAULT;
+    return Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, Math.round(n)));
+  }
+
+  /** The ratio one key press away from `current` (itself validated first), kept inside the range. A step that is not a finite number changes nothing. */
+  function stepSplitRatio(current, delta) {
+    const from = validSplitRatio(current);
+    return Number.isFinite(delta) ? clampSplitRatio(from + delta) : from;
+  }
+
+  function textWidthLabel(value) {
+    const v = validTextWidth(value);
+    const preset = TEXT_WIDTH_PRESETS.find((p) => p.value === v);
+    return preset ? preset.name : `Custom (${v} characters)`;
+  }
 
   const DEFAULT_SETTINGS = Object.freeze({
     theme: 'neon',
@@ -79,6 +137,9 @@
     syntaxColors: true,
     selectionToolbar: true,
     reportLanguage: 'en',
+    textWidth: TEXT_WIDTH_DEFAULT,
+    ruler: false,
+    splitRatio: SPLIT_RATIO_DEFAULT,
     flagPrefixes: Object.freeze(['flag', 'ctf', 'HTB', 'picoCTF', 'THM', 'DUCTF']),
     collapsedFolders: Object.freeze([]),
   });
@@ -588,6 +649,9 @@
       syntaxColors: bool(s.syntaxColors, d.syntaxColors),
       selectionToolbar: bool(s.selectionToolbar, d.selectionToolbar),
       reportLanguage: REPORT_LANGUAGES.includes(s.reportLanguage) ? s.reportLanguage : d.reportLanguage,
+      textWidth: validTextWidth(s.textWidth),
+      ruler: bool(s.ruler, d.ruler),
+      splitRatio: validSplitRatio(s.splitRatio),
       flagPrefixes: validateFlagPrefixes(s.flagPrefixes),
       collapsedFolders: validateCollapsed(s.collapsedFolders),
     };
@@ -962,6 +1026,8 @@
     newId, cleanFolder, folderList, validateEnvelope, validateImages, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
     VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
     validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,
+    TEXT_WIDTH_MIN, TEXT_WIDTH_MAX, TEXT_WIDTH_DEFAULT, TEXT_WIDTH_FULL, TEXT_WIDTH_PRESETS, validTextWidth, clampTextWidth, nextTextWidth, textWidthLabel,
+    SPLIT_RATIO_MIN, SPLIT_RATIO_MAX, SPLIT_RATIO_DEFAULT, validSplitRatio, clampSplitRatio, stepSplitRatio,
     makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
   };
 });
