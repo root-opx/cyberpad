@@ -1,7 +1,8 @@
 # Images in notes: design
 
 Date: 2026-12-01. Status: approved as part of "develop every point". The user chose: images stored inside the
-notes file, and one added Content Security Policy rule, `img-src blob:`.
+notes file, and one added Content Security Policy rule, `img-src blob:`. After the security review the image
+policy was tightened to `img-src data: blob:` (see below), and the points marked "Review" were added.
 
 ## Goal
 
@@ -20,6 +21,15 @@ note they belong to.
 - Every image is **re-encoded**: decoded by the browser, drawn on a canvas, scaled down so its longer side is at
   most 2,560 pixels, and saved again as PNG (if it came as PNG) or JPEG at quality 0.85 (if it came as JPEG). The
   original bytes are never stored, so metadata (EXIF, location, comments, anything appended to the file) is gone.
+  Review: a PNG whose result is over 2 MB is encoded once more as JPEG at quality 0.85 (on white) under the same
+  limits, and the message says so.
+- Review: what is and is not re-encoded. Re-encoded: every added image; every image of a plain note in an imported
+  backup (sequentially, at most 2,000 per backup, a failure drops that image and is counted in the import
+  message); every image of an imported encrypted note, the first time the note is unlocked (the note carries a
+  validated boolean `imagesPending` until then, and none of its images is shown, exported or copied). Not
+  re-encoded: images already in the stored state when it is read at start. For those, and for everything else,
+  the full check before an image is shown or exported refuses an animated PNG, a JPEG with a second frame header
+  anywhere in the file, and any data after the end marker.
 - Limits after re-encoding: 2 MB per image (a larger result is refused with a hint to crop or scale it), 200
   images per note, and 20 MB of images in total across all notes and the bin. In the browser version the storage
   quota (about 5 MB) is reached long before that; the existing "storage is full" message covers it, and the
@@ -40,7 +50,9 @@ note they belong to.
   locked, deleted or re-rendered without the image. The master-passphrase wipe releases all of them.
 - Clicking an image opens it larger in a dialog (the same blob, fitted to the window), with the description and
   **Copy description**. The dialog is closed by any lock.
-- **Content Security Policy**: `img-src blob:` is added, and nothing else changes. `blob:` addresses can only be
+- **Content Security Policy**: `img-src blob:` is added, and nothing else changes. Review: `'self'` was used by
+  nothing and is removed; the directive is now `img-src data: blob:` (`data:` only for the page icon).
+  Originally: `blob:` addresses can only be
   made by the page itself from data it already holds; no network address can match. The `index.html` test that
   pins the exact policy is updated to the new exact text.
 
@@ -51,12 +63,18 @@ note they belong to.
 - **Encrypted notes**: each image is sealed with the note's own key and a new purpose label
   (`cyberpad:image:v1`), and stored as `{ id, cipher }`; type, size and bytes are all inside the ciphertext. So
   an image of an encrypted note is ciphertext at rest exactly like its text. Encrypting a note seals its images;
-  decrypting opens them; changing the passphrase re-seals them; a locked note's images are not available. The
-  number of images of an encrypted note is visible in the saved file; nothing else about them is.
+  decrypting opens them; a locked note's images are not available. (There is no per-note change-passphrase
+  command in CyberPad, so nothing re-seals on a change: removing the encryption and encrypting again does.) The
+  number of images of an encrypted note and the exact size of each (from the length of its ciphertext) are
+  visible in the saved file, as is the import mark `imagesPending`; type, dimensions and bytes are not.
 - With a master passphrase the whole state, images included, is inside the one encrypted blob.
 - An image is kept while the note's text or any of its history snapshots refers to it. Unreferenced images are
   removed when the app starts (never while you are editing, so undo works) and by **Remove unused images**
   (palette, Note section), which says how many it removed.
+  Review: the start-up removal covers plain notes only (encrypted notes are locked at start); both removals say
+  their count; an image is never removed while the text or history of any other readable note mentions its id;
+  and a reference pasted into another Markdown note copies the picture there (refused, and said, from an
+  encrypted note into a plain one).
 - Validation on load, field by field: id pattern, type allow-list, width and height as integers within the
   limits, Base64 of the right alphabet and within the size limit, the bytes starting with the signature of the
   stated type, at most 200 per note, the total within 20 MB (images past the total are dropped, newest notes
@@ -66,7 +84,8 @@ note they belong to.
 
 ## Other features
 
-- **Backups** (plain and encrypted) include images; import validates them the same way.
+- **Backups** (plain and encrypted) include images; import validates them the same way, and then re-encodes
+  them (Review: see "what is and is not re-encoded" above).
 - **Export note as Markdown** (and **Export note as file**) writes each image inline as a `data:` address, so the
   file is self-contained; the export dialog says the file will be larger. The PDF and print show the images.
 - **Linked files**: the file on disk gets the note's text only, with the `cyberpad-image:` references as written;
