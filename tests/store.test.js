@@ -676,3 +676,342 @@ test('a backup carries no settings: a reportLanguage in a backup file is never i
   assert.deepEqual(Object.keys(notes[0]).sort(), Object.keys(store.validateNote(store.createNote('x', 1, ID))).sort());
   assert.equal('reportLanguage' in notes[0], false);
 });
+
+// ------------------------------------------------- master passphrase: the vault envelope
+
+const VAULT = { app: 'cyberpad-vault', v: 1, kdf: 'PBKDF2-SHA256', iter: 600000, salt: 'AAAAAAAAAAAAAAAAAAAAAA==', iv: 'AAAAAAAAAAAAAAAA', data: 'A'.repeat(24) };
+const VAULT_TEXT = JSON.stringify(VAULT);
+const PLAIN_TEXT = store.serialize({ notes: [store.createNote('plain note', 1000, ID)], settings: store.DEFAULT_SETTINGS, activeId: ID });
+
+test('vault envelope: a valid one is recognised and returned without the app field', () => {
+  assert.equal(store.isVaultEnvelope(VAULT_TEXT), true);
+  assert.deepEqual(store.validateVaultEnvelope(VAULT), { v: 1, kdf: 'PBKDF2-SHA256', iter: 600000, salt: VAULT.salt, iv: VAULT.iv, data: VAULT.data });
+  assert.deepEqual(store.parseVaultEnvelope(VAULT_TEXT), store.validateVaultEnvelope(VAULT));
+  assert.equal(store.MASTER_MIN_PASSPHRASE, 12);
+  assert.equal(store.VAULT_APP, 'cyberpad-vault');
+});
+
+test('vault envelope: missing and extra fields are refused', () => {
+  for (const key of Object.keys(VAULT)) {
+    const missing = { ...VAULT };
+    delete missing[key];
+    assert.equal(store.validateVaultEnvelope(missing), null, `missing ${key}`);
+  }
+  assert.equal(store.validateVaultEnvelope({ ...VAULT, extra: 1 }), null);
+  assert.equal(store.validateVaultEnvelope({ ...VAULT, notes: [] }), null, 'never an envelope and notes at once');
+  assert.equal(store.validateVaultEnvelope({ ...VAULT, [Symbol('x')]: 1 }), null);
+  const hidden = { ...VAULT };
+  Object.defineProperty(hidden, 'more', { value: 1, enumerable: false });
+  assert.equal(store.validateVaultEnvelope(hidden), null, 'non-enumerable extras count too');
+});
+
+test('vault envelope: wrong types, version, KDF, and iterations out of range are refused', () => {
+  const bad = [
+    { v: 2 }, { v: '1' }, { v: 1.5 }, { v: null },
+    { kdf: 'PBKDF2-SHA1' }, { kdf: 'pbkdf2-sha256' }, { kdf: 1 },
+    { iter: 99999 }, { iter: 5000001 }, { iter: 1e12 }, { iter: 600000.5 }, { iter: '600000' }, { iter: -600000 }, { iter: Infinity }, { iter: NaN }, { iter: null },
+    { salt: 'AAAA' }, { salt: 'A'.repeat(24) }, { salt: `${'A'.repeat(21)}!==` }, { salt: `${VAULT.salt}AAAA` }, { salt: 5 }, { salt: null }, { salt: ['AAAAAAAAAAAAAAAAAAAAAA=='] },
+    { iv: 'AAAA' }, { iv: 'A'.repeat(20) }, { iv: 'AAAAAAAAAAAAAA==' }, { iv: 'AAAAAAAAAAAAAAA*' }, { iv: 7 },
+    { data: '' }, { data: 'AAAA' }, { data: 'A'.repeat(25) }, { data: `${'A'.repeat(23)}*` }, { data: 12 }, { data: null }, { data: { length: 24 } },
+    { app: 'cyberpad' }, { app: 'CYBERPAD-VAULT' }, { app: ['cyberpad-vault'] },
+  ];
+  for (const change of bad) assert.equal(store.validateVaultEnvelope({ ...VAULT, ...change }), null, JSON.stringify(change));
+  for (const notObject of [null, undefined, 'x', 5, [], [VAULT], () => VAULT]) assert.equal(store.validateVaultEnvelope(notObject), null);
+  assert.ok(store.validateVaultEnvelope({ ...VAULT, iter: 100000 }));
+  assert.ok(store.validateVaultEnvelope({ ...VAULT, iter: 5000000 }));
+});
+
+test('vault envelope: oversized fields and oversized texts are refused', () => {
+  const max = store.LIMITS.vaultChars;
+  assert.equal(max, 64 * 1024 * 1024);
+  assert.equal(store.validateVaultEnvelope({ ...VAULT, data: 'A'.repeat(max + 4) }), null);
+  // A text over the limit is unreadable even when its envelope would pass on its own.
+  const padded = `${VAULT_TEXT}${' '.repeat(max)}`;
+  assert.equal(store.isVaultEnvelope(padded), true, 'it still claims to be a vault');
+  assert.equal(store.parseVaultEnvelope(padded), null);
+  assert.equal(store.pickStored(padded, null).kind, 'state');
+  assert.equal(store.pickStored(padded, null).unreadable, true);
+});
+
+test('vault envelope: prototype-polluting keys and inherited fields are refused', () => {
+  const polluted = JSON.parse(`{"__proto__":{"polluted":true},${VAULT_TEXT.slice(1)}`);
+  assert.equal(store.validateVaultEnvelope(polluted), null, '__proto__ as an own key is an extra field');
+  assert.equal({}.polluted, undefined);
+  // Fields that come from a prototype are not the envelope's own.
+  assert.equal(store.validateVaultEnvelope(Object.create(VAULT)), null);
+  const partly = Object.create({ data: VAULT.data });
+  Object.assign(partly, { app: VAULT.app, v: 1, kdf: VAULT.kdf, iter: VAULT.iter, salt: VAULT.salt, iv: VAULT.iv });
+  assert.equal(store.validateVaultEnvelope(partly), null);
+  class Odd { constructor() { Object.assign(this, VAULT); } }
+  assert.equal(store.validateVaultEnvelope(new Odd()), null, 'only a plain object');
+  for (const key of ['constructor', 'toString', 'hasOwnProperty']) {
+    assert.equal(store.validateVaultEnvelope({ ...VAULT, [key]: 'x' }), null);
+  }
+});
+
+test('vault envelope: detection is by the own app field only', () => {
+  assert.equal(store.isVaultEnvelope(PLAIN_TEXT), false);
+  // A plain state that merely contains the word, in a note or as a folder, is still plain notes.
+  const wordy = store.serialize({ notes: [{ ...store.createNote('cyberpad-vault {"app":"cyberpad-vault"}', 1, ID), folder: 'cyberpad-vault' }], settings: store.DEFAULT_SETTINGS, activeId: ID });
+  assert.equal(store.isVaultEnvelope(wordy), false);
+  assert.equal(store.pickStored(wordy, null).kind, 'state');
+  assert.equal(store.pickStored(wordy, null).state.notes[0].body, 'cyberpad-vault {"app":"cyberpad-vault"}');
+  for (const text of ['', 'null', '[]', '"cyberpad-vault"', '{not json', '{"app":"cyberpad"}', '[{"app":"cyberpad-vault"}]', '{"nested":{"app":"cyberpad-vault"}}']) {
+    assert.equal(store.isVaultEnvelope(text), false, text);
+  }
+  for (const notText of [null, undefined, 5, VAULT, [VAULT_TEXT]]) assert.equal(store.isVaultEnvelope(notText), false);
+  assert.equal(store.isVaultEnvelope('{"app":"cyberpad-vault"}'), true, 'claims it, although it is not a valid one');
+  assert.equal(store.isVaultEnvelope(`  ${VAULT_TEXT}\n`), true);
+});
+
+test('a text that claims to be a vault is never read as notes', () => {
+  // The envelope carries v: 1 like a state, so the state parser has to refuse it by name.
+  assert.equal(store.parseStored(VAULT_TEXT).error, 'vault');
+  assert.deepEqual(store.parseStored(VAULT_TEXT).notes, []);
+  assert.equal(store.validateState(VAULT).error, 'vault');
+  // A state with real notes plus the vault marker: refused as a whole, its notes are not taken.
+  const mixed = JSON.stringify({ ...JSON.parse(PLAIN_TEXT), app: 'cyberpad-vault' });
+  assert.equal(store.parseStored(mixed).error, 'vault');
+  assert.deepEqual(store.parseStored(mixed).notes, []);
+  assert.equal(store.parseVaultEnvelope(mixed), null);
+  const picked = store.pickStored(mixed, null);
+  assert.deepEqual([picked.kind, picked.source, picked.unreadable, picked.state.notes.length], ['state', 'none', true, 0]);
+  // The older chooser treats every envelope as unreadable, so it can never return one as an empty state.
+  const old = store.pickState(VAULT_TEXT, null);
+  assert.deepEqual([old.source, old.unreadable], ['none', true]);
+  assert.equal(store.pickState(VAULT_TEXT, PLAIN_TEXT).source, 'backup');
+});
+
+test('makeVaultEnvelope writes exactly the seven fields, and refuses anything that would not validate', () => {
+  const env = { v: 1, kdf: 'PBKDF2-SHA256', iter: 600000, salt: VAULT.salt, iv: VAULT.iv, data: VAULT.data };
+  const text = store.makeVaultEnvelope(env);
+  assert.equal(text, VAULT_TEXT);
+  assert.ok(text.startsWith('{"app":"cyberpad-vault",'));
+  assert.deepEqual(Object.keys(JSON.parse(text)), ['app', 'v', 'kdf', 'iter', 'salt', 'iv', 'data']);
+  assert.deepEqual(store.parseVaultEnvelope(text), env);
+  assert.throws(() => store.makeVaultEnvelope({ ...env, iter: 10 }), store.StoreError);
+  assert.throws(() => store.makeVaultEnvelope({ ...env, extra: 'plain text leaking' }), store.StoreError);
+  assert.throws(() => store.makeVaultEnvelope({ ...env, data: undefined }), store.StoreError);
+  assert.throws(() => store.makeVaultEnvelope(null), store.StoreError);
+  assert.throws(() => store.makeVaultEnvelope('{"v":1}'), store.StoreError);
+});
+
+test('pickStored: plain copies behave exactly as pickState', () => {
+  const other = store.serialize({ notes: [store.createNote('backup note', 5, ID)], settings: store.DEFAULT_SETTINGS, activeId: ID });
+  for (const [main, backup] of [[PLAIN_TEXT, other], [PLAIN_TEXT, null], [null, other], ['{broken', other], [PLAIN_TEXT, '{broken'], ['', other], ['null', null], [null, null], ['{broken', 'also broken'], ['{"v":99}', other]]) {
+    const a = store.pickState(main, backup, 9);
+    const b = store.pickStored(main, backup, 9);
+    assert.equal(b.kind, 'state');
+    assert.deepEqual({ state: b.state, source: b.source, unreadable: b.unreadable }, a, JSON.stringify([main && main.slice(0, 12), backup && backup.slice(0, 12)]));
+  }
+});
+
+test('pickStored: main and backup when one or both are envelopes or unreadable', () => {
+  const other = { ...VAULT, iv: 'BBBBBBBBBBBBBBBB' };
+  const otherText = JSON.stringify(other);
+  const env = store.validateVaultEnvelope(VAULT);
+  const env2 = store.validateVaultEnvelope(other);
+  const brokenVault = JSON.stringify({ ...VAULT, iter: 1 });
+
+  // Both are envelopes: main first, backup offered as the fallback.
+  assert.deepEqual(store.pickStored(VAULT_TEXT, otherText), { kind: 'vault', main: env, backup: env2, unreadable: false });
+  // Browser: no backup.
+  assert.deepEqual(store.pickStored(VAULT_TEXT, null), { kind: 'vault', main: env, backup: null, unreadable: false });
+  // Main envelope, backup unreadable (damaged, or an envelope that fails validation).
+  assert.deepEqual(store.pickStored(VAULT_TEXT, '{broken'), { kind: 'vault', main: env, backup: null, unreadable: true });
+  assert.deepEqual(store.pickStored(VAULT_TEXT, brokenVault), { kind: 'vault', main: env, backup: null, unreadable: true });
+  // Main envelope, backup still plain (the first save after setting the passphrase): the plain copy is ignored,
+  // never offered in place of the copy that asks for a passphrase.
+  const mixed = store.pickStored(VAULT_TEXT, PLAIN_TEXT);
+  assert.deepEqual(mixed, { kind: 'vault', main: env, backup: null, unreadable: false });
+  assert.equal('state' in mixed, false);
+  // Main missing or unreadable, backup an envelope: ask for the passphrase and open the backup.
+  assert.deepEqual(store.pickStored(null, VAULT_TEXT), { kind: 'vault', main: null, backup: env, unreadable: false });
+  assert.deepEqual(store.pickStored('{broken', VAULT_TEXT), { kind: 'vault', main: null, backup: env, unreadable: true });
+  assert.deepEqual(store.pickStored(brokenVault, VAULT_TEXT), { kind: 'vault', main: null, backup: env, unreadable: true });
+  assert.deepEqual(store.pickStored('', VAULT_TEXT), { kind: 'vault', main: null, backup: env, unreadable: true });
+  // Main plain, backup an envelope (the first save after removing the passphrase): the plain main copy is the state.
+  const removed = store.pickStored(PLAIN_TEXT, VAULT_TEXT);
+  assert.deepEqual([removed.kind, removed.source, removed.unreadable], ['state', 'main', false]);
+  // A damaged envelope alone, or with a damaged backup: nothing usable, and never notes.
+  for (const [m, b] of [[brokenVault, null], [brokenVault, '{broken'], [brokenVault, brokenVault], ['{broken', brokenVault]]) {
+    const none = store.pickStored(m, b);
+    assert.deepEqual([none.kind, none.source, none.unreadable, none.state.notes.length], ['state', 'none', true, 0]);
+  }
+  // A damaged envelope as main with a plain backup: the backup is used, and the main copy is reported unreadable.
+  const fallback = store.pickStored(brokenVault, PLAIN_TEXT);
+  assert.deepEqual([fallback.kind, fallback.source, fallback.unreadable], ['state', 'backup', true]);
+});
+
+test('pickStored: a main copy that claims to be a vault but is not valid never lets a plain copy open unasked', () => {
+  const damaged = [
+    JSON.stringify({ ...VAULT, v: 7 }),                         // wrong version
+    JSON.stringify({ ...VAULT, extra: 1 }),                     // extra field
+    VAULT_TEXT.replace('cyberpad-vault', 'Cyberpad-Vault'),     // the marker altered, the envelope fields still there
+    JSON.stringify({ kdf: VAULT.kdf, salt: VAULT.salt }),       // truncated to a few envelope fields
+    JSON.stringify({ app: 'cyberpad-vault' }),                  // the marker alone
+    JSON.stringify({ data: VAULT.data, notes: 'not a list' }),
+  ];
+  for (const main of damaged) {
+    const withBackup = store.pickStored(main, PLAIN_TEXT);
+    assert.deepEqual([withBackup.kind, withBackup.source, withBackup.unreadable, withBackup.downgraded], ['state', 'backup', true, true], main.slice(0, 40));
+    const alone = store.pickStored(main, null);
+    assert.deepEqual([alone.kind, alone.source, alone.unreadable, alone.downgraded, alone.state.notes.length], ['state', 'none', true, true, 0], main.slice(0, 40));
+    assert.equal(store.pickStored(main, '{broken').downgraded, true);
+    // A valid envelope as the backup still asks for the passphrase.
+    assert.equal(store.pickStored(main, VAULT_TEXT).kind, 'vault');
+  }
+  // Ordinary cases are not downgrades.
+  assert.equal(store.pickStored(PLAIN_TEXT, null).downgraded, false);
+  assert.equal(store.pickStored(PLAIN_TEXT, VAULT_TEXT).downgraded, false);
+  assert.equal(store.pickStored('{broken', PLAIN_TEXT).downgraded, false);
+  assert.equal(store.pickStored(null, PLAIN_TEXT).downgraded, false);
+  assert.equal(store.pickStored(null, null).downgraded, false);
+  assert.equal(store.pickStored('{"v":99}', PLAIN_TEXT).downgraded, false);
+});
+
+test('an object with envelope fields and no notes list is never notes, whatever its app field says', () => {
+  for (const key of ['kdf', 'salt', 'iv', 'data']) {
+    const raw = { v: 1, [key]: 'x', settings: { theme: 'amber' } };
+    assert.equal(store.validateState(raw).error, 'vault', key);
+    assert.equal(store.isVaultEnvelope(JSON.stringify(raw)), true, key);
+    assert.equal(store.parseStored(JSON.stringify(raw)).settings.theme, 'neon', 'nothing of it is taken');
+  }
+  assert.equal(store.validateState({ app: 'Cyberpad-Vault', v: 1, kdf: 'PBKDF2-SHA256', iter: 600000, salt: VAULT.salt, iv: VAULT.iv, data: VAULT.data }).error, 'vault');
+  // States as they are stored, old and new, keep loading: with a notes list such a key is just an unknown field.
+  assert.equal(store.validateState({ v: 1, notes: [], data: 'x', salt: 'y' }).error, null);
+  assert.equal(store.validateState({ v: 1, notes: [{ id: ID, body: 'kdf salt iv data' }] }).notes.length, 1);
+  assert.equal(store.validateState({ v: 1 }).error, null, 'an empty old state');
+  assert.equal(store.validateState({ v: 1, settings: { theme: 'amber' } }).settings.theme, 'amber');
+  assert.equal(store.parseStored(PLAIN_TEXT).error, null);
+  // Inherited fields do not make an envelope.
+  assert.equal(store.validateState(Object.assign(Object.create({ kdf: 'x' }), { v: 1 })).error, null);
+});
+
+test('the size limit of a sealed state, with the limit injected small', () => {
+  const env = (dataChars) => ({ v: 1, kdf: 'PBKDF2-SHA256', iter: 600000, salt: VAULT.salt, iv: VAULT.iv, data: 'A'.repeat(dataChars) });
+  const tooLarge = (e) => e instanceof store.StoreError && e.reason === 'too-large';
+  // Data over the limit.
+  assert.throws(() => store.makeVaultEnvelope(env(1004), 1000), tooLarge);
+  // The narrow case: the data fits, the whole text does not. No text is produced that could be written but not read back.
+  assert.throws(() => store.makeVaultEnvelope(env(1000), 1000), tooLarge);
+  assert.throws(() => store.makeVaultEnvelope(env(900), 1000), tooLarge);
+  const fits = store.makeVaultEnvelope(env(800), 1000);
+  assert.ok(fits.length <= 1000);
+  assert.ok(store.validateVaultEnvelope(JSON.parse(fits), 1000));
+  // Every text it produces is one the reader accepts, right up to the limit.
+  for (let chars = 24; chars <= 1100; chars += 4) {
+    let text = null;
+    try { text = store.makeVaultEnvelope(env(chars), 1000); } catch (e) { assert.ok(tooLarge(e), `${chars}: only "too large" stops it`); }
+    if (text !== null) { assert.ok(text.length <= 1000, String(chars)); assert.ok(store.validateVaultEnvelope(JSON.parse(text), 1000), String(chars)); }
+  }
+  // An invalid envelope is a different error, not "too large".
+  assert.throws(() => store.makeVaultEnvelope({ ...env(24), iter: 1 }, 1000), (e) => e instanceof store.StoreError && e.reason !== 'too-large');
+  // With the real limit, the text and the reader agree as well.
+  assert.equal(store.makeVaultEnvelope(env(24)).length <= store.LIMITS.vaultChars, true);
+});
+
+test('sealedChars and fitsSealed predict the stored size, so a state that cannot fit is refused before a passphrase is set', async () => {
+  const vault = require('../js/core/vault.js');
+  const key = await vault.createKey('a-long-enough-passphrase', vault.MIN_ITERATIONS);
+  for (const text of ['', 'a', 'ab', 'abc', 'x'.repeat(1000), 'è✓😀'.repeat(333), JSON.stringify({ v: 1, notes: [] })]) {
+    const bytes = new TextEncoder().encode(text).length;
+    const stored = store.makeVaultEnvelope(await vault.seal(key, text, 'state'));
+    assert.ok(stored.length <= store.sealedChars(bytes), `${bytes} bytes: never under-estimated`);
+    assert.ok(store.sealedChars(bytes) - stored.length <= 4, 'and close');
+    assert.equal(store.fitsSealed(bytes, stored.length + 4), true);
+    assert.equal(store.fitsSealed(bytes, stored.length - 1), false);
+  }
+  // About 48 MB of ASCII fits in the 64 Mi characters of the stored file; text in other scripts takes more bytes.
+  assert.equal(store.fitsSealed(48 * 1000 * 1000), true);
+  assert.equal(store.fitsSealed(51 * 1000 * 1000), false);
+  for (const bad of [-1, 1.5, NaN, Infinity, '10', null, undefined]) assert.equal(store.fitsSealed(bad), false, String(bad));
+});
+
+test('an envelope that no longer parses still claims to be a vault: cut short, something appended, a byte-order mark', () => {
+  const other = JSON.stringify({ ...VAULT, iv: 'BBBBBBBBBBBBBBBB' });
+  const unparseable = {
+    'cut short by 20 characters': VAULT_TEXT.slice(0, -20),
+    'cut after the marker': VAULT_TEXT.slice(0, 30),
+    'one trailing character': `${VAULT_TEXT}x`,
+    'a second document appended': `${VAULT_TEXT}${PLAIN_TEXT}`,
+    'a byte-order mark': `﻿${VAULT_TEXT}`,
+    'a byte-order mark and white space, cut short': `﻿ \n\t${VAULT_TEXT.slice(0, -5)}`,
+    'white space inside, cut short': '{ "app" : "cyberpad-vault", "v": 1, "kdf": "PBKDF2-SHA2',
+  };
+  for (const [what, main] of Object.entries(unparseable)) {
+    assert.throws(() => JSON.parse(main), SyntaxError, `${what}: really unparseable`);
+    assert.equal(store.claimsVaultText(main), true, what);
+    assert.equal(store.isVaultEnvelope(main), false, `${what}: not a parseable envelope`);
+    assert.equal(store.parseVaultEnvelope(main), null, `${what}: nothing to unlock`);
+    assert.equal(store.parseStored(main).notes.length, 0);
+    // With a plain backup: the backup is the only readable copy, and the caller is told to ask first.
+    const withPlain = store.pickStored(main, PLAIN_TEXT);
+    assert.deepEqual([withPlain.kind, withPlain.source, withPlain.unreadable, withPlain.downgraded], ['state', 'backup', true, true], what);
+    // With an envelope as the backup: the passphrase is asked, the main copy is reported unreadable.
+    const withVault = store.pickStored(main, other);
+    assert.deepEqual([withVault.kind, withVault.main, withVault.unreadable], ['vault', null, true], what);
+    assert.ok(withVault.backup);
+    // Alone (the browser): nothing opens, and it is not an ordinary first run.
+    const alone = store.pickStored(main, null);
+    assert.deepEqual([alone.kind, alone.source, alone.unreadable, alone.downgraded, alone.state.notes.length], ['state', 'none', true, true, 0], what);
+    // The older chooser never took it for notes either.
+    assert.equal(store.pickState(main, null).source, 'none');
+  }
+});
+
+test('leading white space alone leaves a valid envelope valid', () => {
+  for (const main of [`  ${VAULT_TEXT}`, `\n\t${VAULT_TEXT}\n`, `${' '.repeat(300)}${VAULT_TEXT}`]) {
+    assert.equal(store.claimsVaultText(main), true);
+    assert.ok(store.parseVaultEnvelope(main));
+    const withPlain = store.pickStored(main, PLAIN_TEXT);
+    assert.equal(withPlain.kind, 'vault');
+    assert.ok(withPlain.main);
+    assert.equal(store.pickStored(main, null).kind, 'vault');
+    assert.equal(store.pickStored(main, VAULT_TEXT).kind, 'vault');
+  }
+});
+
+test('a plain state that holds the marker in a note is plain notes, parseable or not, and never a downgrade', () => {
+  const body = '{"app":"cyberpad-vault","v":1,"kdf":"PBKDF2-SHA256"} cyberpad-vault';
+  const marked = store.serialize({ notes: [store.createNote(body, 1, ID)], settings: store.DEFAULT_SETTINGS, activeId: ID });
+  assert.ok(marked.startsWith('{"v":1,'), 'a plain state starts with its version, never with the marker');
+  assert.equal(store.claimsVaultText(marked), false);
+  for (const backup of [PLAIN_TEXT, VAULT_TEXT, null]) {
+    const picked = store.pickStored(marked, backup);
+    assert.deepEqual([picked.kind, picked.source, picked.downgraded], ['state', 'main', false]);
+    assert.equal(picked.state.notes[0].body, body);
+  }
+  // The same state damaged: an ordinary unreadable file, as before. The marker is not at its start.
+  for (const broken of [marked.slice(0, -10), `${marked}x`, `﻿${marked}`]) {
+    assert.equal(store.claimsVaultText(broken), false);
+    const withPlain = store.pickStored(broken, PLAIN_TEXT);
+    assert.deepEqual([withPlain.kind, withPlain.source, withPlain.unreadable, withPlain.downgraded], ['state', 'backup', true, false]);
+    assert.equal(store.pickStored(broken, VAULT_TEXT).kind, 'vault');
+    const alone = store.pickStored(broken, null);
+    assert.deepEqual([alone.source, alone.unreadable, alone.downgraded], ['none', true, false]);
+  }
+  // A state whose first note starts with the marker, with the notes list first (not how CyberPad writes it): still plain.
+  const notesFirst = `{"notes":[{"id":"${ID}","body":"{\\"app\\":\\"cyberpad-vault\\""}],"v":1}`;
+  assert.equal(store.claimsVaultText(notesFirst), false);
+  assert.equal(store.pickStored(notesFirst, null).state.notes.length, 1);
+});
+
+test('claimsVaultText: bounded, and one answer for every kind of text', () => {
+  assert.equal(store.claimsVaultText(VAULT_TEXT), true);
+  assert.equal(store.claimsVaultText(JSON.stringify({ ...VAULT, v: 7 })), true);
+  assert.equal(store.claimsVaultText('{"kdf":"x","salt":"y"}'), true, 'envelope fields without a notes list');
+  assert.equal(store.claimsVaultText('{"v":1,"notes":[],"app":"cyberpad-vault"}'), true, 'the marker as an own field, anywhere');
+  for (const plain of [PLAIN_TEXT, '', 'null', '[]', '{broken', '{"v":99}', '"cyberpad-vault"', 'cyberpad-vault', '{"app":"cyberpad"}', '{"app":"cyberpad-vaults"', '{"application":"cyberpad-vault"', '[{"app":"cyberpad-vault"']) {
+    assert.equal(store.claimsVaultText(plain), false, plain.slice(0, 30));
+  }
+  for (const notText of [null, undefined, 5, {}, [VAULT_TEXT]]) assert.equal(store.claimsVaultText(notText), false);
+  // Only the start of the text is looked at for an unparseable one: the marker far inside does not count.
+  assert.equal(store.claimsVaultText(`${' '.repeat(300)}{"app":"cyberpad-vault"`), false);
+  assert.equal(store.claimsVaultText(`{broken ${'x'.repeat(500)} {"app":"cyberpad-vault"`), false);
+  // A 64 MB unparseable text is answered from its head, quickly.
+  const big = `{"app":"cyberpad-vault","data":"${'A'.repeat(64 * 1024 * 1024)}`;
+  const t0 = Date.now();
+  assert.equal(store.claimsVaultText(big), true);
+  assert.ok(Date.now() - t0 < 200);
+});

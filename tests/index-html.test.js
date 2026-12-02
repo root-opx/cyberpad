@@ -77,3 +77,38 @@ test('the pentest report command is wrapped in an arrow function and the DOM all
   const dom = fs.readFileSync(path.join(__dirname, '..', 'js', 'ui', 'dom.js'), 'utf8');
   assert.ok(dom.includes('const SAFE_ATTR = /^(class|id|type|role|title|href|target|rel|download|start|tabindex|for|name|value|placeholder|autocomplete|maxlength|hidden|checked|disabled|aria-[a-z-]+|data-[a-z0-9-]+)$/;'));
 });
+
+test('savequeue.js is loaded once, after vault.js and store.js and before app.js', () => {
+  assert.equal(html.split('<script src="js/core/savequeue.js"></script>').length - 1, 1);
+  assert.ok(html.indexOf('js/core/vault.js') < html.indexOf('js/core/savequeue.js'));
+  assert.ok(html.indexOf('js/core/store.js') < html.indexOf('js/core/savequeue.js'));
+  assert.ok(html.indexOf('js/core/savequeue.js') < html.indexOf('js/app.js'));
+});
+
+test('the master unlock screen is static, hidden at first, outside the app shell, and has one passphrase field', () => {
+  const start = html.indexOf('<div id="master-lock"');
+  assert.ok(start > html.indexOf('</footer>'), 'after the app shell');
+  assert.ok(start < html.indexOf('<div id="boot"'));
+  const screen = html.slice(start, html.indexOf('<div id="boot"'));
+  assert.match(screen, /^<div id="master-lock" class="masterlock" role="dialog" aria-modal="true" aria-labelledby="master-title" hidden>/);
+  for (const id of ['master-form', 'master-title', 'master-intro', 'master-notice', 'master-field', 'master-pass', 'master-error', 'master-unlock', 'master-retry', 'master-hint']) {
+    assert.equal(screen.split(`id="${id}"`).length - 1, 1, id);
+    assert.equal(html.split(`id="${id}"`).length - 1, 1, `${id} is unique in the page`);
+  }
+  assert.match(screen, /<h2 id="master-title">CyberPad<\/h2>/);
+  assert.match(screen, /<input id="master-pass" type="password" autocomplete="current-password" maxlength="1024">/);
+  assert.equal((screen.match(/<input\b/g) || []).length, 1);
+  assert.equal((screen.match(/<button\b/g) || []).length, 2);
+  assert.match(screen, /<p class="muted master-hint" id="master-hint">A forgotten master passphrase cannot be recovered\.<\/p>/);
+  // The elements the page fills are empty in the markup: nothing is shown before the code decides what applies.
+  assert.match(screen, /<p class="muted" id="master-intro"><\/p>/);
+  assert.match(screen, /<p class="master-notice" id="master-notice" role="alert" hidden><\/p>/);
+  assert.match(screen, /<p class="form-error" id="master-error" role="alert"><\/p>/);
+  assert.match(html, /<span class="st st-vault" id="st-vault" title="[^"<>]*" hidden>Vault on<\/span>/);
+});
+
+test('master.js is loaded once, after vault.js, store.js and savequeue.js, and before app.js', () => {
+  assert.equal(html.split('<script src="js/core/master.js"></script>').length - 1, 1);
+  for (const dep of ['js/core/vault.js', 'js/core/store.js', 'js/core/savequeue.js']) assert.ok(html.indexOf(dep) < html.indexOf('js/core/master.js'), dep);
+  assert.ok(html.indexOf('js/core/master.js') < html.indexOf('js/app.js'));
+});

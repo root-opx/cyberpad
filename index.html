@@ -121,6 +121,7 @@
       <button type="button" class="st st-lang" id="st-lang" hidden></button>
       <span class="st st-sel" id="st-sel"></span>
       <span class="st st-spacer"></span>
+      <span class="st st-vault" id="st-vault" title="A master passphrase is set: everything is stored encrypted" hidden>Vault on</span>
       <span class="st st-lock" id="st-lock" hidden></span>
       <span class="st st-timer" id="st-timer" hidden></span>
       <span class="st" id="st-clock"></span>
@@ -147,6 +148,25 @@
 
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
+  <div id="master-lock" class="masterlock" role="dialog" aria-modal="true" aria-labelledby="master-title" hidden>
+    <form id="master-form" class="lock-card" autocomplete="off">
+      <svg class="lock-icon" viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="14" width="18" height="13" rx="1"/><path d="M11 14v-4a5 5 0 0 1 10 0v4"/><path d="M16 19v3"/></svg>
+      <h2 id="master-title">CyberPad</h2>
+      <p class="muted" id="master-intro"></p>
+      <p class="master-notice" id="master-notice" role="alert" hidden></p>
+      <label class="field" id="master-field">
+        <span>Master passphrase</span>
+        <input id="master-pass" type="password" autocomplete="current-password" maxlength="1024">
+      </label>
+      <p class="form-error" id="master-error" role="alert"></p>
+      <div class="master-actions">
+        <button type="submit" class="btn-primary" id="master-unlock">Unlock</button>
+        <button type="button" class="btn" id="master-retry" hidden>Try again</button>
+      </div>
+      <p class="muted master-hint" id="master-hint">A forgotten master passphrase cannot be recovered.</p>
+    </form>
+  </div>
+
   <div id="boot" class="boot" hidden aria-hidden="true">
     <pre id="boot-log"></pre>
   </div>
@@ -166,6 +186,8 @@
   <script src="js/core/ctf.js"></script>
   <script src="js/core/vault.js"></script>
   <script src="js/core/store.js"></script>
+  <script src="js/core/savequeue.js"></script>
+  <script src="js/core/master.js"></script>
   <script src="js/core/filelink.js"></script>
   <script src="js/core/secops.js"></script>
   <script src="js/core/cvss.js"></script>

@@ -65,3 +65,59 @@ test('backup and note ciphertexts are bound to their purpose', async () => {
   await assert.rejects(vault.seal(k, 'x', 'toString'), vault.VaultError);
   await assert.rejects(vault.unlock('correct horse battery', backup, '__proto__'), vault.VaultError);
 });
+
+test('the state purpose opens only state ciphertexts, and nothing else opens them', async () => {
+  const k = await vault.createKey('correct horse battery', ITER);
+  const state = await vault.seal(k, '{"v":1,"notes":[]}', 'state');
+  assert.equal((await vault.unlock('correct horse battery', state, 'state')).text, '{"v":1,"notes":[]}');
+  assert.equal(await vault.open(k, state, 'state'), '{"v":1,"notes":[]}');
+  // A state is never opened as a note or as a backup, with the right key or the right passphrase.
+  await assert.rejects(vault.open(k, state), vault.VaultError);
+  await assert.rejects(vault.open(k, state, 'note'), vault.VaultError);
+  await assert.rejects(vault.open(k, state, 'backup'), vault.VaultError);
+  await assert.rejects(vault.unlock('correct horse battery', state), vault.VaultError);
+  await assert.rejects(vault.unlock('correct horse battery', state, 'backup'), vault.VaultError);
+  // And a note or a backup is never opened as the state.
+  const note = await vault.seal(k, 'note body');
+  const backup = await vault.seal(k, '{"app":"cyberpad"}', 'backup');
+  await assert.rejects(vault.open(k, note, 'state'), vault.VaultError);
+  await assert.rejects(vault.open(k, backup, 'state'), vault.VaultError);
+  await assert.rejects(vault.unlock('correct horse battery', note, 'state'), vault.VaultError);
+  await assert.rejects(vault.unlock('correct horse battery', backup, 'state'), vault.VaultError);
+});
+
+test('a state ciphertext with a changed salt, IV, data or iteration count does not open', async () => {
+  const k = await vault.createKey('correct horse battery', ITER);
+  const env = await vault.seal(k, 'the whole state', 'state');
+  const flip = (b64) => { const bytes = Buffer.from(b64, 'base64'); bytes[bytes.length - 1] ^= 0x80; return bytes.toString('base64'); };
+  assert.equal((await vault.unlock('correct horse battery', env, 'state')).text, 'the whole state');
+  for (const changed of [
+    { ...env, salt: flip(env.salt) },
+    { ...env, iv: flip(env.iv) },
+    { ...env, data: flip(env.data) },
+    { ...env, data: env.data.slice(0, -4) },
+    { ...env, iter: env.iter + 1 },
+    { ...env, iter: vault.MIN_ITERATIONS - 1 },
+    { ...env, iter: vault.MAX_ITERATIONS + 1 },
+    { ...env, iter: 1e12 },
+    { ...env, iter: '100000' },
+    { ...env, kdf: 'PBKDF2-SHA1' },
+    { ...env, v: 2 },
+  ]) {
+    await assert.rejects(vault.unlock('correct horse battery', changed, 'state'), vault.VaultError);
+  }
+  // The right key with a tampered envelope fails too (the IV and the data are authenticated).
+  await assert.rejects(vault.open(k, { ...env, iv: flip(env.iv) }, 'state'), vault.VaultError);
+  await assert.rejects(vault.open(k, { ...env, data: flip(env.data) }, 'state'), vault.VaultError);
+});
+
+test('every state seal uses a fresh IV, and the key cannot be exported', async () => {
+  const k = await vault.createKey('correct horse battery', ITER);
+  const ivs = new Set();
+  for (let i = 0; i < 20; i++) ivs.add((await vault.seal(k, 'same state', 'state')).iv);
+  assert.equal(ivs.size, 20);
+  assert.equal(k.key.extractable, false);
+  await assert.rejects(globalThis.crypto.subtle.exportKey('raw', k.key));
+  const { keyInfo } = await vault.unlock('correct horse battery', await vault.seal(k, 'x', 'state'), 'state');
+  assert.equal(keyInfo.key.extractable, false);
+});

@@ -1,5 +1,5 @@
 /*
- * Per-note encryption with the Web Crypto API.
+ * Encryption with the Web Crypto API: single notes, encrypted backups and the whole stored state.
  *   Key derivation: PBKDF2-HMAC-SHA256, 600k iterations, 16-byte random salt.
  *   Cipher: AES-256-GCM, fresh random 12-byte IV for every seal.
  * Derived keys are non-extractable CryptoKeys; passphrases are never stored.
@@ -21,12 +21,14 @@
   const MIN_PASSPHRASE = 8;
   const MAX_PASSPHRASE = 1024;
   // Protocol constants bound into every ciphertext as AES-GCM additional data,
-  // one per purpose, so a backup can never be decrypted as a note or vice versa.
+  // one per purpose, so a backup can never be decrypted as a note or vice versa,
+  // and neither can be opened as the stored state (nor the state as one of them).
   // The note value keeps the app's original name on purpose: changing it would
   // make existing encrypted notes unreadable.
   const AAD = Object.freeze({
     note: new TextEncoder().encode('neonpad:v1'),
     backup: new TextEncoder().encode('cyberpad:backup:v1'),
+    state: new TextEncoder().encode('cyberpad:state:v1'), // the whole stored state under the master passphrase
   });
 
   function aadFor(purpose) {

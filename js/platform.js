@@ -18,6 +18,7 @@
   const MAX_FILE_TEXT_CHARS = 4 * 1024 * 1024;
   const MAX_SUGGESTED_NAME_CHARS = 120;
   const MAX_LINK_IDS = 2000;
+  const MAX_QUARANTINED = 1000;
   // The file types the host opens and saves: the same table as store.FILE_FORMATS (a test pins the two copies).
   const FILE_FORMATS = Object.freeze([
     'txt', 'md', 'markdown', 'cpnote', 'py', 'pyw', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'sh', 'bash',
@@ -212,6 +213,21 @@
       return undefined;
     }
 
+    /**
+     * Browser: the stored text as it is right now (null when there is none), so the page can tell, just before it
+     * writes, whether another tab changed it. Undefined when it cannot be read, and always on the desktop: the host
+     * has no such message, and none is added.
+     */
+    function peekState() {
+      if (isDesktop) return undefined;
+      try {
+        const text = env.localStorage.getItem(storageKey);
+        return typeof text === 'string' ? text : null;
+      } catch (err) {
+        return undefined;
+      }
+    }
+
     function removeLegacy(key) {
       if (isDesktop) return;
       try { env.localStorage.removeItem(key); } catch (err) { console.error('storage unavailable', err && err.name); }
@@ -226,6 +242,37 @@
         throw new PlatformError('host', err && err.name);
       }
       return undefined;
+    }
+
+    /**
+     * Browser: the storage keys of the unreadable copies set aside earlier by quarantine(), at most 1,000. They may
+     * hold notes in plain text. Desktop: always empty (the host owns its data folder, and the page cannot list it).
+     */
+    function quarantinedKeys() {
+      if (isDesktop) return [];
+      const prefix = `${storageKey}.unreadable-`;
+      const out = [];
+      try {
+        const n = env.localStorage.length;
+        for (let i = 0; i < n && out.length < MAX_QUARANTINED; i++) {
+          const key = env.localStorage.key(i);
+          // Exactly the names quarantine() writes: the prefix and a timestamp, nothing else under this origin.
+          if (typeof key === 'string' && key.startsWith(prefix) && /^\d{1,16}$/.test(key.slice(prefix.length))) out.push(key);
+        }
+      } catch (err) {
+        console.error('storage unavailable', err && err.name);
+        return [];
+      }
+      return out;
+    }
+
+    /** Browser: deletes those copies and returns how many were removed. Desktop: does nothing. */
+    function removeQuarantined() {
+      let removed = 0;
+      for (const key of quarantinedKeys()) {
+        try { env.localStorage.removeItem(key); removed++; } catch (err) { console.error('storage unavailable', err && err.name); }
+      }
+      return removed;
     }
 
     // -------------------------------------------------------------- export
@@ -382,7 +429,7 @@
       flushHandler = typeof fn === 'function' ? fn : null;
     }
 
-    return { isDesktop, maxStateChars, loadState, saveState, removeLegacy, quarantine, setHostTheme, exportFile, onFlushRequest,
+    return { isDesktop, maxStateChars, loadState, saveState, peekState, removeLegacy, quarantine, quarantinedKeys, removeQuarantined, setHostTheme, exportFile, onFlushRequest,
       saveAsFile, openFile, writeFile, readFile, matchesLastWrite, checkFiles, unlinkFile, revealFile, pruneLinks, onOpenRequested,
     };
   }
