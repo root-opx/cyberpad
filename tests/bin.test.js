@@ -44,7 +44,8 @@ test('the bin command is registered in the Note section, shows the count and is 
 
 test('backups, exports and every reader of the notes leave the bin out', () => {
   const backups = [...app.matchAll(/store\.makeBackup\(([^)]*)\)/g)].map((m) => m[1]);
-  assert.deepEqual(backups, ['S.notes', 'S.notes']);
+  assert.deepEqual(backups, ['S.notes, undefined, S.templates'], 'one place builds a backup: the notes and the templates, never the bin');
+  assert.equal(app.split('backupText()').length - 1, 2, 'used by the plain and the encrypted export');
   // S.trash is used in the save path, the delete and undo flow and the bin's own code. Everywhere else it is only
   // loaded, cleared, counted for the command's title, or measured for the total size of images (the bin counts).
   const rest = app

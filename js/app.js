@@ -9,6 +9,7 @@
   const pentest = window.NP.pentest;
   const master = window.NP.master;
   const about = window.NP.about;
+  const templates = window.NP.templates;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -120,6 +121,7 @@
     unlockBusy: false,
     pendingDelete: null,    // the latest deleted note, kept for undo: { note, index, link, blankId, binned, timer, toastEl }
     trash: [],              // the bin: { note, deletedAt }, oldest first (store.validateTrash). Part of the saved state.
+    templates: [],          // the user's templates: { name, desc, text } (templates.validateTemplates). Part of the saved state.
     secretIgnored: new Map(), // note id -> signature of findings the user chose to ignore (memory only)
     secretFindings: [],
     tabEscape: false,
@@ -253,7 +255,7 @@
   }
 
   /** The state's text. `lists` replaces the notes or the bin for this one text (the retry of a save on full storage). */
-  const serializeState = (lists) => store.serialize({ notes: S.notes, settings: S.settings, activeId: S.activeId, trash: S.trash, ...lists });
+  const serializeState = (lists) => store.serialize({ notes: S.notes, settings: S.settings, activeId: S.activeId, trash: S.trash, templates: S.templates, ...lists });
 
   let roomPlan = null;        // what the retry of a save on full storage leaves out (store.planRoom), until that save is over
   let lastSnapChars = 0;      // the length of the state's text at the last save that was tried (at start: of the stored copy)
@@ -475,6 +477,7 @@
     }
     S.notes = state.notes;
     S.trash = state.trash;
+    S.templates = state.templates || [];
     S.settings = state.settings;
     S.activeId = state.activeId;
     saidImagesDropped(state.imagesDropped);
@@ -1254,6 +1257,7 @@
     files.started = false;
     S.notes = [];
     S.trash = []; // the bin goes with the rest of the state: it is in the sealed copy
+    S.templates = []; // and the templates: their text is the user's, and it is in the sealed copy too
     binSeenExpired = new Set();
     S.activeId = null;
     S.settings = store.validateSettings({ theme: S.settings.theme }); // the theme stays: it is on screen and stored outside the vault anyway
@@ -1422,6 +1426,7 @@
   function restoreFromBlob(opened) {
     S.notes = opened.state.notes;
     S.trash = opened.state.trash;
+    S.templates = opened.state.templates || [];
     S.settings = opened.state.settings;
     S.activeId = opened.state.activeId;
     saidImagesDropped(opened.state.imagesDropped);
@@ -5323,13 +5328,18 @@
     const s = ed.selectionStart;
     if (s !== ed.selectionEnd || document.activeElement !== ed) { closeSlash(); return; }
     const v = ed.value;
-    const from = Math.max(0, s - 14);
-    const m = /\/([a-z0-9]{0,12})$/i.exec(v.slice(from, s));
+    const from = Math.max(0, s - 22); // "/" and a name: a template's name has up to 20 characters and may hold hyphens
+    const m = /\/([a-z0-9-]{0,20})$/i.exec(v.slice(from, s));
     if (!m) { closeSlash(); return; }
     const at = from + m.index;
     if (at > 0 && !/\s/.test(v[at - 1])) { closeSlash(); return; }
     const q = m[1].toLowerCase();
-    const items = T.SLASH.filter((c) => c.name.startsWith(q));
+    // The built-in quick inserts first, then the user's templates ("yours"). A template whose name a built-in
+    // has is not listed: the built-in wins, and the Templates dialog says so.
+    const items = [
+      ...T.SLASH.filter((c) => c.name.startsWith(q)),
+      ...S.templates.filter((t) => t.name.startsWith(q) && !SLASH_NAMES.includes(t.name)).map((t) => ({ name: t.name, desc: t.desc || 'Template', mine: true })),
+    ];
     if (!items.length) { closeSlash(); return; }
     const sl = S.slash;
     if (!sl.open || sl.query !== q) sl.idx = 0;
@@ -5341,7 +5351,7 @@
     const sl = S.slash;
     els.slash.replaceChildren(...sl.items.map((c, i) => h('div', {
       class: 'slash-item', role: 'option', 'data-idx': i, 'aria-selected': String(i === sl.idx), id: `slash-${c.name}`,
-    }, h('span', { class: 'name' }, `/${c.name}`), h('span', { class: 'desc' }, c.desc))));
+    }, h('span', { class: 'name' }, `/${c.name}`), h('span', { class: 'desc' }, c.desc), c.mine ? h('span', { class: 'yours' }, 'yours') : null)));
     hideSeltools();
     els.slash.hidden = false;
     els.editor.setAttribute('aria-activedescendant', `slash-${sl.items[sl.idx].name}`);
@@ -5365,6 +5375,7 @@
   }
 
   const slashCtx = () => ({ now: new Date(), uuid: () => crypto.randomUUID() });
+  const SLASH_NAMES = Object.freeze(T.SLASH.map((c) => c.name)); // the built-in quick inserts: no template takes one of these names
 
   /** Inserts a slash expansion. Block templates always start on a line of their own. */
   function insertExpansion(ex, start, end) {
@@ -5402,6 +5413,13 @@
     const sl = S.slash;
     const cmd = sl.items[i];
     if (!cmd) return;
+    if (cmd.mine === true) {
+      const from = sl.start;
+      const to = els.editor.selectionStart;
+      closeSlash();
+      insertTemplate(cmd.name, from, to);
+      return;
+    }
     const ex = expandSlashHere(cmd.name, slashCtx());
     if (!ex) { closeSlash(); return; }
     const start = sl.start;
@@ -5416,6 +5434,172 @@
     }
     insertExpansion(ex, start, end);
     closeSlash();
+  }
+
+  // ------------------------------------------------------------- templates
+  //
+  // The user's own quick inserts (js/core/templates.js). They are part of the saved state, so a master passphrase
+  // covers them, and they are nowhere else: not in localStorage on their own, not in a log, not in a toast beyond
+  // their name. wipePage empties them, and every dialog that shows their text is `sensitive` (any lock closes it).
+
+  /**
+   * Inserts the template `name` over the range (by default the selection). The placeholders are plain replacement;
+   * the note's title is read only when the template asks for it, and never from a note that is not open for editing.
+   * Returns false when there is nothing to insert into or no such template.
+   */
+  function insertTemplate(name, start = els.editor.selectionStart, end = els.editor.selectionEnd) {
+    const note = active();
+    const tpl = templates.find(S.templates, name);
+    if (appLocked() || !isEditable(note) || els.editor.hidden || !tpl) return false;
+    const now = new Date();
+    const ex = templates.expand(tpl.text, {
+      date: T.ymd(now), time: T.hm(now), utc: T.utcStamp(now),
+      title: templates.uses(tpl.text, 'title') ? titleOf(note) : '',
+    });
+    if (els.editor.value.length - (end - start) + ex.text.length + 1 > store.LIMITS.body) {
+      toast('The result would be too long for one note.', 'error');
+      return true;
+    }
+    insertExpansion({ text: ex.text, caret: ex.caret, block: templates.isBlock(tpl) }, start, end);
+    return true;
+  }
+
+  /** The text "Save this note as a template" takes: the selection if there is one, else the whole note. Null when no note is open for editing. */
+  function templateSourceText() {
+    const ed = els.editor;
+    if (!isEditable(active()) || ed.hidden) return null;
+    return ed.selectionStart !== ed.selectionEnd ? ed.value.slice(ed.selectionStart, ed.selectionEnd) : ed.value;
+  }
+
+  /**
+   * The form for a new template or a change to one. `orig` is the template being changed (null for a new one);
+   * `seed` is the text a new one starts with. Resolves true when it was saved.
+   */
+  async function editTemplateDialog(orig, seed = '', fromEncrypted = false) {
+    const gen = M.gen;
+    const name = h('input', { type: 'text', id: 'tpl-name', maxlength: templates.LIMITS.nameMax, autocomplete: 'off' });
+    const desc = h('input', { type: 'text', id: 'tpl-desc', maxlength: templates.LIMITS.desc, autocomplete: 'off' });
+    const text = h('textarea', { id: 'tpl-text', class: 'tpl-text', maxlength: templates.LIMITS.text });
+    for (const el of [name, desc, text]) el.spellcheck = false;
+    name.value = orig ? orig.name : '';
+    desc.value = orig ? orig.desc : '';
+    text.value = orig ? orig.text : seed;
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const saved = await showDialog({
+      title: orig ? `Edit the template /${orig.name}` : 'New template',
+      className: 'wide templates',
+      sensitive: true, // it holds text of the user's, possibly taken from an encrypted note: any lock closes and empties it
+      initialFocus: '#tpl-name',
+      body: [
+        fromEncrypted ? h('p', { class: 'tpl-warn' }, masterOn()
+          ? 'This text comes from an encrypted note. A template is not under that note’s passphrase: it is stored with your notes, under the master passphrase only.'
+          : `This text comes from an encrypted note. A template is not encrypted: it is stored with your notes as plain text ${where()}, unless you set a master passphrase.`) : null,
+        h('label', { class: 'field' }, h('span', null, `Name (${templates.LIMITS.nameMin} to ${templates.LIMITS.nameMax} characters: lower-case letters, digits and hyphens, starting with a letter). You type it after a slash.`), name),
+        h('label', { class: 'field' }, h('span', null, `Description (optional, up to ${templates.LIMITS.desc} characters)`), desc),
+        h('label', { class: 'field' }, h('span', null, `Text (up to ${templates.LIMITS.text.toLocaleString('en-US')} characters)`), text),
+        h('p', null, 'Replaced when the template is inserted: {{date}}, {{time}}, {{utc}}, {{title}} (the note’s title) and {{cursor}} (where the cursor lands; the first one counts). Anything else in double braces stays as written.'),
+        err,
+      ],
+      actions: [
+        { label: 'Cancel', value: null },
+        { label: orig ? 'Save changes' : 'Save template', submit: true, className: 'btn-primary' },
+      ],
+      onSubmit: () => {
+        // A textarea hands its text over with plain line ends; nothing else about it is changed before it is checked.
+        const candidate = { name: name.value, desc: desc.value, text: text.value };
+        const others = S.templates.filter((t) => t !== orig).map((t) => t.name);
+        const why = templates.problem(candidate, { reserved: SLASH_NAMES, taken: others, full: !orig && S.templates.length >= templates.LIMITS.count });
+        if (why) { err.textContent = why; return undefined; }
+        return templates.validateTemplate(candidate) || undefined;
+      },
+    });
+    if (!saved || gen !== M.gen || appLocked()) return false;
+    const at = orig ? S.templates.indexOf(orig) : -1;
+    if (orig && at < 0) return false; // it was removed meanwhile
+    if (!orig && S.templates.length >= templates.LIMITS.count) return false;
+    if (S.templates.some((t, i) => i !== at && t.name === saved.name)) return false;
+    S.templates = at >= 0 ? S.templates.map((t, i) => (i === at ? saved : t)) : [...S.templates, saved];
+    persistNow();
+    toast(orig ? `Template /${saved.name} saved.` : `Template /${saved.name} added. Type /${saved.name} in a Markdown note to insert it.`);
+    return true;
+  }
+
+  const TEMPLATE_ROUNDS = 200; // the dialog opens again after each change; bounded, like every loop here
+
+  /** Templates…: the list, each with Insert, Edit and Delete, plus New template and Save this note as a template. */
+  async function templatesDialog() {
+    for (let round = 0; round < TEMPLATE_ROUNDS; round++) {
+      if (appLocked()) return;
+      const gen = M.gen;
+      let picked = null; // { op, name }
+      const pick = (op, name = null) => {
+        if (appLocked()) return;
+        picked = { op, name };
+        if (finishCurrentDialog) finishCurrentDialog('row');
+      };
+      const button = (label, cls, op, name) => {
+        const b = h('button', { type: 'button', class: cls }, label);
+        b.addEventListener('click', () => pick(op, name));
+        return b;
+      };
+      const canInsert = isEditable(active()) && !els.editor.hidden;
+      const full = S.templates.length >= templates.LIMITS.count;
+      const list = h('ul', { class: 'tpl-list' });
+      for (const t of S.templates) {
+        const shadowed = SLASH_NAMES.includes(t.name);
+        const insert = button('Insert', 'btn tpl-insert', 'insert', t.name);
+        insert.disabled = !canInsert;
+        list.append(h('li', { class: 'tpl-row' },
+          h('span', { class: 'tpl-name' }, `/${t.name}`),
+          h('span', { class: 'tpl-meta' }, `${t.desc ? `${t.desc}. ` : ''}${plural(t.text.length, 'character')}.${shadowed ? ' A built-in quick insert has this name now: rename the template to type it after a slash.' : ''}`),
+          insert, button('Edit', 'btn tpl-edit', 'edit', t.name), button('Delete', 'btn-danger tpl-delete', 'delete', t.name)));
+      }
+      const add = button('New template', 'btn', 'new');
+      const fromNote = button('Save this note as a template', 'btn', 'from-note');
+      add.disabled = full;
+      fromNote.disabled = full || !canInsert;
+      const res = await showDialog({
+        title: 'Templates',
+        className: 'wide templates',
+        sensitive: true, // the names and descriptions are the user's: any lock closes and empties it
+        initialFocus: '.modal-actions .btn-primary',
+        body: [
+          h('p', null, `Your own quick inserts: type /name at the start of a word in a Markdown note, or run "Template: name" from the command palette. They are stored with your notes and go into backups. ${S.templates.length} of ${templates.LIMITS.count} used.`),
+          S.templates.length ? list : h('p', { class: 'tpl-empty' }, 'No templates yet.'),
+          h('div', { class: 'tpl-new' }, add, fromNote),
+          h('p', { class: 'muted' }, '"Save this note as a template" takes the selection if there is one, else the whole note.'),
+        ],
+        actions: [{ label: 'Close', value: null, className: 'btn-primary' }],
+      });
+      if (res !== 'row' || !picked || gen !== M.gen || appLocked()) return;
+      const { op, name } = picked;
+      const tpl = name === null ? null : templates.find(S.templates, name);
+      if (op === 'insert') { insertTemplate(name); return; }
+      if (op === 'new') { await editTemplateDialog(null); continue; }
+      if (op === 'from-note') {
+        const note = active();
+        const source = templateSourceText();
+        if (source === null) continue;
+        if (!source) { toast('There is no text to make a template from.', 'error'); continue; }
+        if (source.length > templates.LIMITS.text) {
+          toast(`That text is ${source.length.toLocaleString('en-US')} characters long. A template holds up to ${templates.LIMITS.text.toLocaleString('en-US')}: select a shorter part.`, 'error');
+          continue;
+        }
+        await editTemplateDialog(null, source, !!(note && note.cipher));
+        continue;
+      }
+      if (!tpl) continue;
+      if (op === 'edit') { await editTemplateDialog(tpl); continue; }
+      if (op === 'delete') {
+        const ok = await confirmDialog(`Delete the template /${tpl.name}?`, 'Its text is removed from CyberPad. Notes it was inserted into keep their text. This cannot be undone.', 'Delete template', true);
+        if (gen !== M.gen || appLocked()) return;
+        if (ok && S.templates.includes(tpl)) {
+          S.templates = S.templates.filter((t) => t !== tpl);
+          persistNow();
+          toast(`Template /${tpl.name} deleted.`);
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------- find/replace
@@ -5610,6 +5794,8 @@
       C('Insert', 'Insert time', () => insertText(T.hm(new Date())), '/time', editable),
       C('Insert', 'Insert table', () => insertText(T.expandSlash('table', {}).text), '/table', editable),
       C('Insert', 'Insert image…', () => insertImageCommand(), null, editable),
+      C('Insert', 'Templates…', () => templatesDialog()),
+      ...S.templates.map((t) => C('Templates', `Template: ${t.name}`, () => insertTemplate(t.name), SLASH_NAMES.includes(t.name) ? null : `/${t.name}`, editable)),
       C('Templates', 'Insert pentest finding', () => insertSlash('finding'), '/finding', editable),
       C('Templates', 'Insert IOC table', () => insertSlash('ioc'), '/ioc', editable),
       C('Templates', 'Insert incident timeline (UTC)', () => insertSlash('timeline'), '/timeline', editable),
@@ -7976,6 +8162,9 @@
     if (printForced) { printForced = false; if (!paneLayout().preview) renderPreview(); }
   }
 
+  /** The text of a backup: the notes and the user's templates. Never the bin, never the settings. */
+  const backupText = () => store.makeBackup(S.notes, undefined, S.templates);
+
   async function exportBackup() {
     if (masterOn()) {
       const ok = await confirmDialog('Export a backup in plain text?',
@@ -7986,8 +8175,8 @@
     const gen = M.gen;
     await flushSeals();
     if (gen !== M.gen || appLocked()) return; // locked while the last notes were being sealed: nothing is exported
-    const saved = await exportOut('backup', `cyberpad-backup-${T.ymd(new Date())}.json`, store.makeBackup(S.notes), 'application/json;charset=utf-8');
-    if (saved) toast(`Saved ${saved}. Backup of ${plural(S.notes.length, 'note')} exported. Encrypted notes stay encrypted, the rest is plain text. Use "Export encrypted backup" to protect all of it.`);
+    const saved = await exportOut('backup', `cyberpad-backup-${T.ymd(new Date())}.json`, backupText(), 'application/json;charset=utf-8');
+    if (saved) toast(`Saved ${saved}. Backup of ${plural(S.notes.length, 'note')}${S.templates.length ? ` and ${plural(S.templates.length, 'template')}` : ''} exported. Encrypted notes stay encrypted, the rest is plain text. Use "Export encrypted backup" to protect all of it.`);
   }
 
   async function exportEncryptedBackup() {
@@ -8017,7 +8206,7 @@
         try {
           const keyInfo = await vault.createKey(fields.pass1.value);
           if (gen !== M.gen || appLocked()) return null; // the notes are gone from the page: an empty backup is not made
-          const text = store.makeEncryptedBackup(await vault.seal(keyInfo, store.makeBackup(S.notes), 'backup'));
+          const text = store.makeEncryptedBackup(await vault.seal(keyInfo, backupText(), 'backup'));
           if (gen !== M.gen || appLocked()) return null;
           if (text.length > store.LIMITS.backupBytes) {
             err.textContent = 'This backup would be larger than the 50 MB import limit, so it could not be restored. Nothing was exported.';
@@ -8104,6 +8293,7 @@
     let lastId = null;
     let count = 0;
     let textNotes = 0;
+    let templatesAdded = 0;
     for (const file of files.slice(0, 20)) {
       try {
         const ext = store.checkImportFile(file.name, file.size);
@@ -8112,7 +8302,7 @@
         const type = store.fileTypeOf(ext);
         if (ext === 'json') {
           // Resolves false when the page was locked or cleared while the backup's images were being re-encoded.
-          const mergeIn = async (all, invalid) => {
+          const mergeIn = async (all, invalid, theirTemplates) => {
             // The backup's images were validated like stored ones. That is not enough to keep them: each image of
             // a plain note is decoded and encoded again, as an added image is (reencodeImported).
             const pictures = all.reduce((sum, n) => sum + (n.cipher ? 0 : imagesOf(n).length), 0);
@@ -8127,7 +8317,12 @@
             count += merged.added;
             if (merged.added) lastId = S.notes[S.notes.length - 1].id;
             const lost = invalid + checked.failed + fitted.dropped;
+            // The backup's templates join the ones held: a name that exists already (or that a built-in has) is skipped and counted.
+            const tm = templates.merge(S.templates, theirTemplates, SLASH_NAMES);
+            if (tm.added) { S.templates = tm.templates; templatesAdded += tm.added; }
             toast(`Imported ${merged.added} note${merged.added === 1 ? '' : 's'} from ${file.name}${merged.skipped ? `; ${merged.skipped} skipped because the note limit was reached` : ''}.`
+              + (tm.added ? ` ${plural(tm.added, 'template')} added.` : '')
+              + (tm.skipped ? ` ${plural(tm.skipped, 'template')} skipped (a template or a quick insert with that name exists already, or the limit of ${templates.LIMITS.count} was reached).` : '')
               + (checked.kept ? ` ${plural(checked.kept, 'picture')} checked and re-encoded.` : '')
               + (checked.pending ? ` ${plural(checked.pending, 'picture')} of encrypted notes will be checked when the note is first unlocked, and ${checked.pending === 1 ? 'is' : 'are'} not shown before that.` : '')
               + (lost ? ` ${plural(lost, 'picture')} could not be kept (damaged, not a plain PNG or JPEG, or over the limits for images) and ${lost === 1 ? 'was' : 'were'} left out.` : ''), lost ? 'error' : 'info');
@@ -8146,7 +8341,7 @@
               if (!(err instanceof store.StoreError)) throw err;
               throw new store.StoreError('The backup decrypted, but its contents are not a valid CyberPad backup.');
             }
-            if (!(await mergeIn(incoming, stats.dropped))) return;
+            if (!(await mergeIn(incoming, stats.dropped, stats.templates))) return;
             continue;
           }
           let parsed = null;
@@ -8160,7 +8355,7 @@
             // Any other JSON (or text that does not parse) is an ordinary file: it becomes a JSON note below.
           }
           if (parsed) {
-            if (!(await mergeIn(parsed, stats.dropped))) return;
+            if (!(await mergeIn(parsed, stats.dropped, stats.templates))) return;
             continue;
           }
         }
@@ -8177,7 +8372,7 @@
         toast(`${file.name}: ${err.message}`, 'error');
       }
     }
-    if (!count || gone()) return;
+    if ((!count && !templatesAdded) || gone()) return;
     persistNow();
     S.meta.clear();
     renderAll();

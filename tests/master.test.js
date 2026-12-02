@@ -644,7 +644,7 @@ test('a lock that cannot save: the envelope object is kept and the page cleared;
 
   const wipe = slice(app, 'function wipePage() {', 'function blockWindow(mode) {');
   for (const cleared of ['M.gen += 1;', 'S.notes = [];', 'S.activeId = null;', 'S.keys.clear();', 'S.plain.clear();', 'S.meta.clear();', "els.editor.value = '';", 'clearHl();', 'clearMirror();',
-    'els.preview', 'els.noteList', 'els.tagList', 'els.toasts', 'els.modal', 'els.paletteList', 'els.search', 'els.findInput', "document.title = 'CyberPad';", 'forgetFileState(n.id)', 'S.pendingDelete = null;', 'S.trash = [];']) {
+    'els.preview', 'els.noteList', 'els.tagList', 'els.toasts', 'els.modal', 'els.paletteList', 'els.search', 'els.findInput', "document.title = 'CyberPad';", 'forgetFileState(n.id)', 'S.pendingDelete = null;', 'S.trash = [];', 'S.templates = [];']) {
     assert.ok(wipe.includes(cleared), `${cleared} is cleared`);
   }
   const blob = slice(app, 'async function writeLockedBlob() {', 'function restoreFromBlob(opened) {');
@@ -672,7 +672,7 @@ test('while locking, locked or held nothing is rendered, announced, titled, open
   // Flows that wait on something re-check after the wait: the page may have been cleared meanwhile.
   const imp = slice(app, 'async function importFiles(files) {', '  // ----');
   assert.equal(imp.split('if (gone()) return;').length - 1, 2);
-  assert.match(imp, /if \(!count \|\| gone\(\)\) return;/);
+  assert.match(imp, /if \(\(!count && !templatesAdded\) \|\| gone\(\)\) return;/);
   const unlock = slice(app, 'async function onUnlockSubmit(e) {', '// ------------------------------------------------------ master passphrase');
   assert.ok(unlock.indexOf('if (gen !== M.gen || appLocked() || noteById(note.id) !== note)') < unlock.indexOf('S.keys.set(note.id, keyInfo);'), 'a note unlock in flight restores no key or text after the page was cleared');
   const seal = slice(app, 'async function sealWithNewPassphrase(', 'async function encryptActive()');
@@ -812,7 +812,7 @@ test('set, change and remove: one place makes master keys, the current passphras
   const set = slice(app, 'async function setMasterPassphrase() {', 'async function changeMasterPassphrase() {');
   assert.ok(set.indexOf('store.fitsSealed(') < set.indexOf('showDialog({'), 'refused up front when the notes would not fit once sealed');
   const exp = slice(app, 'async function exportBackup() {', 'async function exportEncryptedBackup() {');
-  assert.ok(exp.indexOf('if (masterOn())') < exp.indexOf('store.makeBackup('), 'the plain backup asks first when a master passphrase is set');
+  assert.ok(exp.indexOf('if (masterOn())') > 0 && exp.indexOf('if (masterOn())') < exp.indexOf('backupText()'), 'the plain backup asks first when a master passphrase is set');
 });
 
 test('"Saved" only after the copy is written: a save in flight counts as pending', () => {

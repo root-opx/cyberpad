@@ -6,15 +6,15 @@
 (function (root, factory) {
   'use strict';
   const deps = typeof module === 'object' && module.exports
-    ? { images: require('./images.js') }
-    : { images: root.NP.images };
+    ? { images: require('./images.js'), templates: require('./templates.js') }
+    : { images: root.NP.images, templates: root.NP.templates };
   const mod = factory(deps);
   if (typeof module === 'object' && module.exports) module.exports = mod;
   else (root.NP = root.NP || {}).store = mod;
 })(typeof self !== 'undefined' ? self : this, function (deps) {
   'use strict';
 
-  const { images } = deps;
+  const { images, templates: tpl } = deps;
 
   const STORAGE_KEY = 'cyberpad.v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['neonpad.v1']); // migrated on first load
@@ -679,6 +679,10 @@
     // How many images of the notes could not be kept (not valid, over 200 in a note, past the total): a number
     // only, and only when there is something to say, so a state that loses nothing reads exactly as before.
     if (dropped > 0) state.imagesDropped = dropped;
+    // The user's templates: each validated on its own (js/core/templates.js). Only when there are some, so a state
+    // without templates reads exactly as before.
+    const templates = hasOwn(raw, 'templates') ? tpl.validateTemplates(raw.templates) : [];
+    if (templates.length) state.templates = templates;
     return state;
   }
 
@@ -874,12 +878,17 @@
     return { state: emptyState(), source: 'none', unreadable };
   }
 
-  /** The text of a state. `trash` (the bin) is written only when it holds something, so a state without one is unchanged. */
-  function serialize({ notes, settings, activeId, trash }) {
+  /**
+   * The text of a state. `trash` (the bin) and `templates` are written only when they hold something, so a state
+   * without them is unchanged.
+   */
+  function serialize({ notes, settings, activeId, trash, templates }) {
     const out = { v: SCHEMA, activeId, settings, notes: notes.map(storedNote) };
     if (Array.isArray(trash) && trash.length) {
       out.trash = capTrash(trash).map(storedTrashEntry); // never more than the limit, whatever the caller holds
     }
+    const kept = tpl.validateTemplates(templates); // only valid ones, never more than the limit
+    if (kept.length) out.templates = kept;
     return JSON.stringify(out);
   }
 
@@ -899,7 +908,9 @@
     return [...history, { t: now, body: prevBody }].slice(-LIMITS.history);
   }
 
-  function makeBackup(notes, now = Date.now()) {
+  /** `templates` (the user's templates) join the backup only when there are some: a backup without them is unchanged. */
+  function makeBackup(notes, now = Date.now(), templates = null) {
+    const kept = tpl.validateTemplates(templates);
     return JSON.stringify({
       app: BACKUP_APP,
       v: SCHEMA,
@@ -917,10 +928,14 @@
         if (imgs.length && n.cipher && n.imagesPending === true) out.imagesPending = true;
         return out;
       }),
+      ...(kept.length ? { templates: kept } : {}),
     }, null, 2);
   }
 
-  /** `stats`, when given, gets `dropped`: how many images of the backup's notes were not valid or over the limits. */
+  /**
+   * `stats`, when given, gets `dropped`: how many images of the backup's notes were not valid or over the limits,
+   * and `templates`: the backup's templates, validated (an empty list when it has none).
+   */
   function parseBackup(text, now = Date.now(), stats = null) {
     let raw;
     try { raw = JSON.parse(text); } catch (err) {
@@ -934,7 +949,10 @@
     const count = { dropped: 0 };
     const notes = validateNotes(raw.notes, now, count).map((n) => ({ ...n, file: null }));
     count.dropped += capImages(notes, []); // a backup on its own never holds more images than the total limit
-    if (isObj(stats)) stats.dropped = count.dropped;
+    if (isObj(stats)) {
+      stats.dropped = count.dropped;
+      stats.templates = hasOwn(raw, 'templates') ? tpl.validateTemplates(raw.templates) : [];
+    }
     return notes;
   }
 
