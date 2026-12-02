@@ -180,7 +180,7 @@ test('the ruler uses the editor\'s padding, draws its ticks with a background in
 });
 
 test('the ruler\'s markup is static: a decorative scale, a measuring probe and one slider handle', () => {
-  const start = html.indexOf('<div class="ruler" id="ruler">');
+  const start = html.indexOf('<div class="ruler" id="ruler" hidden>');
   assert.ok(start > html.indexOf('id="gutter-mirror"') && start < html.indexOf('id="lockscreen"'), 'inside the editor pane');
   const block = html.slice(start, html.indexOf('<div class="lockscreen"'));
   assert.match(block, /<div class="ruler-handle" id="ruler-handle" role="slider" tabindex="0" aria-label="Text width" aria-orientation="horizontal" aria-valuemin="60" aria-valuemax="240" aria-valuenow="74" aria-valuetext="74 characters" title="[^"<>]*"><\/div>/);
@@ -212,4 +212,14 @@ test('the README describes the setting, the ruler and their manual checks, and a
   assert.ok(readme.includes('Normal (74), Wide (100), Extra wide (130) and Full width'));
   assert.ok(readme.includes('**Custom (N characters)**'));
   assert.ok(readme.includes('- Text width and ruler:'));
+});
+
+test('the ruler markup starts hidden, and only the script shows it', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'js', 'app.js'), 'utf8');
+  // An older cached stylesheet or script next to the new page must not leave a bare, unstyled ruler on screen.
+  assert.match(html, /<div class="ruler" id="ruler" hidden>/);
+  assert.match(app, /els\.ruler\.hidden = !show;/);
 });

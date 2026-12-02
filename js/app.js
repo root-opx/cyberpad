@@ -1872,6 +1872,8 @@
   function syncRuler() {
     const show = S.settings.ruler === true && !appLocked() && !els.editor.hidden;
     if (!show) cancelRulerDrag();
+    // The markup starts hidden, so a page whose stylesheet or script is an older cached copy never shows a bare ruler.
+    els.ruler.hidden = !show;
     if (els.editorPane.classList.contains('has-ruler') === show) return false;
     els.editorPane.classList.toggle('has-ruler', show);
     return true;
