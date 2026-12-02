@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark">
   <title>CyberPad</title>
@@ -111,6 +111,20 @@
           <article id="preview" class="preview"></article>
           <nav id="backlinks" class="backlinks" aria-label="Notes that link here"></nav>
         </section>
+        <section class="pane pane-ref" id="ref-pane" aria-label="Reference note" hidden>
+          <header class="ref-head">
+            <h2 class="ref-title" id="ref-title"></h2>
+            <div class="ref-actions">
+              <button type="button" class="chip" id="ref-source" aria-pressed="false" title="Show the plain text of the note">Source</button>
+              <button type="button" class="chip" id="ref-swap" title="Edit this note and show the other one here">Swap</button>
+              <button type="button" class="chip" id="ref-change" title="Show another note here">Change…</button>
+              <button type="button" class="chip" id="ref-close" title="Close the reference note (Esc)">Close</button>
+            </div>
+          </header>
+          <div class="ref-scroll" id="ref-scroll" tabindex="0" role="group" aria-labelledby="ref-title">
+            <article id="ref-body" class="preview ref-body"></article>
+          </div>
+        </section>
       </div>
     </main>
 
@@ -172,7 +186,7 @@
   </div>
 
   <div id="dropzone" class="dropzone" hidden>
-    <p>Drop a text, code or backup .json file to import it</p>
+    <p>Drop a text, code or backup .json file to import it, or a picture on the editor to add it to the note</p>
   </div>
 
   <input type="file" id="file-input" accept=".txt,.md,.markdown,.py,.pyw,.js,.mjs,.cjs,.jsx,.ts,.tsx,.sh,.bash,.zsh,.ps1,.psm1,.psd1,.bat,.cmd,.c,.h,.cpp,.cc,.cxx,.hpp,.cs,.java,.go,.rs,.rb,.php,.lua,.pl,.sql,.html,.htm,.xml,.xsd,.xsl,.svg,.css,.scss,.json,.jsonl,.yaml,.yml,.toml,.ini,.cfg,.conf,.properties,.env,.log,.csv,.tsv,.diff,.patch,.nfo,.lst,.rules,.yar,.yara,.nse,.asm,.s,.tex,.rst,.gitignore" hidden>
@@ -185,14 +199,19 @@
   <script src="js/core/highlight.js"></script>
   <script src="js/core/ctf.js"></script>
   <script src="js/core/vault.js"></script>
+  <script src="js/core/images.js"></script>
   <script src="js/core/store.js"></script>
   <script src="js/core/savequeue.js"></script>
   <script src="js/core/master.js"></script>
   <script src="js/core/filelink.js"></script>
   <script src="js/core/secops.js"></script>
+  <script src="js/core/cvss4data.js"></script>
+  <script src="js/core/cvss4.js"></script>
   <script src="js/core/cvss.js"></script>
   <script src="js/core/pentest.js"></script>
   <script src="js/core/netcalc.js"></script>
+  <script src="js/core/refpane.js"></script>
+  <script src="js/core/hexview.js"></script>
   <script src="js/ui/dom.js"></script>
   <script src="js/ui/render.js"></script>
   <script src="js/ui/caret.js"></script>

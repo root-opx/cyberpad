@@ -5,11 +5,16 @@
  */
 (function (root, factory) {
   'use strict';
-  const mod = factory();
+  const deps = typeof module === 'object' && module.exports
+    ? { images: require('./images.js') }
+    : { images: root.NP.images };
+  const mod = factory(deps);
   if (typeof module === 'object' && module.exports) module.exports = mod;
   else (root.NP = root.NP || {}).store = mod;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (deps) {
   'use strict';
+
+  const { images } = deps;
 
   const STORAGE_KEY = 'cyberpad.v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['neonpad.v1']); // migrated on first load
@@ -27,6 +32,10 @@
     folderName: 40,
     folders: 100,
     vaultChars: 64 * 1024 * 1024, // the stored text of a vault envelope (the desktop's own limit for notes.json)
+    trash: 200,                             // notes in the bin
+    trashMs: 30 * 24 * 60 * 60 * 1000,      // how long a note stays in the bin, at least
+    trashFutureMs: 24 * 60 * 60 * 1000,     // a time further ahead than this means the clock is wrong: no purge
+    trashWarmupMs: 10 * 60 * 1000,          // no purge before the app has run this long
   });
 
   // The whole stored state under a master passphrase is one envelope with this `app` value.
@@ -203,7 +212,60 @@
     return typeof v === 'string' && LANGS.includes(v) ? v : '';
   }
 
-  function validateNote(n, now = Date.now()) {
+  /**
+   * An image of an encrypted note as it is stored: exactly { id, cipher }, the cipher an envelope with exactly its
+   * six fields and a ciphertext no longer than the largest image gives. Null otherwise; nothing is repaired.
+   */
+  function validateSealedImage(raw) {
+    if (!isObj(raw) || Object.keys(raw).length !== 2 || !hasOwn(raw, 'id') || !hasOwn(raw, 'cipher')) return null;
+    if (!images.isId(raw.id) || !isObj(raw.cipher) || Object.keys(raw.cipher).length !== ENVELOPE_FIELDS) return null;
+    const cipher = validateEnvelope(raw.cipher, images.CIPHER_DATA_MAX);
+    return cipher ? { id: raw.id, cipher } : null;
+  }
+
+  /**
+   * The images of a note: a new list of the valid entries, at most images.LIMITS.perNote. A plain note holds
+   * { id, mime, w, h, data } (images.validateEntry), an encrypted one { id, cipher }: an entry of the other kind
+   * is dropped, so plain image data never sits next to ciphertext. A bad entry, or a second one with the same id,
+   * is dropped and the note stays; nothing is repaired. `stats`, when given, counts what was dropped
+   * (`stats.dropped`), so the page can say once that pictures could not be kept.
+   */
+  function validateImages(list, encrypted, stats) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list.slice(0, images.LIMITS.perNote * 5)) {
+      if (out.length >= images.LIMITS.perNote) break;
+      const e = encrypted ? validateSealedImage(raw) : images.validateEntry(raw);
+      if (!e || seen.has(e.id)) continue;
+      seen.add(e.id);
+      out.push(e);
+    }
+    if (isObj(stats) && list.length > out.length) stats.dropped = (Number.isSafeInteger(stats.dropped) ? stats.dropped : 0) + (list.length - out.length);
+    return out;
+  }
+
+  /**
+   * The total limit for images over the notes and the bin: the notes changed last keep theirs first, then the
+   * bin, newest first. Images past the total are dropped from the notes given (see images.capTotal). Returns how
+   * many were dropped.
+   */
+  function capImages(notes, trash) {
+    const order = [
+      ...notes.filter((n) => n.images).sort((a, b) => b.updated - a.updated),
+      ...trash.filter((e) => e.note.images).sort((a, b) => b.deletedAt - a.deletedAt).map((e) => e.note),
+    ];
+    if (!order.length) return 0;
+    const capped = images.capTotal(order.map((n) => n.images));
+    if (!capped.dropped) return 0;
+    order.forEach((n, i) => {
+      if (capped.lists[i].length) n.images = capped.lists[i];
+      else delete n.images;
+    });
+    return capped.dropped;
+  }
+
+  function validateNote(n, now = Date.now(), stats = null) {
     if (!isObj(n) || !isId(n.id)) return null;
     let cipher = null;
     if (n.cipher != null) {
@@ -214,7 +276,8 @@
     if (body.length > LIMITS.body) return null;
     const created = isTime(n.created) ? n.created : now;
     const updated = isTime(n.updated) ? n.updated : created;
-    return {
+    const imgs = validateImages(n.images, cipher !== null, stats);
+    const note = {
       id: n.id,
       body: cipher ? '' : body,           // never keep plaintext next to ciphertext
       cipher,
@@ -226,16 +289,21 @@
       folder: cleanFolder(n.folder),
       lang: cleanLang(n.lang),
     };
+    if (imgs.length) note.images = imgs; // a note without images has no such field, as before images existed
+    // The images of an encrypted note that came from a backup have not been re-encoded yet (that needs the note's
+    // key): exactly `true`, and only on an encrypted note that has images. Anything else is no flag.
+    if (imgs.length && cipher !== null && n.imagesPending === true) note.imagesPending = true;
+    return note;
   }
 
-  function validateNotes(list, now) {
+  function validateNotes(list, now, stats = null) {
     if (!Array.isArray(list)) return [];
     const seen = new Set();
     const links = new Set();
     const folders = new Set();
     const out = [];
     for (const raw of list.slice(0, LIMITS.notes)) {
-      const n = validateNote(raw, now);
+      const n = validateNote(raw, now, stats);
       if (!n || seen.has(n.id)) continue;
       seen.add(n.id);
       // One file, one note: only the first note holding a link id keeps it.
@@ -251,6 +319,220 @@
       out.push(n);
     }
     return out;
+  }
+
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  const oldestFirst = (trash) => [...trash].sort((a, b) => a.deletedAt - b.deletedAt);
+
+  const NOTE_FIELDS = Object.freeze(['id', 'body', 'cipher', 'pinned', 'created', 'updated', 'history', 'file', 'folder', 'lang']);
+  const ENVELOPE_FIELDS = 6; // v, kdf, iter, salt, iv, data
+
+  /**
+   * A note of the bin, or null. Stricter than validateNote, which fills in or cleans some fields of a stored note:
+   * here the note must already be exactly what CyberPad writes. Every field is present as an own field and of the
+   * right type, nothing has to be cut, cleaned or defaulted, there is no file link, and an encrypted note carries no
+   * text and no history. A note that would need any repair is refused.
+   */
+  function validateTrashNote(raw, now) {
+    if (!isObj(raw)) return null;
+    for (const k of NOTE_FIELDS) if (!hasOwn(raw, k)) return null;
+    const n = validateNote(raw, now);
+    if (!n) return null;
+    if (raw.cipher !== null && (n.cipher === null || Object.keys(raw.cipher).length !== ENVELOPE_FIELDS)) return null;
+    if (typeof raw.body !== 'string' || raw.body !== n.body) return null;
+    if (typeof raw.pinned !== 'boolean') return null;
+    if (!isTime(raw.created) || !isTime(raw.updated)) return null;
+    if (!Array.isArray(raw.history) || raw.history.length !== n.history.length) return null;
+    if (raw.file !== null) return null;
+    if (raw.folder !== n.folder || raw.lang !== n.lang) return null;
+    // Images: the field is absent, or a list of at least one entry of which every one is valid as it is.
+    if (hasOwn(raw, 'images')) {
+      if (!Array.isArray(raw.images) || !raw.images.length || !n.images || n.images.length !== raw.images.length) return null;
+    }
+    // The mark of images not yet re-encoded: absent, or exactly `true` on an encrypted note with images.
+    if (hasOwn(raw, 'imagesPending') && (raw.imagesPending !== true || n.imagesPending !== true)) return null;
+    return n;
+  }
+
+  /**
+   * The bin: a list of exactly { note, deletedAt }, oldest first. `note` passes validateTrashNote and `deletedAt` is
+   * a time. An entry with anything wrong is dropped, never repaired; so is a second entry with the same note id.
+   * At most LIMITS.trash entries, the newest ones. No entry is dropped here for its age or for a time in the
+   * future: the clock of this computer may be wrong, and age is decided by purgeStep while the app runs.
+   */
+  function validateTrash(list, now = Date.now()) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list.slice(0, LIMITS.trash * 5)) {
+      if (!isObj(raw) || !hasOwn(raw, 'note') || !hasOwn(raw, 'deletedAt')) continue;
+      if (!isTime(raw.deletedAt)) continue;
+      const note = validateTrashNote(raw.note, now);
+      if (!note || seen.has(note.id)) continue;
+      seen.add(note.id);
+      out.push({ note, deletedAt: raw.deletedAt });
+    }
+    return capTrash(out);
+  }
+
+  /**
+   * The images of a note as they are stored, always rebuilt here. An encrypted note writes { id, cipher } and
+   * nothing else, whatever its entries hold in memory; a plain note writes { id, mime, w, h, data }. An entry of
+   * the wrong kind is left out, so plain image data is never written for an encrypted note.
+   */
+  function storedImages(n) {
+    const list = Array.isArray(n.images) ? n.images : [];
+    if (n.cipher) return list.filter((e) => isObj(e) && isObj(e.cipher) && !hasOwn(e, 'data')).map((e) => ({ id: e.id, cipher: e.cipher }));
+    return list.filter((e) => isObj(e) && typeof e.data === 'string' && !hasOwn(e, 'cipher'))
+      .map((e) => ({ id: e.id, mime: e.mime, w: e.w, h: e.h, data: e.data }));
+  }
+
+  /**
+   * A note as it is stored. An encrypted note never carries plain text, history or plain image data. `images` is
+   * written only when the note has some, so a note without images is stored exactly as before images existed.
+   */
+  function storedNote(n) {
+    const imgs = storedImages(n);
+    const out = {
+      id: n.id,
+      body: n.cipher ? '' : n.body,
+      cipher: n.cipher,
+      pinned: n.pinned,
+      created: n.created,
+      updated: n.updated,
+      history: n.cipher ? [] : n.history,
+      file: n.file || null,
+      folder: n.folder || '',
+      lang: cleanLang(n.lang),
+    };
+    if (imgs.length) out.images = imgs;
+    if (imgs.length && n.cipher && n.imagesPending === true) out.imagesPending = true;
+    return out;
+  }
+
+  /** A bin entry as it is stored: the note as stored, never with a file link. */
+  const storedTrashEntry = (e) => ({ note: { ...storedNote(e.note), file: null }, deletedAt: e.deletedAt });
+
+  /**
+   * The bin with `note` added as deleted at `now`: a new list, oldest first. The bin holds a copy of the note as it
+   * is stored (an encrypted note: ciphertext only), without its file link. An entry with the same id is replaced.
+   * The list is not cut to LIMITS.trash here: the delete can still be undone, so the oldest entry goes only when it
+   * is final (capTrash). What is written never holds more than the limit (serialize).
+   */
+  function addToTrash(trash, note, now = Date.now()) {
+    const rest = (Array.isArray(trash) ? trash : []).filter((e) => e.note.id !== note.id);
+    const copy = { ...storedNote(note), file: null };
+    copy.history = copy.history.map((s) => ({ t: s.t, body: s.body }));
+    return oldestFirst([...rest, { note: copy, deletedAt: now }]);
+  }
+
+  /** The newest LIMITS.trash entries of the bin, oldest first: a new list. */
+  function capTrash(trash) {
+    return oldestFirst(Array.isArray(trash) ? trash : []).slice(-LIMITS.trash);
+  }
+
+  /** The whole days a bin entry has left at `now`, for display: 0 to 30. A time in the future counts as just deleted. */
+  function trashDaysLeft(deletedAt, now) {
+    const age = Math.max(0, now - deletedAt);
+    const days = Math.ceil((LIMITS.trashMs - age) / (24 * 60 * 60 * 1000));
+    return Number.isFinite(days) ? Math.max(0, days) : 0;
+  }
+
+  /** True when a note or a bin entry carries a time more than a day ahead of `now`: the clock was set back, or is wrong. */
+  function clockLooksWrong(notes, trash, now) {
+    if (!isTime(now)) return true;
+    const limit = now + LIMITS.trashFutureMs;
+    for (const e of Array.isArray(trash) ? trash : []) if (e.deletedAt > limit) return true;
+    for (const n of Array.isArray(notes) ? notes : []) if (n.created > limit || n.updated > limit) return true;
+    return false;
+  }
+
+  /**
+   * One check of the bin for notes whose time is up, made once an hour while the app runs. Careful with the clock,
+   * because a wrong one must not empty the bin:
+   *   - nothing is removed before the app has run for LIMITS.trashWarmupMs (`runningMs`, from a clock that cannot jump);
+   *   - nothing is removed while the clock looks wrong (clockLooksWrong);
+   *   - an entry goes only when this check and the one before it both found it older than LIMITS.trashMs. `seen` is
+   *     the set of entries the previous check found expired (the caller keeps it in memory between checks).
+   * Returns { trash, removed, seen }: the list (the same one when nothing was removed) and the set for the next check.
+   */
+  function purgeStep({ notes, trash, now, runningMs, seen }) {
+    const list = Array.isArray(trash) ? trash : [];
+    if (!(runningMs >= LIMITS.trashWarmupMs) || clockLooksWrong(notes, list, now)) return { trash: list, removed: 0, seen: new Set() };
+    const before = seen instanceof Set ? seen : new Set();
+    const next = new Set();
+    const kept = [];
+    for (const e of list) {
+      if (now - e.deletedAt > LIMITS.trashMs) {
+        if (before.has(e)) continue; // expired twice in a row: it goes
+        next.add(e);
+      }
+      kept.push(e);
+    }
+    const removed = list.length - kept.length;
+    return { trash: removed ? kept : list, removed, seen: next };
+  }
+
+  const utf8Length = (s) => new TextEncoder().encode(s).length;
+
+  /**
+   * The state's text is too long to be stored: the bin without its oldest entries, as few as it takes to fit.
+   * `maxChars` is the limit of the stored text. Plain, that is the text itself, counted in characters. `sealed`,
+   * it is the envelope, whose length follows from the UTF-8 bytes of the text, so everything is counted in bytes.
+   * The bin is left as it is when the text fits, and also when removing all of it would still not be enough.
+   * Returns { trash, dropped }; `trash` is the list given when nothing is dropped.
+   */
+  function fitTrash(text, trash, { sealed = false, maxChars } = {}) {
+    const list = Array.isArray(trash) ? trash : [];
+    const same = { trash: list, dropped: 0 };
+    if (typeof text !== 'string' || !list.length || !Number.isFinite(maxChars)) return same;
+    const room = sealed ? maxSealedBytes(maxChars) : maxChars;
+    if (text.length * (sealed ? 3 : 1) <= room) return same; // a character is at most three bytes
+    const size = sealed ? utf8Length : (s) => s.length;
+    const excess = size(text) - room;
+    if (excess <= 0) return same;
+    const sorted = oldestFirst(list);
+    const sizes = sorted.map((e) => size(JSON.stringify(storedTrashEntry(e))) + 1); // with its comma
+    if (sizes.reduce((a, b) => a + b, 0) < excess) return same;
+    let freed = 0;
+    let dropped = 0;
+    while (dropped < sorted.length && freed < excess) { freed += sizes[dropped]; dropped++; }
+    return { trash: sorted.slice(dropped), dropped };
+  }
+
+  const HISTORY_WHEN_FULL = 3;
+
+  /**
+   * Storage is full: what one more try of the save leaves out. While the bin holds anything, its oldest half (at
+   * least one entry) and no history. Only with an empty bin, the older versions of each note beyond
+   * HISTORY_WHEN_FULL. Null when there is nothing to leave out. Nothing given is changed: the plan holds the lists
+   * to write (`notes`, `trash`) and the bin entries left out (`dropped`). See settleRoom.
+   */
+  function planRoom(notes, trash) {
+    const all = Array.isArray(notes) ? notes : [];
+    const list = oldestFirst(Array.isArray(trash) ? trash : []);
+    if (list.length) {
+      const n = Math.ceil(list.length / 2);
+      return { kind: 'bin', notes: all, trash: list.slice(n), dropped: list.slice(0, n) };
+    }
+    if (!all.some((n) => n.history.length > HISTORY_WHEN_FULL)) return null;
+    return { kind: 'history', notes: all.map((n) => (n.history.length > HISTORY_WHEN_FULL ? { ...n, history: n.history.slice(-HISTORY_WHEN_FULL) } : n)), trash: list, dropped: [] };
+  }
+
+  /**
+   * After the try that planRoom planned: what the page's own state becomes. Only a save that was written (`ok`)
+   * changes anything; when it failed too, the bin and the history stay as they are. `trash` is the bin as it is
+   * now (it may have changed while the save ran): the entries the plan left out are taken from it.
+   * Returns { trash, removed, trimHistory }.
+   */
+  function settleRoom(plan, ok, trash) {
+    const list = Array.isArray(trash) ? trash : [];
+    if (!plan || ok !== true) return { trash: list, removed: 0, trimHistory: false };
+    if (plan.kind === 'history') return { trash: list, removed: 0, trimHistory: true };
+    const gone = new Set(plan.dropped);
+    const kept = list.filter((e) => !gone.has(e));
+    return { trash: kept, removed: list.length - kept.length, trimHistory: false };
   }
 
   /** A fresh copy of the defaults: the collapsedFolders array is never shared between callers. */
@@ -312,19 +594,28 @@
   }
 
   function emptyState() {
-    return { notes: [], settings: defaultSettings(), activeId: null, error: null };
+    return { notes: [], trash: [], settings: defaultSettings(), activeId: null, error: null };
   }
 
   function validateState(raw, now = Date.now()) {
     // A vault envelope also carries v: 1. It is never read as (empty) notes.
     if (claimsVault(raw)) return { ...emptyState(), error: 'vault' };
     if (!isObj(raw) || raw.v !== SCHEMA) return { ...emptyState(), error: raw == null ? null : 'unsupported' };
-    return {
-      notes: validateNotes(raw.notes, now),
+    const stats = { dropped: 0 };
+    const notes = validateNotes(raw.notes, now, stats);
+    const trash = hasOwn(raw, 'trash') ? validateTrash(raw.trash, now) : [];
+    const dropped = stats.dropped + capImages(notes, trash);
+    const state = {
+      notes,
+      trash,
       settings: validateSettings(raw.settings),
       activeId: isId(raw.activeId) ? raw.activeId : null,
       error: null,
     };
+    // How many images of the notes could not be kept (not valid, over 200 in a note, past the total): a number
+    // only, and only when there is something to say, so a state that loses nothing reads exactly as before.
+    if (dropped > 0) state.imagesDropped = dropped;
+    return state;
   }
 
   function parseStored(text, now = Date.now()) {
@@ -336,8 +627,6 @@
       throw err;
     }
   }
-
-  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
   const ENVELOPE_ONLY_KEYS = Object.freeze(['kdf', 'salt', 'iv', 'data']);
 
@@ -447,6 +736,12 @@
     return VAULT_OVERHEAD + 4 * Math.ceil((utf8Bytes + 16) / 3);
   }
 
+  /** The most UTF-8 bytes a state can have and still be stored sealed within `maxChars`. */
+  function maxSealedBytes(maxChars = LIMITS.vaultChars) {
+    if (!Number.isFinite(maxChars)) return Infinity;
+    return Math.max(0, 3 * Math.floor((maxChars - VAULT_OVERHEAD) / 4) - 16);
+  }
+
   /** True when a state of that many UTF-8 bytes can be stored sealed within the limit. */
   function fitsSealed(utf8Bytes, maxChars = LIMITS.vaultChars) {
     return sealedChars(utf8Bytes) <= maxChars;
@@ -515,24 +810,13 @@
     return { state: emptyState(), source: 'none', unreadable };
   }
 
-  function serialize({ notes, settings, activeId }) {
-    return JSON.stringify({
-      v: SCHEMA,
-      activeId,
-      settings,
-      notes: notes.map((n) => ({
-        id: n.id,
-        body: n.cipher ? '' : n.body,
-        cipher: n.cipher,
-        pinned: n.pinned,
-        created: n.created,
-        updated: n.updated,
-        history: n.cipher ? [] : n.history,
-        file: n.file || null,
-        folder: n.folder || '',
-        lang: cleanLang(n.lang),
-      })),
-    });
+  /** The text of a state. `trash` (the bin) is written only when it holds something, so a state without one is unchanged. */
+  function serialize({ notes, settings, activeId, trash }) {
+    const out = { v: SCHEMA, activeId, settings, notes: notes.map(storedNote) };
+    if (Array.isArray(trash) && trash.length) {
+      out.trash = capTrash(trash).map(storedTrashEntry); // never more than the limit, whatever the caller holds
+    }
+    return JSON.stringify(out);
   }
 
   function createNote(body = '', now = Date.now(), id = newId()) {
@@ -556,17 +840,24 @@
       app: BACKUP_APP,
       v: SCHEMA,
       exported: now,
-      notes: notes.map((n) => ({
-        id: n.id, body: n.cipher ? '' : n.body, cipher: n.cipher, pinned: n.pinned,
-        created: n.created, updated: n.updated, history: n.cipher ? [] : n.history,
-        folder: n.folder || '',
-        lang: cleanLang(n.lang),
-        file: null, // a link to a file on this computer never travels in a backup
-      })),
+      notes: notes.map((n) => {
+        const imgs = storedImages(n);
+        const out = {
+          id: n.id, body: n.cipher ? '' : n.body, cipher: n.cipher, pinned: n.pinned,
+          created: n.created, updated: n.updated, history: n.cipher ? [] : n.history,
+          folder: n.folder || '',
+          lang: cleanLang(n.lang),
+          file: null, // a link to a file on this computer never travels in a backup
+        };
+        if (imgs.length) out.images = imgs; // as in the stored state: an encrypted note's images are ciphertext
+        if (imgs.length && n.cipher && n.imagesPending === true) out.imagesPending = true;
+        return out;
+      }),
     }, null, 2);
   }
 
-  function parseBackup(text, now = Date.now()) {
+  /** `stats`, when given, gets `dropped`: how many images of the backup's notes were not valid or over the limits. */
+  function parseBackup(text, now = Date.now(), stats = null) {
     let raw;
     try { raw = JSON.parse(text); } catch (err) {
       if (err instanceof SyntaxError) throw new StoreError('not-backup');
@@ -576,7 +867,11 @@
     if (!isObj(raw) || !appOk || raw.v !== SCHEMA || !Array.isArray(raw.notes)) {
       throw new StoreError('not-backup');
     }
-    return validateNotes(raw.notes, now).map((n) => ({ ...n, file: null }));
+    const count = { dropped: 0 };
+    const notes = validateNotes(raw.notes, now, count).map((n) => ({ ...n, file: null }));
+    count.dropped += capImages(notes, []); // a backup on its own never holds more images than the total limit
+    if (isObj(stats)) stats.dropped = count.dropped;
+    return notes;
   }
 
   const ENCRYPTED_BACKUP_KIND = 'encrypted-backup';
@@ -664,8 +959,9 @@
 
   return {
     STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
-    newId, cleanFolder, folderList, validateEnvelope, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
+    newId, cleanFolder, folderList, validateEnvelope, validateImages, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
     VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
+    validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,
     makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
   };
 });

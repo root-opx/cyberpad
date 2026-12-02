@@ -32,12 +32,39 @@
           href: '#',
           class: exists ? 'wiki' : 'wiki missing',
           'data-wiki': n.target,
-          title: exists ? `Open "${n.target}"` : `Create "${n.target}"`,
+          // Read-only (the reference pane): a missing note is not created from there.
+          title: exists ? `Open "${n.target}"` : (ctx.readOnly ? `No note called "${n.target}" yet` : `Create "${n.target}"`),
         }, n.label);
       }
       case 'tag': return h('a', { href: '#', class: 'tag', 'data-tag': n.name, title: `Show notes tagged #${n.name}` }, `#${n.name}`);
+      case 'image': {
+        // The node holds an id, never an address. The page looks the id up in the note being shown (ctx.image).
+        const info = typeof ctx.image === 'function' ? ctx.image(n.id) : null;
+        const img = info ? imageElement(info.src, n.alt, info.w, info.h) : null;
+        if (!img) return h('span', { class: 'img-missing' }, '[image not available]');
+        return h('button', { type: 'button', class: 'img-btn', 'data-image': n.id, title: 'Show this image larger' }, img);
+      }
       default: return document.createTextNode('');
     }
+  }
+
+  /**
+   * The one place a picture reaches the page: an <img> for a `blob:` address the page made from an image stored
+   * with a note. Anything that is not a `blob:` address gives null, so no element ever gets a network, `data:` or
+   * `file:` source from here, whatever a caller passes.
+   * `src`, `alt`, `width` and `height` are set as DOM properties, not through h(): its attribute allow-list
+   * (SAFE_ATTR) deliberately has no `src`, so that no other code can give an element a source, and it stays that
+   * way. The description is text in a property: it is never parsed as HTML.
+   */
+  function imageElement(src, alt, width, height) {
+    if (typeof src !== 'string' || !/^blob:/.test(src)) return null;
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) return null;
+    const img = h('img', { class: 'note-img' });
+    img.alt = typeof alt === 'string' ? alt : '';
+    img.width = width;
+    img.height = height;
+    img.src = src;
+    return img;
   }
 
   /** A CVSS vector with its score. Invalid vectors stay plain text. */
@@ -50,7 +77,10 @@
       if (err instanceof cv.CvssError) return document.createTextNode(vector);
       throw err;
     }
-    const parts = [`CVSS ${r.version} base ${r.base} (${r.baseSeverity})`];
+    // CVSS 4.0 has one score, named by its nomenclature (CVSS-B, CVSS-BT, CVSS-BE, CVSS-BTE).
+    const parts = [r.version === '4.0'
+      ? `CVSS 4.0 score ${r.base.toFixed(1)} (${r.baseSeverity}), ${r.nomenclature}`
+      : `CVSS ${r.version} base ${r.base} (${r.baseSeverity})`];
     if (r.temporal !== null) parts.push(`temporal ${r.temporal} (${r.temporalSeverity})`);
     if (r.environmental !== null) parts.push(`environmental ${r.environmental} (${r.environmentalSeverity})`);
     return h('span', { class: 'cvss-ref' },
@@ -119,4 +149,5 @@
   }
 
   root.NP.renderMarkdown = renderMarkdown;
+  root.NP.imageElement = imageElement;
 })(self);

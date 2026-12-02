@@ -18,7 +18,7 @@ test('the early theme script is loaded before the stylesheet', () => {
 test('the Content-Security-Policy is exactly the approved one', () => {
   const m = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(html);
   assert.ok(m, 'CSP meta present');
-  assert.equal(m[1], "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'");
+  assert.equal(m[1], "default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'");
 });
 
 test('no inline script and no style attribute anywhere', () => {
@@ -41,7 +41,7 @@ test('the import file picker accepts every importable extension, and the drop hi
   for (const ext of store.IMPORT_EXTENSIONS) assert.ok(accepted.includes(`.${ext}`), `.${ext} is accepted`);
   assert.equal(accepted.length, store.IMPORT_EXTENSIONS.length, 'nothing extra is accepted');
   assert.ok(!accepted.includes('.cpnote'));
-  assert.ok(html.includes('<p>Drop a text, code or backup .json file to import it</p>'));
+  assert.ok(html.includes('<p>Drop a text, code or backup .json file to import it, or a picture on the editor to add it to the note</p>'));
 });
 
 test('highlight.js loads after codeedit.js, and the colouring layer is hidden from assistive technology', () => {
@@ -76,6 +76,35 @@ test('the pentest report command is wrapped in an arrow function and the DOM all
   assert.ok(app.includes("C('Security', 'Build pentest report from this folder…', () => pentestReportDialog(),"));
   const dom = fs.readFileSync(path.join(__dirname, '..', 'js', 'ui', 'dom.js'), 'utf8');
   assert.ok(dom.includes('const SAFE_ATTR = /^(class|id|type|role|title|href|target|rel|download|start|tabindex|for|name|value|placeholder|autocomplete|maxlength|hidden|checked|disabled|aria-[a-z-]+|data-[a-z0-9-]+)$/;'));
+});
+
+test('images: the only change to the policy is blob: for images, and images.js is loaded once before store.js (which uses it)', () => {
+  const m = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(html);
+  const parts = m[1].split('; ');
+  assert.deepEqual(parts, [
+    "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src data: blob:", "font-src 'self'", "connect-src 'none'",
+    "media-src 'none'", "object-src 'none'", "frame-src 'none'", "worker-src 'none'", "base-uri 'none'", "form-action 'none'",
+  ]);
+  // Images come from two places only: a data: address (the page icon in <head>, the one use of it) and a blob:
+  // address the page makes itself. Not from the page's own origin ('self'): nothing loads an image file.
+  const img = parts.find((d) => d.startsWith('img-src '));
+  assert.equal(img, 'img-src data: blob:');
+  assert.equal((html.match(/<link rel="icon" href="data:image\/svg\+xml,/g) || []).length, 1, 'the icon is the data: image');
+  assert.equal((html.match(/data:/g) || []).length, 2, 'data: appears in the policy and in the icon, nowhere else');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
+  assert.doesNotMatch(css, /url\(/i, 'the stylesheet loads no image');
+  // blob: is allowed for images and for nothing else; no directive allows a network address, inline code or eval.
+  assert.equal(m[1].split('blob:').length - 1, 1);
+  assert.doesNotMatch(m[1], /https?:|\*|unsafe-inline|unsafe-eval|wasm|filesystem:/);
+  assert.equal((html.match(/http-equiv="Content-Security-Policy"/g) || []).length, 1);
+  assert.equal(html.split('<script src="js/core/images.js"></script>').length - 1, 1);
+  assert.equal(html.split('js/core/images.js').length - 1, 1);
+  assert.ok(html.indexOf('js/core/images.js') < html.indexOf('js/core/store.js'));
+  assert.ok(html.indexOf('js/core/vault.js') < html.indexOf('js/core/images.js'));
+  assert.ok(html.indexOf('js/core/images.js') < html.indexOf('js/ui/render.js'));
+  assert.ok(html.indexOf('js/core/images.js') < html.indexOf('js/app.js'));
+  // The page itself has no picture, canvas or media element: every <img> is made by the renderer from a stored image.
+  assert.doesNotMatch(html, /<(img|canvas|picture|video|audio|object|embed|iframe)\b/i);
 });
 
 test('savequeue.js is loaded once, after vault.js and store.js and before app.js', () => {

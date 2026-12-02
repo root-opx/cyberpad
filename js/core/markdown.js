@@ -106,6 +106,8 @@
     code: /`([^`\n]+)`/y,
     wiki: /\[\[([^[\]\n|]{1,200})(?:\|([^[\]\n]{1,200}))?\]\]/y,
     link: /\[([^\]\n]{1,500})\]\(([^()\s]{1,2000})\)/y,
+    // The one image form: a picture stored with the note, by its id (see where it is used).
+    image: /!\[([^[\]\n]{0,200})\]\(cyberpad-image:([0-9a-f]{32})\)/y,
     strong: /\*\*(?=\S)([^\n]*?\S)\*\*/y,
     strongU: /__(?=\S)([^\n]*?\S)__/y,
     del: /~~(?=\S)([^\n]*?\S)~~/y,
@@ -117,7 +119,8 @@
     cve: /CVE-\d{4}-\d{4,7}(?![\p{L}\p{N}])/iuy,
     cwe: /CWE-\d{1,5}(?![\p{L}\p{N}])/iuy,
     attack: /T(A?)\d{4}(?:\.\d{3})?(?![\p{L}\p{N}])/uy,
-    cvss: /CVSS:\d{1,2}\.\d{1,2}(?:\/[A-Z]{1,3}:[A-Z]){1,40}(?![\p{L}\p{N}:/])/uy,
+    // As cvss.findVectors: the second branch is the 3.x shape; only 4.0 has a metric with word values (U:Clear to U:Red).
+    cvss: /CVSS:(?:4\.0(?:\/U:(?:Clear|Green|Amber|Red)|\/[A-Z]{1,3}:[A-Z]){1,40}|\d{1,2}\.\d{1,2}(?:\/[A-Z]{1,3}:[A-Z]){1,40})(?![\p{L}\p{N}:/])/uy,
   };
 
   const ESCAPABLE = /[\\`*_~[\]()#=!|>-]/;
@@ -153,6 +156,13 @@
           push({ type: 'wiki', target, label: (m[2] || m[1]).trim() }, m[0].length);
           continue;
         }
+      }
+      // An image is only ever `![description](cyberpad-image:<32 lower-case hex digits>)`: the id of a picture stored
+      // with the note. There is no address in the node, so no other image syntax (http, https, data:, blob:, file:
+      // or anything else) can become a picture: it stays the text and links it was before images existed.
+      if (!noLinks && ch === '!' && src[i + 1] === '[' && (m = matchAt(INLINE.image, src, i))) {
+        push({ type: 'image', id: m[2], alt: m[1] }, m[0].length);
+        continue;
       }
       if (!noLinks && ch === '[' && (m = matchAt(INLINE.link, src, i))) {
         const href = safeUrl(m[2]);

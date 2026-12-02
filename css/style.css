@@ -543,6 +543,60 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 
 .workspace[data-view="preview"] .pane-preview { border-left: 0; }
 
+/* ---------- reference pane: a second note, read-only, in the preview's place ---------- */
+.pane-ref {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--void);
+}
+.pane-ref[hidden] { display: none; }
+/* On screen only: printing shows the preview whatever the layout (see the print rules). */
+@media screen {
+  .workspace[data-ref] .pane-preview { display: none; }
+}
+.ref-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.ref-title {
+  flex: 1 1 8rem;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cool);
+  font-size: var(--fs-s);
+  font-weight: 400;
+  letter-spacing: 0.04em;
+}
+.ref-actions { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.ref-actions .chip:disabled { opacity: 0.5; cursor: not-allowed; }
+.ref-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.ref-scroll:focus-visible { outline: 2px solid var(--cool); outline-offset: -2px; }
+.ref-source {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: var(--fs-s);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.preview.ref-body pre.ref-source { padding: 0; border: 0; background: none; overflow: visible; }
+.preview.ref-body li.task input:disabled { cursor: default; opacity: 0.7; }
+/* Write / Split / Read are off while the reference pane is open (the title says why). */
+.segmented button[aria-disabled="true"],
+.segmented button[aria-disabled="true"]:hover { color: var(--dim); opacity: 0.5; cursor: not-allowed; }
+
 #editor {
   display: block;
   width: 100%;
@@ -1526,6 +1580,10 @@ body.crt::after {
 
   .workspace[data-view="split"] .panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr 1fr; }
   .workspace[data-view="split"] .pane-preview { border-left: 0; border-top: 1px solid var(--line); }
+  /* The reference pane opens full width over the editor: there is no side-by-side view at this width. */
+  .workspace[data-ref] .panes { position: relative; grid-template-rows: minmax(0, 1fr); }
+  .pane-ref { position: absolute; inset: 0; z-index: 5; border-left: 0; }
+  .ref-actions .chip { min-height: 2.75rem; }
 
   #editor, .workspace[data-view="split"] #editor, .pane-editor.is-script #editor { padding: 1rem 1rem 30vh; }
   .pane-editor.has-gutter #editor { padding-inline: 0.5rem 1rem; }
@@ -1567,6 +1625,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 
 /* ---------- CVSS calculator ---------- */
 .modal.cvss .modal-body { max-height: min(42rem, 72vh); overflow-y: auto; }
+.cvss-version { margin-bottom: 0.7rem; }
 .cvss-vector-row { display: flex; gap: 0.5rem; margin-bottom: 0.3rem; }
 .cvss-input, .net-input {
   flex: 1;
@@ -1612,6 +1671,25 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 /* ---------- reference links (CVE, CWE, ATT&CK) ---------- */
 .preview a.ref { text-decoration-style: dashed; }
 
+/* ---------- images in notes ---------- */
+.preview .img-btn {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--line);
+  background: none;
+  line-height: 0;
+  vertical-align: top;
+  cursor: zoom-in;
+}
+.preview .img-btn:hover { border-color: var(--dim); }
+.preview .img-btn:focus-visible { outline: 2px solid var(--cool); outline-offset: 1px; }
+.note-img { display: block; max-width: 100%; height: auto; }
+.preview .img-missing { color: var(--dim); font-style: italic; }
+.image-frame { max-height: 70vh; overflow: auto; border: 1px solid var(--line); background: var(--panel); }
+.image-frame .note-img { width: auto; max-height: 68vh; margin: 0 auto; object-fit: contain; }
+.image-alt { margin: 0.6rem 0 0; font-size: var(--fs-s); color: var(--dim); overflow-wrap: anywhere; }
+
 /* ---------- subnet calculator ---------- */
 .modal .net-input { width: 100%; margin-bottom: 0.3rem; }
 .net-check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding-top: 0.6rem; border-top: 1px solid var(--line); }
@@ -1644,7 +1722,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
     display: block; height: auto; overflow: visible; background: #fff;
   }
 
-  .titlebar, .sidebar, .scrim, .statusbar, .findbar, .alertbar, .pane-editor, .backlinks,
+  .titlebar, .sidebar, .scrim, .statusbar, .findbar, .alertbar, .pane-editor, .pane-ref, .backlinks,
   .copy-btn, .toasts, .boot, .dropzone, .slash, .seltools, .gutter, .gutter-mirror, .hl, dialog { display: none !important; }
   body.crt::after { display: none; }
 
@@ -1659,6 +1737,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   .preview a[href^="http"]::after { content: " (" attr(href) ")"; font-size: var(--fs-xs); color: var(--dim); overflow-wrap: anywhere; }
 
   h1, h2, h3 { break-after: avoid; }
+  .preview .img-btn { border: 0; break-inside: avoid; }
   pre, blockquote, tr { break-inside: avoid; }
 
   /* Browsers drop backgrounds by default: nothing below may depend on one. */
@@ -1716,9 +1795,88 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 .flag-code { padding: 0.2rem 0.45rem; background: var(--void); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7rem; overflow-y: auto; }
 .flag-via { color: var(--dim); font-size: var(--fs-xs); white-space: nowrap; }
 
+.modal.bin .modal-body { max-height: min(40rem, 72vh); overflow-y: auto; }
+
+/* ---------- hex view: a file as bytes, never as anything else ---------- */
+.modal.hex .modal-body { max-height: min(46rem, 78vh); overflow-y: auto; }
+.modal.hex [hidden] { display: none; }
+.hex-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+  margin: 0 0 0.6rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px dashed var(--line);
+  font-size: var(--fs-s);
+}
+.hex-drop.over { border-color: var(--cool); background: var(--raise); }
+.hex-info { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.15rem 0.8rem; margin: 0 0 0.6rem; font-size: var(--fs-s); }
+.hex-info dt { color: var(--dim); }
+.hex-info dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.hex-sha { margin-right: 0.5rem; }
+.hex-tabs { display: flex; gap: 0.3rem; margin: 0 0 0.6rem; }
+.hex-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 0.4rem 0.5rem; margin: 0 0 0.5rem; }
+.hex-tools .field, .hex-tools .check { margin: 0; }
+.hex-tools .field input { width: 11rem; max-width: 100%; }
+.hex-tools #hex-minlen { width: 4rem; }
+.hex-tools select { min-height: 2rem; background: var(--void); color: var(--ink); border: 1px solid var(--line); }
+.hex-tools .chip:disabled { opacity: 0.5; cursor: not-allowed; }
+.hex-pos { color: var(--dim); font-size: var(--fs-xs); }
+.hex-grid {
+  max-height: min(24rem, 44vh);
+  overflow: auto;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--line);
+  background: var(--void);
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  line-height: 1.45;
+}
+.hex-grid:focus-visible { outline: 2px solid var(--cool); outline-offset: 1px; }
+/* The columns line up because every part is monospace text of a fixed length: no per-row sizes. */
+.hex-row { display: flex; gap: 2ch; width: max-content; white-space: pre; }
+.hex-off { color: var(--dim); }
+.hex-bytes { color: var(--ink); }
+.hex-ascii { color: var(--cool); }
+.hex-grid mark { background: var(--warn); color: var(--void); }
+.hex-strings { display: grid; gap: 0.15rem; max-height: min(22rem, 40vh); overflow-y: auto; margin: 0 0 0.5rem; }
+.hex-string {
+  display: flex;
+  gap: 1.5ch;
+  align-items: baseline;
+  padding: 0.15rem 0.4rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--fs-s);
+  text-align: left;
+  cursor: pointer;
+}
+.hex-string:hover { background: var(--raise); }
+.hex-string[aria-current="true"] { border-color: var(--cool); }
+.hex-str { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hex-flags:empty { display: none; }
+.modal p.bin-count { color: var(--ink); }
+.bin-list { list-style: none; margin: 0 0 0.9rem; padding: 0; display: grid; gap: 0.4rem; }
+.bin-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0.1rem 0.5rem; align-items: center; padding: 0.4rem 0.5rem; border: 1px solid var(--line); }
+.bin-title { grid-column: 1; grid-row: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bin-meta { grid-column: 1; grid-row: 2; color: var(--dim); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.bin-row button { grid-row: 1 / span 2; }
+.bin-restore { grid-column: 2; }
+.bin-remove { grid-column: 3; }
+
 @media (max-width: 760px) {
+  .bin-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .bin-title, .bin-meta { grid-column: 1 / -1; }
+  .bin-meta { grid-row: 2; }
+  .bin-row button { grid-row: 3; min-height: 2.75rem; }
+  .bin-restore { grid-column: 1; }
+  .bin-remove { grid-column: 2; }
   .flag-row { grid-template-columns: minmax(0, 1fr) auto auto; }
   .flag-code { grid-column: 1 / -1; }
   .flag-via { grid-column: 1; }
   .decode-tools .btn, .flag-row .chip, .ctf-btns .chip { min-height: 2.75rem; }
+  .hex-tools .chip, .hex-tabs .chip, .hex-string { min-height: 2.75rem; }
 }
