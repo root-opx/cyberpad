@@ -1921,7 +1921,9 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   .filebar { display: none !important; }
   .sev-critical { color: var(--hot); background: transparent; border-color: var(--hot); font-weight: 700; }
   .preview hr { height: 0; background: none; border-top: 1px dashed var(--line); }
-  .preview mark { background: none; border-bottom: 1px solid var(--warn); }
+  /* A highlight stays a highlight on paper: fixed colours chosen for paper, printed even when the print dialog's
+     "background graphics" is off. */
+  .preview mark { background: #fff3a3; color: #111; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .preview li.task input { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .preview li.task input:checked {
     background: var(--ink);

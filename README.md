@@ -259,6 +259,7 @@ Encrypting notes one by one leaves the rest in plain text: the other notes, ever
 
 **Files**
 - **Export note as PDF** opens the print dialog; choose Save as PDF there. The PDF of an encrypted note is not encrypted, so the app asks you to confirm first.
+  - A highlight (`==text==`) is a highlight in the PDF as well: a light yellow background with dark text, the same in every theme, printed even when the print dialog's "Background graphics" box is off.
 - Export a note as `.md` (or, for a script note in the browser, as a file with its language's extension), or export a JSON backup of every note. Encrypted notes stay encrypted in the backup, but the others are plain text.
 - **Export encrypted backup** seals the whole backup into one file with AES-256-GCM, under a passphrase you choose (PBKDF2-SHA256 with 600,000 iterations, a fresh salt and IV each time). Notes that were already encrypted keep their own passphrase inside it. Import the file like any other backup and the app asks for the passphrase.
 - Import any of the file types above (except `.cpnote` in the browser), or a backup `.json`, with the file picker or by dropping them on the window.
@@ -494,6 +495,7 @@ Manual checks for the desktop app:
   - Choose 3.1 again: a fresh 3.1 vector appears, and the 4.0 one is not converted.
   - Put a 4.0 vector in a note: the preview shows the badge; clicking it opens the calculator on 4.0, and **Update in note** writes the changed vector back.
 - Export note as PDF opens the print dialog, and Save as PDF gives a readable file with dark text on white.
+  - A note with `==marked==` text: the PDF shows it on light yellow, also with "Background graphics" unticked, in every theme; nothing is underlined instead.
 - Version and updates:
   - The status bar ends with `v<version>`; clicking it opens About, in the browser and in the desktop app. In Zen mode it is hidden with the bar.
   - With a master passphrase set, lock: the unlock screen shows `CyberPad v<version>` in small print and nothing else new.
