@@ -27,6 +27,7 @@
     perNote: 200,            // images in one note
     totalBytes: 20 * MB,     // stored images in all notes and the bin
     alt: 200,                // characters of a description
+    importImages: 2000,      // images of one imported backup that are re-encoded; any beyond that are left out
     jpegQuality: 0.85,
   });
 
@@ -104,8 +105,7 @@
       const len = be16(bytes, i);
       if (len < 2 || i + len > n) return null;
       if (marker === 0xda) return frame; // start of scan: the header is over
-      const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
-      if (isFrame) {
+      if (isFrameMarker(marker)) {
         if (frame || marker > 0xc2 || len < 8) return null;
         const comps = bytes[i + 7];
         if (bytes[i + 2] !== 8 || (comps !== 1 && comps !== 3 && comps !== 4) || len !== 8 + 3 * comps) return null;
@@ -117,6 +117,84 @@
       i += len;
     }
     return null; // no scan: not a picture
+  }
+
+  const isFrameMarker = (m) => m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc;
+
+  /**
+   * True for a PNG that is one still picture and nothing more: chunk after chunk from IHDR to IEND, every length
+   * within the buffer, pixel data present, no animation chunk (`acTL`, `fcTL`, `fdAT`: an APNG), a second IHDR
+   * nowhere, and not one byte after IEND. One bounded pass; chunk contents are not read.
+   */
+  function pngWhole(bytes) {
+    if (!isBytes(bytes) || sniff(bytes) !== 'image/png') return false;
+    const n = bytes.length;
+    let i = 8;
+    let pixels = false;
+    while (i + 12 <= n) {
+      const len = be32(bytes, i);
+      const end = i + 12 + len;
+      if (len > 0x7fffffff || end > n) return false;
+      let name = '';
+      for (let k = 4; k < 8; k++) {
+        const c = bytes[i + k];
+        if (!((c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a))) return false;
+        name += String.fromCharCode(c);
+      }
+      if ((name === 'IHDR') !== (i === 8)) return false; // the first chunk, and only the first
+      if (name === 'acTL' || name === 'fcTL' || name === 'fdAT') return false;
+      if (name === 'IDAT') pixels = true;
+      if (name === 'IEND') return len === 0 && pixels && end === n;
+      i = end;
+    }
+    return false;
+  }
+
+  /**
+   * True for a JPEG that is one picture and nothing more: every marker of the whole file is walked (segments by
+   * their lengths, scan data up to the next marker), there is exactly one frame header in all of it (so no second
+   * size after the first scan), at least one scan, and the end-of-image marker is the last two bytes. One bounded
+   * pass; nothing is decoded.
+   */
+  function jpegWhole(bytes) {
+    if (!isBytes(bytes) || sniff(bytes) !== 'image/jpeg') return false;
+    const n = bytes.length;
+    let i = 2;
+    let frames = 0;
+    let scans = 0;
+    while (i < n) {
+      if (bytes[i] !== 0xff) return false;
+      while (i < n && bytes[i] === 0xff) i++;
+      if (i >= n) return false;
+      const marker = bytes[i++];
+      if (marker === 0xd9) return frames === 1 && scans > 0 && i === n;
+      if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) return false;
+      if (i + 2 > n) return false;
+      const len = be16(bytes, i);
+      if (len < 2 || i + len > n) return false;
+      if (isFrameMarker(marker) && ++frames > 1) return false;
+      i += len;
+      if (marker !== 0xda) continue;
+      if (frames !== 1) return false;
+      scans++;
+      // Scan data: up to the next marker that is not a stuffed zero or a restart marker.
+      while (i < n) {
+        if (bytes[i] !== 0xff) { i++; continue; }
+        if (i + 1 >= n) return false;
+        const next = bytes[i + 1];
+        if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) { i += 2; continue; }
+        if (next === 0xff) { i++; continue; }
+        break;
+      }
+    }
+    return false;
+  }
+
+  /** True when the bytes are one whole still picture of that type, with nothing animated in it and nothing after its end. */
+  function isWhole(mime, bytes) {
+    if (mime === 'image/png') return pngWhole(bytes);
+    if (mime === 'image/jpeg') return jpegWhole(bytes);
+    return false;
   }
 
   /** { mime, w, h } of a PNG or JPEG by its own bytes, or null. */
@@ -199,7 +277,7 @@
     if (bytes.length > LIMITS.imageBytes) return { ok: false, reason: 'too-big' };
     const size = readSize(bytes);
     if (!size || size.mime !== mime || size.w !== w || size.h !== h) return { ok: false, reason: 'encode' };
-    if (!storedSizeOk(w, h)) return { ok: false, reason: 'encode' };
+    if (!storedSizeOk(w, h) || !isWhole(mime, bytes)) return { ok: false, reason: 'encode' };
     return { ok: true };
   }
 
@@ -274,7 +352,9 @@
 
   /**
    * The bytes of a stored image, checked in full right before they are shown or exported: a valid entry whose
-   * bytes parse as the stated type with the stated width and height. Null otherwise.
+   * bytes parse as the stated type with the stated width and height, and are one whole still picture (isWhole):
+   * no animated PNG, no second JPEG frame header anywhere, nothing after the end marker. So a state edited on
+   * disk cannot make CyberPad show or export an animation or bytes hidden behind a picture. Null otherwise.
    */
   function entryBytes(entry) {
     const e = validateEntry(entry);
@@ -283,7 +363,15 @@
     if (!bytes || bytes.length > LIMITS.imageBytes) return null;
     const size = readSize(bytes);
     if (!size || size.mime !== e.mime || size.w !== e.w || size.h !== e.h) return null;
-    return bytes;
+    return isWhole(e.mime, bytes) ? bytes : null;
+  }
+
+  /**
+   * The bytes of an image that arrived from outside (a backup) and has to be re-encoded before it is kept: only
+   * the Base64 is checked here, the rest is inspect()'s job, as for an added file. Null when it is not Base64.
+   */
+  function importedBytes(entry) {
+    return isObj(entry) && typeof entry.data === 'string' ? fromBase64(entry.data) : null;
   }
 
   /**
@@ -438,6 +526,74 @@
     return kept.length === all.length ? { kept: all, removed: 0 } : { kept, removed: all.length - kept.length };
   }
 
+  /**
+   * Unused images over a set of notes. `notes` is a list of { images, body, history }; `body` is the text that can
+   * be read (for an encrypted note its decrypted text) or null for a locked note, which is left alone. An image
+   * goes only when neither its own note's text or earlier versions mention its id, nor the text or earlier
+   * versions of any other note that can be read (a reference moved to another note keeps the picture where it
+   * is). Returns one { kept, removed } per note, `kept` being the same array when nothing goes.
+   */
+  function pruneUnused(notes) {
+    const list = Array.isArray(notes) ? notes : [];
+    const refs = list.map((n) => (isObj(n) && typeof n.body === 'string' ? referencedIds(n.body, n.history) : null));
+    return list.map((n, i) => {
+      const all = isObj(n) && Array.isArray(n.images) ? n.images : [];
+      if (!all.length || refs[i] === null) return { kept: all, removed: 0 };
+      const kept = all.filter((e) => {
+        if (!isObj(e)) return false;
+        if (refs[i].has(e.id)) return true;
+        for (let k = 0; k < refs.length; k++) if (k !== i && refs[k] !== null && refs[k].has(e.id)) return true;
+        return false;
+      });
+      return kept.length === all.length ? { kept: all, removed: 0 } : { kept, removed: all.length - kept.length };
+    });
+  }
+
+  /**
+   * Before a report is built from several notes: which picture each image id in their texts stands for. `sources`
+   * is a list of { body, images } (`images`: the readable entries of that note). An id is resolved from the note
+   * whose own text mentions it and which holds it. When two such notes hold different pictures under one id, each
+   * of them gets a fresh id for it, written into its text here, so in the report every reference still shows the
+   * picture it showed in its note. Returns { bodies, lookup }: the texts to build the report from, in order, and a
+   * Map from id to entry (with the fresh id where one was given).
+   */
+  function resolveSources(sources, makeId = newId) {
+    const list = Array.isArray(sources) ? sources : [];
+    const held = list.map((src) => {
+      const map = new Map();
+      if (!isObj(src) || typeof src.body !== 'string') return map;
+      const ids = refsIn(src.body);
+      for (const e of Array.isArray(src.images) ? src.images : []) {
+        if (isObj(e) && isId(e.id) && typeof e.data === 'string' && ids.has(e.id) && !map.has(e.id)) map.set(e.id, e);
+      }
+      return map;
+    });
+    const first = new Map();   // id -> the first entry seen under it
+    const clash = new Set();   // ids under which the notes hold different pictures
+    for (const map of held) {
+      for (const [id, e] of map) {
+        const seen = first.get(id);
+        if (!seen) first.set(id, e);
+        else if (seen.data !== e.data || seen.mime !== e.mime || seen.w !== e.w || seen.h !== e.h) clash.add(id);
+      }
+    }
+    const lookup = new Map();
+    for (const [id, e] of first) if (!clash.has(id)) lookup.set(id, e);
+    const bodies = list.map((src, i) => {
+      const body = isObj(src) && typeof src.body === 'string' ? src.body : '';
+      const swap = new Map();
+      for (const [id, e] of held[i]) {
+        if (!clash.has(id)) continue;
+        const fresh = makeId();
+        if (!isId(fresh) || lookup.has(fresh) || first.has(fresh)) continue; // no usable id: the reference stays, without a picture
+        swap.set(id, fresh);
+        lookup.set(fresh, { id: fresh, mime: e.mime, w: e.w, h: e.h, data: e.data });
+      }
+      return swap.size ? body.replace(REF_SCAN_RE, (whole, id) => (swap.has(id) ? SCHEME + swap.get(id) : whole)) : body;
+    });
+    return { bodies, lookup };
+  }
+
   // eslint-disable-next-line no-control-regex
   const ALT_BAD_RE = /[\u0000-\u001f\u007f[\]\\]/g;
 
@@ -455,21 +611,48 @@
 
   const REF_FORM_RE = /!\[([^[\]\n]{0,200})\]\(cyberpad-image:([0-9a-f]{32})\)/g;
 
+  const EXPORT_LINE_MAX = 5000; // a longer line is plain text in the preview, so nothing in it is a picture
+  const FENCE_OPEN_RE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]{0,30})\s*$/; // as the Markdown parser's
+  const QUOTE_MARKS_RE = /^(?:\s{0,3}>\s?){1,8}/;
+  // In order: an escaped character, a code span, the image form. Only the last is ever rewritten.
+  const EXPORT_RE = /\\[^\n]|`[^`\n]+`|!\[([^[\]\n]{0,200})\]\(cyberpad-image:([0-9a-f]{32})\)/g;
+
   /**
-   * For an exported file: every image reference whose id `lookup(id)` knows (it returns { mime, data } of a
-   * checked entry, or null) becomes a `data:` address, so the file is self-contained. Other references stay as
-   * written. { text, count }. Only the two stored types are ever written.
+   * For an exported Markdown file: every image reference the preview shows as a picture, and whose id
+   * `lookup(id)` knows (it returns { mime, data } of a checked entry, or null), becomes a `data:` address, so the
+   * file is complete on its own. A reference inside a code span or a fenced code block, after a backslash, or on
+   * a line too long to be parsed is text in the preview and stays text here; so does one with an unknown id.
+   * { text, count, added }: the new text, how many references were rewritten and how many characters that added
+   * (what a dialog may say before the export, from the same pass). Only the two stored types are ever written.
    */
   function inlineData(text, lookup) {
-    if (typeof text !== 'string' || typeof lookup !== 'function' || !text.includes(SCHEME)) return { text: typeof text === 'string' ? text : '', count: 0 };
+    const same = { text: typeof text === 'string' ? text : '', count: 0, added: 0 };
+    if (typeof text !== 'string' || typeof lookup !== 'function' || !text.includes(SCHEME)) return same;
     let count = 0;
-    const out = text.replace(REF_FORM_RE, (whole, alt, id) => {
-      const e = lookup(id);
-      if (!isObj(e) || !isMime(e.mime) || !isBase64(e.data, DATA_MAX)) return whole;
-      count++;
-      return `![${alt}](data:${e.mime};base64,${e.data})`;
-    });
-    return { text: out, count };
+    let fence = null; // inside a fenced block: { ch, len }
+    const lines = text.split('\n');
+    for (let k = 0; k < lines.length; k++) {
+      const line = lines[k];
+      const bare = line.replace(QUOTE_MARKS_RE, ''); // a fence inside a quote is a fence too
+      if (fence) {
+        const t = bare.trim();
+        if (t.length >= fence.len && t[0] === fence.ch && t === fence.ch.repeat(t.length)) fence = null;
+        continue;
+      }
+      const open = FENCE_OPEN_RE.exec(bare);
+      if (open) { fence = { ch: open[1][0], len: open[1].length }; continue; }
+      if (line.length > EXPORT_LINE_MAX || !line.includes(SCHEME)) continue;
+      lines[k] = line.replace(EXPORT_RE, (whole, alt, id) => {
+        if (id === undefined) return whole;
+        const e = lookup(id);
+        if (!isObj(e) || !isMime(e.mime) || !isBase64(e.data, DATA_MAX)) return whole;
+        count++;
+        return `![${alt}](data:${e.mime};base64,${e.data})`;
+      });
+    }
+    if (!count) return same;
+    const out = lines.join('\n');
+    return { text: out, count, added: out.length - text.length };
   }
 
   /**
@@ -575,8 +758,9 @@
     fileSizeOk, dimensionsOk, inspect, targetSize, decodedMatches, checkEncoded, reasonText,
     toBase64, fromBase64, isBase64, base64Bytes,
     validateEntry, entryBytes, sealedText, openSealed, sealedBytes, entryBytesCount,
+    pngWhole, jpegWhole, isWhole, importedBytes,
     usedBytes, addProblem, fitCopies, capTotal,
-    refsIn, referencedIds, dropUnused, cleanAlt, reference, inlineData, leftOutLine, withoutRefIds, titleSource,
+    refsIn, referencedIds, dropUnused, pruneUnused, resolveSources, cleanAlt, reference, inlineData, leftOutLine, withoutRefIds, titleSource,
     createUrlRegistry,
   };
 });

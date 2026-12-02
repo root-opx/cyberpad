@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark">
   <title>CyberPad</title>
@@ -186,7 +186,7 @@
   </div>
 
   <div id="dropzone" class="dropzone" hidden>
-    <p>Drop a text, code or backup .json file to import it</p>
+    <p>Drop a text, code or backup .json file to import it, or a picture on the editor to add it to the note</p>
   </div>
 
   <input type="file" id="file-input" accept=".txt,.md,.markdown,.py,.pyw,.js,.mjs,.cjs,.jsx,.ts,.tsx,.sh,.bash,.zsh,.ps1,.psm1,.psd1,.bat,.cmd,.c,.h,.cpp,.cc,.cxx,.hpp,.cs,.java,.go,.rs,.rb,.php,.lua,.pl,.sql,.html,.htm,.xml,.xsd,.xsl,.svg,.css,.scss,.json,.jsonl,.yaml,.yml,.toml,.ini,.cfg,.conf,.properties,.env,.log,.csv,.tsv,.diff,.patch,.nfo,.lst,.rules,.yar,.yara,.nse,.asm,.s,.tex,.rst,.gitignore" hidden>

@@ -25,7 +25,7 @@ const ms = (fn) => { const t0 = process.hrtime.bigint(); fn(); return Number(pro
 test('the limits are the approved ones and cannot be changed', () => {
   assert.deepEqual({ ...images.LIMITS }, {
     fileBytes: 10 * MB, side: 8192, pixels: 40000000, scaleSide: 2560, imageBytes: 2 * MB,
-    perNote: 200, totalBytes: 20 * MB, alt: 200, jpegQuality: 0.85,
+    perNote: 200, totalBytes: 20 * MB, alt: 200, importImages: 2000, jpegQuality: 0.85,
   });
   assert.ok(Object.isFrozen(images.LIMITS));
   assert.deepEqual([...images.MIMES], ['image/png', 'image/jpeg']);
@@ -295,10 +295,14 @@ test('checkEncoded: the re-encoded bytes must be the wanted type, within 2 MB, a
   assert.deepEqual(images.checkEncoded('image/gif', png(), 1, 1), { ok: false, reason: 'encode' });
   assert.deepEqual(images.checkEncoded('image/png', 'not bytes', 1, 1), { ok: false, reason: 'encode' });
   // Size: exactly 2 MB passes, one byte more does not.
-  const at = png({ extra: new Array(2 * MB - png().length).fill(0) });
+  const at = png({ size: 2 * MB });
   assert.equal(at.length, 2 * MB);
   assert.deepEqual(images.checkEncoded('image/png', at, 1, 1), { ok: true });
-  assert.deepEqual(images.checkEncoded('image/png', new Uint8Array([...at, 0]), 1, 1), { ok: false, reason: 'too-big' });
+  assert.deepEqual(images.checkEncoded('image/png', png({ size: 2 * MB + 1 }), 1, 1), { ok: false, reason: 'too-big' });
+  // What a canvas gives is one whole picture; anything else is refused before it is stored.
+  assert.deepEqual(images.checkEncoded('image/png', png({ w: 300, h: 200, extra: [0] }), 300, 200), { ok: false, reason: 'encode' });
+  assert.deepEqual(images.checkEncoded('image/jpeg', jpeg({ w: 300, h: 200, extra: [0] }), 300, 200), { ok: false, reason: 'encode' });
+  assert.deepEqual(images.checkEncoded('image/jpeg', jpeg({ w: 300, h: 200, end: false }), 300, 200), { ok: false, reason: 'encode' });
 });
 
 test('every reason has a fixed sentence, and an unknown one gets a generic sentence', () => {
@@ -434,7 +438,7 @@ test('an image of an encrypted note: the whole entry is sealed, and opens only u
   const cipher = await vault.seal(k, text, 'image');
   // At rest: no type, no size, no bytes, no id inside the ciphertext's fields.
   const stored = JSON.stringify({ id: A, cipher });
-  assert.ok(!stored.includes('image/png') && !stored.includes(e.data.slice(0, 16)) && !stored.includes('640'));
+  assert.ok(!stored.includes('image/png') && !stored.includes(e.data.slice(0, 16)) && !stored.includes('"w"') && !stored.includes('"mime"'));
   assert.deepEqual(images.openSealed(await vault.open(k, cipher, 'image'), A), e);
   assert.equal(images.openSealed(await vault.open(k, cipher, 'image'), B), null, 'a ciphertext moved to another id is refused');
   assert.equal(images.sealedText({ ...e, mime: 'image/gif' }), null, 'an entry that is not valid is not sealed');
@@ -599,11 +603,11 @@ test('inlineData: an export writes PNG and JPEG data addresses for known ids onl
   assert.equal(out.text, `# T\n![one](data:image/png;base64,${b64(png())})\ntext ![two](data:image/jpeg;base64,${b64(jpeg())}) and ![gone](cyberpad-image:${C})\n`);
   // A lookup that answers with anything but the two types, or with bad data, changes nothing.
   for (const answer of [{ mime: 'image/svg+xml', data: 'AAAA' }, { mime: 'text/html', data: 'AAAA' }, { mime: 'image/png', data: '"><script>' }, { mime: 'image/png' }, 'x', 5, null]) {
-    assert.deepEqual(images.inlineData(text, () => answer), { text, count: 0 });
+    assert.deepEqual(images.inlineData(text, () => answer), { text, count: 0, added: 0 });
   }
-  assert.deepEqual(images.inlineData('no images', () => entry(A)), { text: 'no images', count: 0 });
-  assert.deepEqual(images.inlineData(null, () => entry(A)), { text: '', count: 0 });
-  assert.deepEqual(images.inlineData(text, null), { text, count: 0 });
+  assert.deepEqual(images.inlineData('no images', () => entry(A)), { text: 'no images', count: 0, added: 0 });
+  assert.deepEqual(images.inlineData(null, () => entry(A)), { text: '', count: 0, added: 0 });
+  assert.deepEqual(images.inlineData(text, null), { text, count: 0, added: 0 });
   // The exported form is plain text to CyberPad itself: it never comes back as a picture.
   assert.ok(markdown.parseInline(`![one](data:image/png;base64,${b64(png())})`).every((n) => n.type !== 'image'));
 });
@@ -749,4 +753,252 @@ test('registry: only blob addresses are ever handed out, and a failing release d
 test('the module is pure: no DOM, no storage, no logging, no network, no decoding', () => {
   assert.doesNotMatch(core, /\bdocument\b|\bwindow\b|localStorage|sessionStorage|console\.|fetch\(|XMLHttpRequest|createObjectURL|createImageBitmap|\bImage\(|canvas\.|new RegExp|innerHTML/);
   assert.equal(typeof images.createUrlRegistry, 'function');
+});
+
+// ------------------------------------------- one whole still picture, nothing more
+
+const ACTL = ['acTL', [0, 0, 0, 2, 0, 0, 0, 0]];
+const FCTL = ['fcTL', new Array(26).fill(0)];
+const SOF_AGAIN = [0xc0, [8, 0x75, 0x30, 0x75, 0x30, 1, 1, 0x11, 0]]; // a frame header that says 30000 x 30000
+const SOS = [0xda, [1, 1, 0x00, 0, 63, 0]];
+
+test('pngWhole: one still PNG from IHDR to IEND, and not a byte more', () => {
+  assert.equal(images.pngWhole(png()), true);
+  assert.equal(images.pngWhole(png({ w: 2560, h: 1440, pad: 5000 })), true);
+  assert.equal(images.pngWhole(png({ chunks: [['tEXt', [...Buffer.from('Comment\0hi')]], ['pHYs', [0, 0, 0, 1, 0, 0, 0, 1, 0]]] })), true, 'ordinary extra chunks are fine');
+  // Data after the end.
+  assert.equal(images.pngWhole(png({ extra: [0] })), false);
+  assert.equal(images.pngWhole(png({ extra: [...Buffer.from('PK\x03\x04 a zip behind the picture', 'latin1')] })), false);
+  assert.equal(images.pngWhole(new Uint8Array([...png(), ...png()])), false, 'a second PNG behind the first');
+  // Animated PNG: the control chunk before the pixel data, or frame chunks anywhere.
+  assert.equal(images.pngWhole(png({ chunks: [ACTL] })), false);
+  assert.equal(images.pngWhole(png({ chunks: [ACTL, FCTL] })), false);
+  assert.equal(images.pngWhole(png({ after: [FCTL, ['fdAT', [0, 0, 0, 1, 1, 2, 3]]] })), false);
+  assert.equal(images.pngWhole(png({ after: [ACTL] })), false);
+  // Structure.
+  const p = png();
+  for (let n = 0; n < p.length; n++) assert.equal(images.pngWhole(p.subarray(0, n)), false, `cut at ${n}`);
+  const idat = Buffer.from(p).indexOf('IDAT');
+  const iend = Buffer.from(p).indexOf('IEND');
+  assert.equal(images.pngWhole(new Uint8Array([...p.subarray(0, idat - 4), ...p.subarray(iend - 4)])), false, 'no pixel data');
+  const longChunk = p.slice(); longChunk[idat - 1] = 0xff;
+  assert.equal(images.pngWhole(longChunk), false, 'a chunk longer than the file');
+  const hugeChunk = p.slice(); hugeChunk[idat - 4] = 0xff;
+  assert.equal(images.pngWhole(hugeChunk), false);
+  const badName = p.slice(); badName[idat] = 0x31;
+  assert.equal(images.pngWhole(badName), false, 'a chunk name that is not four letters');
+  assert.equal(images.pngWhole(png({ after: [['IHDR', [0, 0, 0, 9, 0, 0, 0, 9, 8, 6, 0, 0, 0]]] })), false, 'a second header');
+  assert.equal(images.pngWhole(png({ after: [['IEND', [1]]] })), false, 'an end chunk with data');
+  assert.equal(images.pngWhole(jpeg()), false);
+  for (const v of [null, undefined, 'x', [], {}, new Uint8Array(0)]) assert.equal(images.pngWhole(v), false);
+});
+
+test('jpegWhole: one JPEG with one frame header in the whole file, ending at its end marker', () => {
+  assert.equal(images.jpegWhole(jpeg()), true);
+  assert.equal(images.jpegWhole(jpeg({ sof: 0xc2, components: 3, w: 640, h: 480 })), true);
+  // A progressive picture has several scans; scan data holds stuffed zeros and restart markers.
+  assert.equal(images.jpegWhole(jpeg({ afterScan: [SOS, [0xc4, [0x00, 1, ...new Array(15).fill(0), 0]], SOS] })), true);
+  assert.equal(images.jpegWhole(jpeg({ scanData: [0x3f, 0xff, 0x00, 0x12, 0xff, 0xd0, 0x3f, 0xff, 0xd7, 0xff, 0x00] })), true);
+  assert.equal(images.jpegWhole(jpeg({ scanData: [0x3f, 0xff, 0xff, 0xff] , afterScan: [SOS] })), true, 'fill bytes before a marker');
+  // A second frame header after the first scan: the reported size would not be the only size.
+  assert.ok(images.readSize(jpeg({ afterScan: [SOF_AGAIN] })), 'the header reader stops at the first scan and does not see it');
+  assert.equal(images.jpegWhole(jpeg({ afterScan: [SOF_AGAIN] })), false);
+  assert.equal(images.jpegWhole(jpeg({ afterScan: [SOS, SOF_AGAIN, SOS] })), false);
+  assert.equal(images.jpegWhole(jpeg({ secondFrame: { w: 9, h: 9 } })), false);
+  for (const marker of [0xc1, 0xc2, 0xc3, 0xc9, 0xcf]) assert.equal(images.jpegWhole(jpeg({ afterScan: [[marker, SOF_AGAIN[1]]] })), false, marker.toString(16));
+  // Data after the end, no end, an end in the middle.
+  assert.equal(images.jpegWhole(jpeg({ extra: [0] })), false);
+  assert.equal(images.jpegWhole(jpeg({ extra: [0xff, 0xd9] })), false);
+  assert.equal(images.jpegWhole(new Uint8Array([...jpeg(), ...jpeg()])), false, 'a second JPEG behind the first');
+  assert.equal(images.jpegWhole(jpeg({ end: false })), false);
+  assert.equal(images.jpegWhole(jpeg({ scanData: [0x3f, 0xff, 0xd9, 0x41, 0x42] })), false, 'bytes between an end marker and the real end');
+  assert.equal(images.jpegWhole(jpeg({ scanData: [0x3f, 0xff, 0xd8] })), false, 'a second start inside the picture');
+  assert.equal(images.jpegWhole(jpeg({ scanData: [0x3f, 0xff] , end: false })), false);
+  const j = jpeg();
+  for (let n = 0; n < j.length; n++) assert.equal(images.jpegWhole(j.subarray(0, n)), false, `cut at ${n}`);
+  // No scan, a scan before any frame header, a segment longer than the file after the scan.
+  const sosAt = Buffer.from(j).indexOf(Buffer.from([0xff, 0xda]));
+  assert.equal(images.jpegWhole(new Uint8Array([...j.subarray(0, sosAt), 0xff, 0xd9])), false);
+  const sofAt = Buffer.from(j).indexOf(Buffer.from([0xff, 0xc0]));
+  const dhtAt = Buffer.from(j).indexOf(Buffer.from([0xff, 0xc4]));
+  assert.equal(images.jpegWhole(new Uint8Array([...j.subarray(0, sofAt), ...j.subarray(dhtAt)])), false);
+  assert.equal(images.jpegWhole(new Uint8Array([...j.subarray(0, j.length - 2), 0xff, 0xfe, 0xff, 0xff, 0xff, 0xd9])), false);
+  assert.equal(images.jpegWhole(png()), false);
+  for (const v of [null, undefined, 'x', [], {}, new Uint8Array(0)]) assert.equal(images.jpegWhole(v), false);
+  assert.equal(images.isWhole('image/png', png()), true);
+  assert.equal(images.isWhole('image/jpeg', jpeg()), true);
+  assert.equal(images.isWhole('image/png', jpeg()), false);
+  assert.equal(images.isWhole('image/gif', png()), false);
+  assert.equal(images.isWhole('__proto__', png()), false);
+});
+
+test('the whole-file checks are one bounded pass over a hostile 10 MB buffer', () => {
+  const size = 10 * MB;
+  const j = jpeg();
+  const sosEnd = Buffer.from(j).indexOf(Buffer.from([0xff, 0xda])) + 10;
+  const scan = (fill) => { const b = new Uint8Array(size); b.fill(fill); b.set(j.subarray(0, sosEnd)); return b; };
+  const stuffed = new Uint8Array(size);
+  for (let i = 0; i + 1 < size; i += 2) { stuffed[i] = 0xff; stuffed[i + 1] = 0x00; }
+  stuffed.set(j.subarray(0, sosEnd));
+  const chunks = new Uint8Array(size); // 800,000 empty chunks, never an end
+  chunks.set(png().subarray(0, 33));
+  for (let i = 33; i + 12 <= size; i += 12) chunks.set([0, 0, 0, 0, 0x70, 0x72, 0x56, 0x74], i);
+  const cases = {
+    'scan data of zeros': scan(0), 'scan data of 0xFF': scan(0xff), 'scan data of stuffed zeros': stuffed,
+    'a PNG of empty chunks': chunks, 'a PNG signature and zeros': (() => { const b = new Uint8Array(size); b.set(png().subarray(0, 8)); return b; })(),
+  };
+  for (const [name, bytes] of Object.entries(cases)) {
+    let out;
+    const t = ms(() => { out = [images.pngWhole(bytes), images.jpegWhole(bytes)]; });
+    assert.deepEqual(out, [false, false], name);
+    assert.ok(t < 2000, `${name} took ${t} ms`);
+  }
+});
+
+test('entryBytes: an animated PNG, data behind a picture or a second JPEG frame is never shown or exported', () => {
+  const stored = (bytes, over = {}) => entry(A, bytes, over);
+  assert.ok(images.entryBytes(stored(png())));
+  assert.ok(images.entryBytes(stored(jpeg())));
+  assert.ok(images.entryBytes(stored(png({ size: 2 * MB }))), 'the largest whole picture');
+  const hostile = [
+    ['a PNG with data after IEND', stored(png({ extra: [...Buffer.from('secret appended to the file')] }))],
+    ['an animated PNG', stored(png({ chunks: [ACTL, FCTL] }))],
+    ['a JPEG with data after the end marker', stored(jpeg({ extra: [1, 2, 3] }))],
+    ['a JPEG with a second frame header after the first scan', stored(jpeg({ afterScan: [SOF_AGAIN] }))],
+    ['a JPEG without its end', stored(jpeg({ end: false }))],
+  ];
+  for (const [name, e] of hostile) {
+    // The load check reads the first bytes only (it runs on every start, over every image) ...
+    assert.ok(images.validateEntry(e), `${name}: passes the cheap check on load`);
+    // ... and the full check, which runs before a blob address is made or a file is exported, refuses it.
+    assert.equal(images.entryBytes(e), null, name);
+    // An export never writes it either, since its lookup is built on the full check.
+    const out = images.inlineData(`![x](cyberpad-image:${A})`, (id) => (id === A && images.entryBytes(e) ? e : null));
+    assert.equal(out.count, 0, name);
+  }
+});
+
+test('importedBytes: the bytes of an image from a backup, for the same inspection an added file gets', () => {
+  assert.deepEqual([...images.importedBytes(entry(A))], [...png()]);
+  const appended = png({ extra: [9, 9, 9] });
+  assert.deepEqual(images.inspect(images.importedBytes(entry(A, appended))), { ok: true, mime: 'image/png', w: 1, h: 1 }, 'accepted for re-encoding, which drops what was appended');
+  assert.deepEqual(images.inspect(images.importedBytes(entry(A, png({ w: 9000, h: 9000 })))), { ok: false, reason: 'dimensions' });
+  for (const v of [null, undefined, {}, { data: 5 }, { data: '' }, { data: 'not base64' }, 'x']) assert.equal(images.importedBytes(v), null);
+});
+
+// ------------------------------------------------ unused images across notes
+
+test('pruneUnused: an image goes only when no readable note mentions it, its own or another', () => {
+  const ref = (id) => `![x](cyberpad-image:${id})`;
+  const a = { images: [entry(A), entry(B), entry(C)], body: `kept ${ref(A)}`, history: [] };
+  const b = { images: [], body: `moved here ${ref(B)}`, history: [] };
+  const c = { images: [entry(hexId(9))], body: 'nothing', history: [{ t: 1, body: `an earlier version ${ref(C)}` }] };
+  const out = images.pruneUnused([a, b, c]);
+  assert.deepEqual(out[0].kept.map((e) => e.id), [A, B, C], 'A by its own text, B by another note\'s text, C by another note\'s earlier version');
+  assert.equal(out[0].kept, a.images, 'the same array when nothing goes');
+  assert.deepEqual(out[1], { kept: b.images, removed: 0 });
+  assert.deepEqual(out[2], { kept: [], removed: 1 });
+  // Without the other notes the two images would go.
+  assert.deepEqual(images.pruneUnused([a])[0].kept.map((e) => e.id), [A]);
+  assert.equal(images.pruneUnused([a])[0].removed, 2);
+  // A locked note (no readable text) is left alone, and what it may mention is not known: it keeps nothing elsewhere.
+  const locked = { images: [{ id: C, cipher: {} }, { id: hexId(7), cipher: {} }], body: null, history: [] };
+  const withLocked = images.pruneUnused([{ ...a, body: '' }, locked]);
+  assert.deepEqual(withLocked[0], { kept: [], removed: 3 });
+  assert.deepEqual(withLocked[1], { kept: locked.images, removed: 0 });
+  // The same id held by two notes: each keeps its own copy while either text mentions it.
+  const two = images.pruneUnused([{ images: [entry(A)], body: ref(A), history: [] }, { images: [entry(A)], body: '', history: [] }]);
+  assert.deepEqual(two.map((r) => r.removed), [0, 0]);
+  assert.deepEqual(images.pruneUnused(null), []);
+  assert.deepEqual(images.pruneUnused([null, 5, {}]), [{ kept: [], removed: 0 }, { kept: [], removed: 0 }, { kept: [], removed: 0 }]);
+});
+
+// ------------------------------------------------------ images of a report
+
+test('resolveSources: each id is resolved from the note whose text mentions it', () => {
+  const ref = (id) => `![x](cyberpad-image:${id})`;
+  const one = entry(A);
+  const other = entry(A, jpeg());
+  // The first note holds A but does not mention it; the second mentions and holds another picture under A.
+  const res = images.resolveSources([
+    { body: 'no picture here', images: [one] },
+    { body: `finding ${ref(A)}`, images: [other] },
+  ]);
+  assert.equal(res.lookup.get(A), other, 'not the first note that happens to hold the id');
+  assert.deepEqual(res.bodies, ['no picture here', `finding ${ref(A)}`]);
+  // The same picture under one id in two notes (a duplicate): one entry, no rewriting.
+  const same = images.resolveSources([{ body: ref(A), images: [one] }, { body: ref(A), images: [{ ...one }] }]);
+  assert.equal(same.lookup.size, 1);
+  assert.deepEqual(same.bodies, [ref(A), ref(A)]);
+  // A note that mentions an id it does not hold contributes no picture; the reference stays as written.
+  const lacking = images.resolveSources([{ body: ref(B), images: [one] }]);
+  assert.equal(lacking.lookup.size, 0);
+  assert.deepEqual(lacking.bodies, [ref(B)]);
+});
+
+test('resolveSources: two notes with different pictures under one id get fresh ids in the report', () => {
+  const ref = (id) => `![x](cyberpad-image:${id})`;
+  const one = entry(A);
+  const other = entry(A, jpeg());
+  const third = entry(B);
+  let n = 0;
+  const res = images.resolveSources([
+    { body: `first ${ref(A)} twice ${ref(A)} and ${ref(B)}`, images: [one, third] },
+    { body: `second ${ref(A)}`, images: [other] },
+  ], () => hexId(0x1000 + ++n));
+  const f1 = hexId(0x1001);
+  const f2 = hexId(0x1002);
+  assert.deepEqual(res.bodies, [`first ${ref(f1)} twice ${ref(f1)} and ${ref(B)}`, `second ${ref(f2)}`]);
+  assert.deepEqual(res.lookup.get(f1), { ...one, id: f1 });
+  assert.deepEqual(res.lookup.get(f2), { ...other, id: f2 });
+  assert.equal(res.lookup.get(B), third, 'an id without a clash keeps its id');
+  assert.equal(res.lookup.has(A), false, 'the clashing id itself stands for nothing in the report');
+  assert.ok(images.validateEntry(res.lookup.get(f1)) && images.validateEntry(res.lookup.get(f2)));
+  // The default ids are random and never the clashing one.
+  const random = images.resolveSources([{ body: ref(A), images: [one] }, { body: ref(A), images: [other] }]);
+  assert.equal(random.lookup.size, 2);
+  for (const id of random.lookup.keys()) { assert.match(id, /^[0-9a-f]{32}$/); assert.notEqual(id, A); }
+  // An id maker that gives nothing usable: no picture, the reference stays (never a wrong picture).
+  const broken = images.resolveSources([{ body: ref(A), images: [one] }, { body: ref(A), images: [other] }], () => 'nope');
+  assert.equal(broken.lookup.size, 0);
+  assert.deepEqual(broken.bodies, [ref(A), ref(A)]);
+  // Hostile input.
+  assert.deepEqual(images.resolveSources(null), { bodies: [], lookup: new Map() });
+  assert.deepEqual(images.resolveSources([null, { body: 5 }, { body: ref(A), images: 'x' }]).bodies, ['', '', ref(A)]);
+});
+
+// ------------------------------------------------------------------ export
+
+test('inlineData: only what the preview shows as a picture is rewritten, and `added` is what was written', () => {
+  const lookup = (id) => (id === A ? entry(A) : null);
+  const R = `![x](cyberpad-image:${A})`;
+  const D = `![x](data:image/png;base64,${b64(png())})`;
+  const cases = [
+    [R, D],
+    [`a ${R} b ${R}`, `a ${D} b ${D}`],
+    [`\`${R}\``, `\`${R}\``, 'a code span'],
+    [`\`code\` ${R} \`${R}\``, `\`code\` ${D} \`${R}\``],
+    [`\`\`\`\n${R}\n\`\`\`\n${R}`, `\`\`\`\n${R}\n\`\`\`\n${D}`, 'a fenced block'],
+    [`~~~md\n${R}\n~~~`, `~~~md\n${R}\n~~~`],
+    [`\`\`\`\`\n${R}\n\`\`\`\n${R}\n\`\`\`\`\n${R}`, `\`\`\`\`\n${R}\n\`\`\`\n${R}\n\`\`\`\`\n${D}`, 'a longer fence is closed only by one as long'],
+    [`\`\`\`\n${R}`, `\`\`\`\n${R}`, 'a fence left open runs to the end'],
+    [`> \`\`\`\n> ${R}\n> \`\`\`\n> ${R}`, `> \`\`\`\n> ${R}\n> \`\`\`\n> ${D}`, 'a fence inside a quote'],
+    [`\\${R}`, `\\${R}`, 'an escaped !'],
+    [`!\\[x](cyberpad-image:${A})`, `!\\[x](cyberpad-image:${A})`],
+    [`\\\\${R}`, `\\\\${D}`, 'an escaped backslash, then a picture'],
+    [`${'x'.repeat(5000)} ${R}`, `${'x'.repeat(5000)} ${R}`, 'a line too long to be parsed is text'],
+    [`# ${R}\n- ${R}\n| ${R} |`, `# ${D}\n- ${D}\n| ${D} |`],
+    [`![x](cyberpad-image:${B})`, `![x](cyberpad-image:${B})`, 'an id the note does not hold'],
+  ];
+  for (const [src, want, why] of cases) {
+    const out = images.inlineData(src, lookup);
+    assert.equal(out.text, want, why || src.slice(0, 30));
+    assert.equal(out.added, want.length - src.length);
+    // The same text through the parser: a picture exactly where the export wrote one.
+    const shown = JSON.stringify(markdown.parse(src)).split(`"type":"image","id":"${A}"`).length - 1;
+    assert.equal(out.count, shown, `${why || src.slice(0, 30)}: as many as the preview shows`);
+  }
+  const big = images.inlineData(`${R}\n\`${R}\``, lookup);
+  assert.equal(big.count, 1);
+  assert.equal(big.added, D.length - R.length, 'the size a dialog shows is the size of what is written');
 });

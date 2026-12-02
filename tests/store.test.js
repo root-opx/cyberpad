@@ -1684,3 +1684,72 @@ test('images: prototype-polluting keys in an image list do nothing', () => {
   assert.equal({}.polluted, undefined);
   assert.equal(Object.prototype.images, undefined);
 });
+
+test('images: the mark of images not yet re-encoded is exactly true, and only on an encrypted note with images', () => {
+  const sealed = { id: IMG_A, cipher: { ...ENV } };
+  const enc = { ...store.createNote('', 1000, ID), cipher: { ...ENV }, images: [sealed], imagesPending: true };
+  const text = store.serialize({ notes: [enc], settings: store.DEFAULT_SETTINGS, activeId: ID });
+  assert.deepEqual(Object.keys(JSON.parse(text).notes[0]), ['id', 'body', 'cipher', 'pinned', 'created', 'updated', 'history', 'file', 'folder', 'lang', 'images', 'imagesPending']);
+  assert.equal(JSON.parse(text).notes[0].imagesPending, true);
+  assert.deepEqual(store.parseStored(text).notes, [enc], 'it survives a restart');
+  // Anything but the literal true is no mark.
+  for (const v of [false, 1, 'true', 'yes', null, {}, [true]]) {
+    const n = store.validateNote({ ...enc, imagesPending: v });
+    assert.ok(n && !('imagesPending' in n), JSON.stringify(v));
+    assert.ok(!store.serialize({ notes: [{ ...enc, imagesPending: v }], settings: store.DEFAULT_SETTINGS, activeId: ID }).includes('imagesPending'), JSON.stringify(v));
+  }
+  // A plain note never carries it, nor does a note without images: nothing is written and nothing is read back.
+  const plain = { ...store.createNote('x', 1000, ID), images: [imageEntry(IMG_A)], imagesPending: true };
+  assert.ok(!('imagesPending' in store.validateNote(plain)));
+  assert.ok(!store.serialize({ notes: [plain], settings: store.DEFAULT_SETTINGS, activeId: ID }).includes('imagesPending'));
+  const bare = { ...store.createNote('', 1000, ID), cipher: { ...ENV }, imagesPending: true };
+  assert.ok(!('imagesPending' in store.validateNote(bare)));
+  assert.ok(!store.serialize({ notes: [bare], settings: store.DEFAULT_SETTINGS, activeId: ID }).includes('imagesPending'));
+  assert.ok(!('imagesPending' in store.validateNote({ ...enc, images: [{ id: 'bad', cipher: ENV }] })), 'no valid image left: no mark');
+  // A backup carries it, and so does the bin, which stays strict about it.
+  assert.equal(JSON.parse(store.makeBackup([enc], 5)).notes[0].imagesPending, true);
+  assert.equal(store.parseBackup(store.makeBackup([enc], 5))[0].imagesPending, true);
+  assert.ok(!store.makeBackup([{ ...enc, imagesPending: undefined }], 5).includes('imagesPending'));
+  const trash = store.addToTrash([], enc, 9);
+  assert.equal(trash[0].note.imagesPending, true);
+  const stored = JSON.parse(JSON.stringify(trash));
+  assert.deepEqual(store.validateTrash(stored), trash);
+  for (const v of [false, 1, 'true', null]) {
+    assert.deepEqual(store.validateTrash([{ note: { ...stored[0].note, imagesPending: v }, deletedAt: 9 }]), [], JSON.stringify(v));
+  }
+  const plainTrash = JSON.parse(JSON.stringify(store.addToTrash([], { ...store.createNote('x', 1, ID), images: [imageEntry(IMG_A)] }, 9)));
+  assert.equal(store.validateTrash(plainTrash).length, 1);
+  assert.deepEqual(store.validateTrash([{ note: { ...plainTrash[0].note, imagesPending: true }, deletedAt: 9 }]), [], 'a mark on a plain note in the bin refuses the entry');
+});
+
+test('images: what could not be kept on load is counted, once, as a number', () => {
+  const good = imageEntry(IMG_A);
+  const note = (id, list) => ({ ...store.createNote('x', 1000, id), images: list });
+  // Nothing lost: the state has no such field, exactly as before.
+  const clean = store.validateState({ v: 1, notes: [note(nid(1), [good])] });
+  assert.ok(!('imagesDropped' in clean));
+  assert.ok(!('imagesDropped' in store.validateState({ v: 1, notes: [store.createNote('x', 1, nid(1))] })));
+  assert.ok(!('imagesDropped' in store.parseStored('')));
+  // Invalid entries, a second entry with the same id, and more than a note may hold.
+  const bad = store.validateState({ v: 1, notes: [note(nid(1), [good, { ...good, id: IMG_B, mime: 'image/gif' }, good, null])] });
+  assert.equal(bad.imagesDropped, 3);
+  assert.equal(bad.notes[0].images.length, 1);
+  const data = imageB64(png());
+  const many = store.validateState({ v: 1, notes: [note(nid(1), Array.from({ length: 230 }, (_, i) => ({ id: hexId(i + 1), mime: 'image/png', w: 1, h: 1, data })))] });
+  assert.equal(many.imagesDropped, 30);
+  // Past the total: counted together with the rest.
+  const big = Array.from({ length: 11 }, (_, i) => ({ ...note(nid(i + 1), [bigEntry(i + 1), { nope: 1 }]), updated: 100 + i }));
+  const over = store.validateState({ v: 1, notes: big });
+  assert.equal(over.imagesDropped, 11 + 1);
+  // A number only: no id, no title, nothing of a note.
+  assert.equal(typeof over.imagesDropped, 'number');
+  // A backup reports the same through the object handed in.
+  const stats = { dropped: 0 };
+  const notes = store.parseBackup(JSON.stringify({ app: 'cyberpad', v: 1, notes: [note(nid(1), [good, { ...good, id: IMG_B, data: 'AAAA' }])] }), 5, stats);
+  assert.equal(notes[0].images.length, 1);
+  assert.equal(stats.dropped, 1);
+  const none = { dropped: 7 };
+  store.parseBackup(JSON.stringify({ app: 'cyberpad', v: 1, notes: [note(nid(1), [good])] }), 5, none);
+  assert.equal(none.dropped, 0);
+  assert.doesNotThrow(() => store.parseBackup(JSON.stringify({ app: 'cyberpad', v: 1, notes: [] }), 5, 'not an object'));
+});

@@ -227,9 +227,10 @@
    * The images of a note: a new list of the valid entries, at most images.LIMITS.perNote. A plain note holds
    * { id, mime, w, h, data } (images.validateEntry), an encrypted one { id, cipher }: an entry of the other kind
    * is dropped, so plain image data never sits next to ciphertext. A bad entry, or a second one with the same id,
-   * is dropped and the note stays; nothing is repaired.
+   * is dropped and the note stays; nothing is repaired. `stats`, when given, counts what was dropped
+   * (`stats.dropped`), so the page can say once that pictures could not be kept.
    */
-  function validateImages(list, encrypted) {
+  function validateImages(list, encrypted, stats) {
     if (!Array.isArray(list)) return [];
     const seen = new Set();
     const out = [];
@@ -240,6 +241,7 @@
       seen.add(e.id);
       out.push(e);
     }
+    if (isObj(stats) && list.length > out.length) stats.dropped = (Number.isSafeInteger(stats.dropped) ? stats.dropped : 0) + (list.length - out.length);
     return out;
   }
 
@@ -263,7 +265,7 @@
     return capped.dropped;
   }
 
-  function validateNote(n, now = Date.now()) {
+  function validateNote(n, now = Date.now(), stats = null) {
     if (!isObj(n) || !isId(n.id)) return null;
     let cipher = null;
     if (n.cipher != null) {
@@ -274,7 +276,7 @@
     if (body.length > LIMITS.body) return null;
     const created = isTime(n.created) ? n.created : now;
     const updated = isTime(n.updated) ? n.updated : created;
-    const imgs = validateImages(n.images, cipher !== null);
+    const imgs = validateImages(n.images, cipher !== null, stats);
     const note = {
       id: n.id,
       body: cipher ? '' : body,           // never keep plaintext next to ciphertext
@@ -288,17 +290,20 @@
       lang: cleanLang(n.lang),
     };
     if (imgs.length) note.images = imgs; // a note without images has no such field, as before images existed
+    // The images of an encrypted note that came from a backup have not been re-encoded yet (that needs the note's
+    // key): exactly `true`, and only on an encrypted note that has images. Anything else is no flag.
+    if (imgs.length && cipher !== null && n.imagesPending === true) note.imagesPending = true;
     return note;
   }
 
-  function validateNotes(list, now) {
+  function validateNotes(list, now, stats = null) {
     if (!Array.isArray(list)) return [];
     const seen = new Set();
     const links = new Set();
     const folders = new Set();
     const out = [];
     for (const raw of list.slice(0, LIMITS.notes)) {
-      const n = validateNote(raw, now);
+      const n = validateNote(raw, now, stats);
       if (!n || seen.has(n.id)) continue;
       seen.add(n.id);
       // One file, one note: only the first note holding a link id keeps it.
@@ -345,6 +350,8 @@
     if (hasOwn(raw, 'images')) {
       if (!Array.isArray(raw.images) || !raw.images.length || !n.images || n.images.length !== raw.images.length) return null;
     }
+    // The mark of images not yet re-encoded: absent, or exactly `true` on an encrypted note with images.
+    if (hasOwn(raw, 'imagesPending') && (raw.imagesPending !== true || n.imagesPending !== true)) return null;
     return n;
   }
 
@@ -400,6 +407,7 @@
       lang: cleanLang(n.lang),
     };
     if (imgs.length) out.images = imgs;
+    if (imgs.length && n.cipher && n.imagesPending === true) out.imagesPending = true;
     return out;
   }
 
@@ -593,16 +601,21 @@
     // A vault envelope also carries v: 1. It is never read as (empty) notes.
     if (claimsVault(raw)) return { ...emptyState(), error: 'vault' };
     if (!isObj(raw) || raw.v !== SCHEMA) return { ...emptyState(), error: raw == null ? null : 'unsupported' };
-    const notes = validateNotes(raw.notes, now);
+    const stats = { dropped: 0 };
+    const notes = validateNotes(raw.notes, now, stats);
     const trash = hasOwn(raw, 'trash') ? validateTrash(raw.trash, now) : [];
-    capImages(notes, trash);
-    return {
+    const dropped = stats.dropped + capImages(notes, trash);
+    const state = {
       notes,
       trash,
       settings: validateSettings(raw.settings),
       activeId: isId(raw.activeId) ? raw.activeId : null,
       error: null,
     };
+    // How many images of the notes could not be kept (not valid, over 200 in a note, past the total): a number
+    // only, and only when there is something to say, so a state that loses nothing reads exactly as before.
+    if (dropped > 0) state.imagesDropped = dropped;
+    return state;
   }
 
   function parseStored(text, now = Date.now()) {
@@ -837,12 +850,14 @@
           file: null, // a link to a file on this computer never travels in a backup
         };
         if (imgs.length) out.images = imgs; // as in the stored state: an encrypted note's images are ciphertext
+        if (imgs.length && n.cipher && n.imagesPending === true) out.imagesPending = true;
         return out;
       }),
     }, null, 2);
   }
 
-  function parseBackup(text, now = Date.now()) {
+  /** `stats`, when given, gets `dropped`: how many images of the backup's notes were not valid or over the limits. */
+  function parseBackup(text, now = Date.now(), stats = null) {
     let raw;
     try { raw = JSON.parse(text); } catch (err) {
       if (err instanceof SyntaxError) throw new StoreError('not-backup');
@@ -852,8 +867,10 @@
     if (!isObj(raw) || !appOk || raw.v !== SCHEMA || !Array.isArray(raw.notes)) {
       throw new StoreError('not-backup');
     }
-    const notes = validateNotes(raw.notes, now).map((n) => ({ ...n, file: null }));
-    capImages(notes, []); // a backup on its own never holds more images than the total limit
+    const count = { dropped: 0 };
+    const notes = validateNotes(raw.notes, now, count).map((n) => ({ ...n, file: null }));
+    count.dropped += capImages(notes, []); // a backup on its own never holds more images than the total limit
+    if (isObj(stats)) stats.dropped = count.dropped;
     return notes;
   }
 
