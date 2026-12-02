@@ -470,6 +470,7 @@
     S.trash = state.trash;
     S.settings = state.settings;
     S.activeId = state.activeId;
+    saidImagesDropped(state.imagesDropped);
     const empty = S.notes.length === 0;
     if (!S.notes.length) S.notes.push(store.createNote(welcomeText()));
     if (!active()) S.activeId = sortedNotes()[0].id;
@@ -812,7 +813,9 @@
     const gen = M.gen;
     await flushSeals();
     if (gen !== M.gen || noteById(note.id) !== note || !S.plain.has(note.id)) return; // cleared or locked meanwhile
-    // All or nothing: the note becomes plain only when every one of its images is open in memory.
+    // All or nothing: the note becomes plain only when every one of its images is open in memory (and none is
+    // still waiting to be re-encoded after an import).
+    if (note.imagesPending === true) { toast('The pictures of this imported note have not been checked yet. Lock the note and unlock it again, then try again.', 'error'); return; }
     const open = S.imgPlain.get(note.id) || new Map();
     const pics = imagesOf(note).map((e) => open.get(e.id) || null);
     if (pics.includes(null)) {
@@ -854,12 +857,27 @@
     try {
       const { keyInfo, text } = await vault.unlock(els.unlockPass.value, note.cipher);
       const pics = await openImages(note, keyInfo); // never throws: an image that does not open is left out
+      // Images that came in with a backup are re-encoded now, the first time their note is open (see recheckImages).
+      const checked = note.imagesPending === true ? await recheckImages(note, keyInfo, pics.open) : null;
       // The page was cleared, or the note went or changed, while the key was derived: nothing is kept.
       if (gen !== M.gen || appLocked() || noteById(note.id) !== note) { els.unlockPass.value = ''; return; }
       S.keys.set(note.id, keyInfo);
       S.plain.set(note.id, text);
-      if (pics.open.size) S.imgPlain.set(note.id, pics.open);
-      if (pics.failed) setTimeout(() => toast(`${plural(pics.failed, 'image')} of this note could not be opened.`, 'error'), 0);
+      if (checked && note.images === checked.from) {
+        // Only the re-encoded, re-sealed images are kept; the mark goes, and the note is saved in that form.
+        if (checked.sealed.length) note.images = checked.sealed;
+        else delete note.images;
+        delete note.imagesPending;
+        if (checked.open.size) S.imgPlain.set(note.id, checked.open);
+        persistNow();
+        if (checked.dropped) setTimeout(() => toast(`${plural(checked.dropped, 'picture')} of this imported note could not be checked and re-encoded, so ${checked.dropped === 1 ? 'it was' : 'they were'} removed.`, 'error'), 0);
+      } else if (note.imagesPending === true) {
+        // Not re-encoded (images cannot be prepared here): the note stays marked and its images stay hidden.
+        setTimeout(() => toast('The pictures of this imported note have not been checked yet, so they are not shown. Unlock the note again in the desktop app.', 'error'), 0);
+      } else {
+        if (pics.open.size) S.imgPlain.set(note.id, pics.open);
+        if (pics.failed) setTimeout(() => toast(`${plural(pics.failed, 'picture')} of this note could not be opened with this passphrase, so ${pics.failed === 1 ? 'it is' : 'they are'} not shown (this happens when the note was read in from a .cpnote file sealed with another passphrase). Delete ${pics.failed === 1 ? 'its line' : 'their lines'} and run "Remove unused images", then add the ${pics.failed === 1 ? 'picture' : 'pictures'} again.`, 'error'), 0);
+      }
       S.unlockFails = 0;
       els.unlockError.textContent = '';
       els.unlockPass.value = '';
@@ -1399,6 +1417,7 @@
     S.trash = opened.state.trash;
     S.settings = opened.state.settings;
     S.activeId = opened.state.activeId;
+    saidImagesDropped(opened.state.imagesDropped);
     if (!S.notes.length) S.notes.push(store.createNote(''));
     if (!active()) S.activeId = sortedNotes()[0].id;
     M.keyInfo = opened.keyInfo;
@@ -3202,6 +3221,7 @@
     if (!note || !stored) return null;
     if (!note.cipher) return typeof stored.data === 'string' ? stored : null;
     if (isLocked(note)) return null;
+    if (note.imagesPending === true) return null; // from a backup and not re-encoded yet: not shown, exported or copied
     const open = S.imgPlain.get(note.id);
     return (open && open.get(stored.id)) || null;
   }
@@ -3290,6 +3310,15 @@
     return { open, failed };
   }
 
+  /**
+   * After a load: says once how many images of the stored notes could not be kept (not valid, more than a note may
+   * hold, or past the total). A number only: no note is named, so nothing of an encrypted note is said.
+   */
+  function saidImagesDropped(n) {
+    if (!Number.isSafeInteger(n) || n < 1) return;
+    setTimeout(() => toast(`${plural(n, 'picture')} in your saved notes could not be kept (damaged, or over the limits for images) and ${n === 1 ? 'was' : 'were'} left out.`, 'error'), 0);
+  }
+
   /** Why no image can be added to this note now, as a sentence, or null. */
   function imageTargetProblem(note) {
     if (!note || !isEditable(note)) return 'Open a note, or unlock this one, to add an image.';
@@ -3298,12 +3327,14 @@
   }
 
   /**
-   * Decodes an offered image and encodes it again on a canvas: the only place a file's bytes are decoded, and it
-   * runs only after images.inspect accepted them (type by signature, file size, and width and height from the
-   * header). The decoded size must be the one the header gave. The picture is drawn at its stored size (longer side
-   * at most 2,560 pixels) and encoded as the type it came as; nothing of the original bytes is kept, so metadata
-   * and anything appended to the file are gone. The result is checked again by images.checkEncoded.
-   * Resolves { ok: true, mime, w, h, bytes } or { ok: false, reason }.
+   * Decodes an offered image and encodes it again on a canvas: the only place image bytes from outside are decoded
+   * (an added file, an image of an imported backup), and it runs only after images.inspect accepted them (type by
+   * signature, size, and width and height from the header). The decoded size must be the one the header gave. The
+   * picture is drawn at its stored size (longer side at most 2,560 pixels) and encoded as the type it came as;
+   * nothing of the original bytes is kept, so metadata, further frames and anything appended are gone. A PNG that
+   * comes out over the size limit is encoded once more as JPEG (on white, quality 0.85), under the same limits.
+   * Every result is checked again by images.checkEncoded.
+   * Resolves { ok: true, mime, w, h, bytes, asJpeg } or { ok: false, reason }.
    */
   async function reencodeImage(bytes, info) {
     if (typeof createImageBitmap !== 'function') return { ok: false, reason: 'unsupported' };
@@ -3318,26 +3349,131 @@
       if (!IM.decodedMatches(info, bitmap.width, bitmap.height)) return { ok: false, reason: 'mismatch' };
       const size = IM.targetSize(bitmap.width, bitmap.height);
       if (!size) return { ok: false, reason: 'dimensions' };
-      const canvas = h('canvas');
-      canvas.width = size.w;
-      canvas.height = size.h;
-      const pen = canvas.getContext('2d');
-      if (!pen) return { ok: false, reason: 'unsupported' };
-      pen.drawImage(bitmap, 0, 0, size.w, size.h);
-      const blob = await new Promise((resolve) => { canvas.toBlob(resolve, info.mime, IM.LIMITS.jpegQuality); });
-      canvas.width = 0; // lets go of the pixels
-      canvas.height = 0;
-      if (!blob) return { ok: false, reason: 'encode' };
-      if (blob.size > IM.LIMITS.imageBytes) return { ok: false, reason: 'too-big' };
-      const out = new Uint8Array(await blob.arrayBuffer());
-      const check = IM.checkEncoded(info.mime, out, size.w, size.h);
-      return check.ok ? { ok: true, mime: info.mime, w: size.w, h: size.h, bytes: out } : check;
+      const first = await encodeBitmap(bitmap, size, info.mime);
+      if (first.ok || first.reason !== 'too-big' || info.mime !== 'image/png') return first;
+      const second = await encodeBitmap(bitmap, size, 'image/jpeg');
+      return second.ok ? { ...second, asJpeg: true } : second;
     } catch (err) {
       console.error('image prepare failed', errName(err));
       return { ok: false, reason: 'encode' };
     } finally {
       if (bitmap && typeof bitmap.close === 'function') bitmap.close();
     }
+  }
+
+  /** One encoding of a decoded picture at `size` as `mime` (from the allow-list), checked: see reencodeImage. */
+  async function encodeBitmap(bitmap, size, mime) {
+    if (!IM.isMime(mime)) return { ok: false, reason: 'encode' };
+    const canvas = h('canvas');
+    canvas.width = size.w;
+    canvas.height = size.h;
+    const pen = canvas.getContext('2d');
+    if (!pen) return { ok: false, reason: 'unsupported' };
+    if (mime === 'image/jpeg') { // JPEG has no transparency: what was see-through becomes white, not black
+      pen.fillStyle = '#ffffff';
+      pen.fillRect(0, 0, size.w, size.h);
+    }
+    pen.drawImage(bitmap, 0, 0, size.w, size.h);
+    const blob = await new Promise((resolve) => { canvas.toBlob(resolve, mime, IM.LIMITS.jpegQuality); });
+    canvas.width = 0; // lets go of the pixels
+    canvas.height = 0;
+    if (!blob) return { ok: false, reason: 'encode' };
+    if (blob.size > IM.LIMITS.imageBytes) return { ok: false, reason: 'too-big' };
+    const out = new Uint8Array(await blob.arrayBuffer());
+    const check = IM.checkEncoded(mime, out, size.w, size.h);
+    return check.ok ? { ok: true, mime, w: size.w, h: size.h, bytes: out, asJpeg: false } : check;
+  }
+
+  /**
+   * An image that came from outside CyberPad's own re-encoding (a backup): the same path as an added file. Its
+   * bytes are inspected, decoded, encoded again and validated; the new entry keeps the id, so the note's text still
+   * refers to it. Resolves the new entry, or null when any step refuses it. Never throws.
+   */
+  async function reencodeEntry(entry) {
+    try {
+      const bytes = IM.importedBytes(entry);
+      const info = bytes ? IM.inspect(bytes) : { ok: false };
+      if (!info.ok) return null;
+      const made = await reencodeImage(bytes, info);
+      if (!made.ok) return null;
+      const fresh = IM.validateEntry({ id: entry.id, mime: made.mime, w: made.w, h: made.h, data: IM.toBase64(made.bytes) });
+      return fresh && IM.entryBytes(fresh) ? fresh : null;
+    } catch (err) {
+      console.error('image check failed', errName(err));
+      return null;
+    }
+  }
+
+  /**
+   * The notes of an imported backup, with their images made safe to keep. Every image of a plain note is
+   * re-encoded here, one after the other (reencodeEntry); one that fails is left out and counted, and the note
+   * comes in without it. At most images.LIMITS.importImages are re-encoded for one backup; any beyond that are
+   * left out and counted too. The images of an encrypted note cannot be read here: the note is marked
+   * (`imagesPending`), nothing of them is shown, exported or copied, and they are re-encoded when the note is
+   * first unlocked (recheckImages). `gone()` is asked after every wait.
+   * Resolves { notes, kept, failed, pending }, or null when the page was locked or cleared meanwhile.
+   */
+  async function reencodeImported(notes, gone) {
+    let budget = IM.LIMITS.importImages;
+    let kept = 0;
+    let failed = 0;
+    let pending = 0;
+    const out = [];
+    for (const n of notes) {
+      const list = imagesOf(n);
+      if (!list.length) { out.push(n); continue; }
+      if (n.cipher) {
+        pending += list.length;
+        out.push({ ...n, imagesPending: true });
+        continue;
+      }
+      const fresh = [];
+      for (const e of list) {
+        if (budget <= 0) { failed++; continue; }
+        budget--;
+        const made = await reencodeEntry(e);
+        if (gone()) return null;
+        if (made) { fresh.push(made); kept++; } else failed++;
+      }
+      const copy = { ...n };
+      if (fresh.length) copy.images = fresh;
+      else delete copy.images;
+      out.push(copy);
+    }
+    return { notes: out, kept, failed, pending };
+  }
+
+  /**
+   * The first unlock of an encrypted note whose images came from a backup: each opened image is re-encoded and
+   * sealed again under the note's key. One at a time and all or nothing per image: an image that did not open,
+   * cannot be re-encoded or cannot be sealed is dropped and counted, and the unlock goes on. Nothing of the note is
+   * changed here: resolves { from, sealed, open, dropped } for the caller to commit, or null when images cannot be
+   * prepared in this browser at all (then the note stays marked and its images stay hidden).
+   */
+  async function recheckImages(note, keyInfo, opened) {
+    if (typeof createImageBitmap !== 'function') return null;
+    const from = note.images;
+    const sealed = [];
+    const open = new Map();
+    let dropped = 0;
+    // A re-encoded picture can be larger than the one that came in: the limits are checked again, image by image.
+    let used = Math.max(0, imageBytesUsed() - IM.usedBytes([note], []));
+    for (const stored of imagesOf(note)) {
+      const plain = stored ? opened.get(stored.id) : null;
+      const made = plain ? await reencodeEntry(plain) : null;
+      let done = null;
+      const size = made ? IM.entryBytesCount(made) : 0;
+      if (made && !IM.addProblem({ count: sealed.length, used, size })) {
+        used += size;
+        try {
+          [done] = await sealImages(keyInfo, [made]);
+        } catch (err) {
+          console.error('image seal failed', errName(err));
+        }
+      }
+      if (done) { sealed.push(done); open.set(made.id, made); } else dropped++;
+    }
+    return { from, sealed, open, dropped };
   }
 
   /** The reference of a new image, on a line of its own at the cursor: what to insert and whether it fits in the note. */
@@ -3420,7 +3556,9 @@
       if (first && platform.isDesktop && note.file) {
         toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.');
       } else {
-        toast(`Image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`);
+        toast(made.asJpeg
+          ? `Image added as JPEG (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
+          : `Image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`);
       }
       return true;
     } catch (err) {
@@ -3447,6 +3585,7 @@
     input.click();
   }
 
+  const DROP_MAX = 20; // files taken from one drop, as for an import
   const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|bmp|ico|tiff?|avif|heic)$/i;
 
   /**
@@ -3459,7 +3598,8 @@
     const gone = () => gen !== M.gen || appLocked();
     const pictures = [];
     const others = [];
-    for (const file of dropped.slice(0, 20)) {
+    if (dropped.length > DROP_MAX) toast(`Only the first ${DROP_MAX} of the ${dropped.length} dropped files were taken; the rest were ignored.`, 'error');
+    for (const file of dropped.slice(0, DROP_MAX)) {
       let head = null;
       try {
         head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
@@ -3514,29 +3654,36 @@
   }
 
   /**
-   * Remove unused images: in every note whose text can be read, the images that neither the text nor an earlier
-   * version mentions. A locked note is left alone. Says how many went.
+   * Lets go of unused images (images.pruneUnused): an image goes only when neither its own note's text or earlier
+   * versions mention it, nor those of any other note that can be read, so a reference moved to another note never
+   * costs the picture. `readable(note)` gives the text of a note, or null to leave the note alone (a locked note:
+   * its text cannot be read, so it neither loses images nor keeps another note's). Returns how many went.
    */
-  function removeUnusedImages() {
-    if (appLocked()) return;
+  function pruneImages(readable) {
+    const notes = S.notes;
+    const result = IM.pruneUnused(notes.map((n) => ({ images: imagesOf(n), body: readable(n), history: n.history })));
     let removed = 0;
-    let locked = 0;
-    for (const n of S.notes) {
-      if (!imagesOf(n).length) continue;
-      const body = isLocked(n) ? null : bodyOf(n);
-      if (typeof body !== 'string') { locked++; continue; }
-      const out = IM.dropUnused(n.images, body, n.history);
-      if (!out.removed) continue;
+    notes.forEach((n, i) => {
+      const out = result[i];
+      if (!out.removed) return;
       removed += out.removed;
       if (out.kept.length) n.images = out.kept;
-      else delete n.images;
+      else { delete n.images; delete n.imagesPending; }
       const open = S.imgPlain.get(n.id);
       if (open) {
         const keep = new Set(out.kept.map((e) => e.id));
         for (const id of [...open.keys()]) if (!keep.has(id)) open.delete(id);
         if (!open.size) S.imgPlain.delete(n.id);
       }
-    }
+    });
+    return removed;
+  }
+
+  /** Remove unused images: every note whose text can be read; a locked note is left alone. Says how many went. */
+  function removeUnusedImages() {
+    if (appLocked()) return;
+    const locked = S.notes.filter((n) => imagesOf(n).length && isLocked(n)).length;
+    const removed = pruneImages((n) => { const body = isLocked(n) ? null : bodyOf(n); return typeof body === 'string' ? body : null; });
     if (removed) {
       persistNow();
       renderPreview(); // also releases the blob address of anything that went
@@ -3546,38 +3693,44 @@
   }
 
   /**
-   * At start only, never while editing (so that an undo can bring a reference back): the images of a plain note
-   * that neither its text nor an earlier version mentions are let go. Encrypted notes are locked at start, so
-   * theirs stay until "Remove unused images" is run with the note unlocked. Nothing is saved for this alone: the
-   * next save writes the state without them.
+   * At start only, never while editing (so that an undo can bring a reference back): unused images of plain notes
+   * are let go. Encrypted notes are locked at start, so theirs stay until "Remove unused images" is run with the
+   * note unlocked. Says how many went, and saves the state without them.
    */
   function pruneImagesAtStart() {
-    for (const n of S.notes) {
-      if (n.cipher || !imagesOf(n).length) continue;
-      const out = IM.dropUnused(n.images, n.body, n.history);
-      if (!out.removed) continue;
-      if (out.kept.length) n.images = out.kept;
-      else delete n.images;
-    }
+    const removed = pruneImages((n) => (n.cipher ? null : n.body));
+    if (!removed) return;
+    persistNow();
+    toast(`${plural(removed, 'unused image')} removed at start: no note mentions ${removed === 1 ? 'it' : 'them'} any more.`);
   }
 
   /**
-   * The images a report's text shows, taken from the notes it was built from (`sources`: the caller decides which
-   * may be read), as far as the limits allow: { kept, left }. `kept` are readable entries, in the order the text
-   * mentions them; `left` counts the ones that did not fit.
+   * Before a report is built from `notes` (the ones whose images may be read: the caller decides): which picture
+   * each image id in their texts stands for (images.resolveSources). An id is resolved from the note whose own text
+   * mentions it; when two notes hold different pictures under one id, their texts get fresh ids for the report.
+   * Returns { body(note), lookup }: the text to build the report from, and the entries by id.
    */
-  function reportImages(body, sources) {
-    const ids = IM.refsIn(body);
-    if (!ids.size) return { kept: [], left: 0 };
-    const found = new Map();
-    for (const n of sources) {
-      for (const stored of imagesOf(n)) {
-        if (!stored || !ids.has(stored.id) || found.has(stored.id)) continue;
-        const entry = openEntry(n, stored);
-        if (entry && IM.entryBytes(entry)) found.set(stored.id, entry);
-      }
-    }
-    return IM.fitCopies([...ids].map((id) => found.get(id)).filter(Boolean), { count: 0, used: imageBytesUsed() });
+  function reportPlan(notes) {
+    const texts = notes.map((n) => (isLocked(n) ? null : bodyOf(n)));
+    const plan = IM.resolveSources(notes.map((n, i) => {
+      if (typeof texts[i] !== 'string' || !imagesOf(n).length) return { body: typeof texts[i] === 'string' ? texts[i] : '', images: [] };
+      const ids = IM.refsIn(texts[i]);
+      const readable = imagesOf(n).filter((st) => st && ids.has(st.id)).map((st) => openEntry(n, st)).filter((e) => e && IM.entryBytes(e));
+      return { body: texts[i], images: readable };
+    }));
+    const bodies = new Map();
+    notes.forEach((n, i) => { if (typeof texts[i] === 'string') bodies.set(n, plan.bodies[i]); });
+    return { body: (n) => (bodies.has(n) ? bodies.get(n) : bodyOf(n)), lookup: plan.lookup };
+  }
+
+  /**
+   * The images a report's text shows, by the plan made before it was built, as far as the limits allow:
+   * { kept, left }. `kept` are readable entries in the order the text mentions them; `left` counts the ones that
+   * did not fit.
+   */
+  function reportImages(body, plan) {
+    const found = [...IM.refsIn(body)].map((id) => plan.lookup.get(id)).filter(Boolean);
+    return IM.fitCopies(found, { count: 0, used: imageBytesUsed() });
   }
 
   /** A report's text with a closing line that counts the images left out, when there are any and the line still fits. */
@@ -3587,23 +3740,77 @@
     return `${body}${body.endsWith('\n') ? '' : '\n'}\n${line}\n`;
   }
 
-  /** For an export: how many pictures the text shows that the note holds, and how many characters they add to the file. */
-  function exportImagePlan(note, text) {
-    let count = 0;
-    let chars = 0;
-    if (typeof text !== 'string') return { count, chars };
-    for (const id of IM.refsIn(text)) {
-      const entry = imageEntry(note, id);
-      if (entry) { count++; chars += entry.data.length; }
-    }
-    return { count, chars };
+  /**
+   * A Markdown note's text as it is exported: each picture the preview shows becomes a `data:` address in the file
+   * (images.inlineData; a reference in a code span or a code block stays text). { text, count, added }: what is
+   * written, how many pictures are in it and how many characters they add. The dialog's numbers come from here,
+   * so they are the numbers of what is written. Only text in a file: no element ever gets a `data:` address.
+   */
+  function exportWithImages(note, text) {
+    return IM.inlineData(text, (id) => checkedImageEntry(note, id));
   }
 
-  const exportImageNotice = (plan) => `This note shows ${plural(plan.count, 'image')}. ${plan.count === 1 ? 'It is' : 'They are'} written into the file itself, so the file is complete on its own and about ${sizeText(plan.chars)} larger.`;
+  const exportImageNotice = (plan) => `This note shows ${plural(plan.count, 'image')}. ${plan.count === 1 ? 'It is' : 'They are'} written into the file itself, so the file is complete on its own and ${sizeText(plan.added)} larger.`;
 
-  /** The text of an exported note: each picture it shows becomes a `data:` address in the file. Only text in a file: no element ever gets one. */
-  function exportTextWithImages(note, text) {
-    return IM.inlineData(text, (id) => checkedImageEntry(note, id)).text;
+  /**
+   * Text pasted into a Markdown note may refer to pictures of another note (a reference cut from one note and
+   * pasted here). For every id the pasted text mentions that this note lacks and another readable note holds, the
+   * picture is copied here, within the limits, so the reference keeps showing it. For an encrypted target the
+   * copies are sealed with its key first. A picture of an encrypted note is never copied into a plain note: that
+   * is refused and said, as the safer of the two choices. A toast says how many were copied and how many were not.
+   */
+  function adoptPastedImages(note, text) {
+    if (!isEditable(note) || isScript(note) || typeof text !== 'string' || !text.includes(IM.SCHEME)) return;
+    const have = new Set(imagesOf(note).map((e) => e.id));
+    const wanted = new Set([...IM.refsIn(text)].filter((id) => !have.has(id)).slice(0, IM.LIMITS.perNote));
+    if (!wanted.size) return;
+    const found = new Map();
+    const refused = new Set();
+    for (const n of S.notes) {
+      if (n === note) continue;
+      for (const stored of imagesOf(n)) {
+        if (!stored || !wanted.has(stored.id) || found.has(stored.id)) continue;
+        const entry = openEntry(n, stored);
+        if (!entry || !IM.entryBytes(entry)) continue;
+        if (n.cipher && !note.cipher) { refused.add(stored.id); continue; } // nothing of an encrypted note goes into a plain one unasked
+        found.set(stored.id, entry);
+      }
+    }
+    for (const id of found.keys()) refused.delete(id);
+    const fit = IM.fitCopies([...wanted].map((id) => found.get(id)).filter(Boolean), { count: imagesOf(note).length, used: imageBytesUsed(), taken: have });
+    const said = (copied) => {
+      const parts = [];
+      if (copied) parts.push(`${plural(copied, 'picture')} copied from ${copied === 1 ? 'its' : 'their'} note into this one.`);
+      if (fit.left) parts.push(`${plural(fit.left, 'picture')} could not be copied: the limits for images are reached.`);
+      if (refused.size) parts.push(`${plural(refused.size, 'picture')} of an encrypted note ${refused.size === 1 ? 'was' : 'were'} not copied into this plain note. Encrypt this note first, or add ${refused.size === 1 ? 'it' : 'them'} again.`);
+      if (parts.length) toast(parts.join(' '), fit.left || refused.size ? 'error' : 'info');
+    };
+    if (!fit.kept.length) { said(0); return; }
+    const copies = fit.kept.map(copyImageEntry);
+    if (!note.cipher) {
+      note.images = [...imagesOf(note), ...copies];
+      markChanged(); // the paste's own input event saves and redraws
+      said(copies.length);
+      return;
+    }
+    const key = S.keys.get(note.id);
+    const gen = M.gen;
+    sealImages(key, copies).then((sealed) => {
+      // Locked, cleared, deleted or re-keyed meanwhile: nothing is added.
+      if (gen !== M.gen || appLocked() || noteById(note.id) !== note || !note.cipher || S.keys.get(note.id) !== key) return;
+      const now = new Set(imagesOf(note).map((e) => e.id));
+      const add = sealed.filter((e) => !now.has(e.id));
+      if (!add.length || imagesOf(note).length + add.length > IM.LIMITS.perNote) return;
+      note.images = [...imagesOf(note), ...add];
+      if (!S.imgPlain.has(note.id)) S.imgPlain.set(note.id, new Map());
+      for (const e of copies) if (add.some((x) => x.id === e.id)) S.imgPlain.get(note.id).set(e.id, e);
+      persistNow();
+      renderPreview();
+      said(add.length);
+    }, (err) => {
+      console.error('image seal failed', errName(err));
+      toast(IM.reasonText('seal'), 'error');
+    });
   }
 
   /** What an imported backup's notes keep of their images next to the ones already held: { notes, dropped }. */
@@ -4460,6 +4667,8 @@
       addImageFile(pic);
       return;
     }
+    // References to pictures of another note bring the pictures along (the paste itself goes on as usual).
+    if (e.clipboardData) adoptPastedImages(active(), e.clipboardData.getData('text/plain'));
     if (isScript(active())) return; // code stays as pasted
     const ed = els.editor;
     if (ed.selectionStart === ed.selectionEnd || !e.clipboardData) return;
@@ -5854,12 +6063,15 @@
     if (!open || !open.folder) return;
     const folder = open.folder;
     // An encrypted note, locked or not, is passed as a bare marker: its title, text and language are never read.
-    const notes = sortedNotes().filter((n) => n.folder === folder).map((n) => (n.cipher
+    const inFolder = sortedNotes().filter((n) => n.folder === folder);
+    // The images the copied text shows come along, from the plain notes only (an encrypted note is never read
+    // here), each from the note whose text mentions it (reportPlan).
+    const plan = reportPlan(inFolder.filter((n) => !n.cipher));
+    const notes = inFolder.map((n) => (n.cipher
       ? { encrypted: true }
-      : { title: titleOf(n), body: bodyOf(n), lang: n.lang || '', encrypted: false }));
+      : { title: titleOf(n), body: plan.body(n), lang: n.lang || '', encrypted: false }));
     const rep = ctf.buildReport({ folder, notes, now: new Date() });
-    // The images the copied text shows come along, from the plain notes only (an encrypted note is never read here).
-    const picks = reportImages(rep.body, S.notes.filter((n) => n.folder === folder && !n.cipher));
+    const picks = reportImages(rep.body, plan);
     const created = addNote(withImagesLeftOut(rep.body, picks.left, 'en'), undefined, folder, '', picks.kept.map(copyImageEntry));
     if (!created) return;
     const left = rep.leftOut.length;
@@ -5878,10 +6090,10 @@
    * The Markdown notes of a folder, in list order, as pentest.buildReport takes them. A locked encrypted note is a
    * bare marker: its title and text are never read. Script notes are not sources.
    */
-  function pentestSources(folder) {
+  function pentestSources(folder, plan = null) {
     return sortedNotes().filter((n) => n.folder === folder && !isScript(n)).map((n) => {
       if (isLocked(n)) return { locked: true };
-      const body = bodyOf(n);
+      const body = plan ? plan.body(n) : bodyOf(n); // with a plan: the text with the image ids the report uses
       if (typeof body !== 'string') return { locked: true }; // unlocked but without its text: treated as locked
       return { body, encrypted: !!n.cipher };
     });
@@ -6000,15 +6212,17 @@
       S.settings.reportLanguage = res.details.lang;
       saveSettings();
     }
-    const build = () => pentest.buildReport({ details: res.details, lang: res.details.lang, now: new Date(), notes: pentestSources(folder) });
+    const build = (plan) => pentest.buildReport({ details: res.details, lang: res.details.lang, now: new Date(), notes: pentestSources(folder, plan) });
+    const folderNotes = () => S.notes.filter((n) => n.folder === folder && !isScript(n));
 
     if (!res.encrypt) {
-      const rep = build();
+      // A plain report takes images from plain notes only: nothing of an encrypted note reaches it, text or picture.
+      const plan = reportPlan(folderNotes().filter((n) => !n.cipher));
+      const rep = build(plan);
       // Text from an encrypted note must never reach a plain note: if the notes changed that way, stop.
       if (rep.error) { toast(pentestFailedMsg(rep), 'error'); return; }
       if (rep.fromEncrypted || !rep.findings) { toast(PENTEST_CHANGED_MSG, 'error'); return; }
-      // A plain report takes images from plain notes only: nothing of an encrypted note reaches it, text or picture.
-      const picks = reportImages(rep.body, S.notes.filter((n) => n.folder === folder && !isScript(n) && !n.cipher));
+      const picks = reportImages(rep.body, plan);
       const body = withImagesLeftOut(rep.body, picks.left, res.details.lang);
       if (addNote(body, undefined, folder, '', picks.kept.map(copyImageEntry))) pentestToast(rep, false, picks.left);
       return;
@@ -6032,12 +6246,13 @@
       plain: () => {
         if (over) return null;
         if (lockedSince()) { stale = true; return null; }
-        const rep = build();
+        // The report is encrypted, so it may take images from the unlocked encrypted notes as well as the plain ones.
+        const plan = reportPlan(folderNotes().filter((n) => !isLocked(n)));
+        const rep = build(plan);
         if (rep.error) { failed = pentestFailedMsg(rep); return null; }
         if (!rep.findings) { changed = true; return null; }
         made = { findings: rep.findings, skippedLocked: rep.skippedLocked, leftOut: rep.leftOut, notRead: rep.notRead };
-        // The report is encrypted, so it may take images from the unlocked encrypted notes as well as the plain ones.
-        picks = reportImages(rep.body, S.notes.filter((n) => n.folder === folder && !isScript(n)));
+        picks = reportImages(rep.body, plan);
         return withImagesLeftOut(rep.body, picks.left, res.details.lang);
       },
       extra: (keyInfo) => (over ? [] : sealImages(keyInfo, picks.kept)), // under the report's own key; a failure creates nothing
@@ -7247,7 +7462,7 @@
     const note = active();
     if (!isEditable(note)) return;
     // A Markdown note's pictures are written into the file, so it is complete on its own: said before it is made.
-    const pics = isScript(note) ? { count: 0, chars: 0 } : exportImagePlan(note, bodyOf(note));
+    const pics = isScript(note) ? { count: 0, added: 0 } : exportWithImages(note, bodyOf(note));
     if (note.cipher) {
       const ok = await confirmDialog('Export without encryption?',
         `The exported file will contain the note as plain text.${pics.count ? ` ${exportImageNotice(pics)} The pictures are not encrypted in the file either.` : ''}`, 'Export plain text', true);
@@ -7265,7 +7480,7 @@
       const fence = '`'.repeat(Math.max(3, longest + 1));
       text = `${fence}${note.lang}\n${text}${text.endsWith('\n') ? '' : '\n'}${fence}\n`;
     } else if (pics.count) {
-      text = exportTextWithImages(note, text);
+      text = exportWithImages(note, text).text; // built from the text as it is now, by the pass the dialog's numbers came from
     }
     const saved = await exportOut('note', `${T.slugify(titleOf(note))}.md`, text, 'text/markdown;charset=utf-8');
     if (saved) toast(`Saved ${saved}.`);
@@ -7275,21 +7490,15 @@
   async function exportNoteFile() {
     const note = active();
     if (!isEditable(note) || !isScript(note)) return;
-    // A script note can hold pictures from when it was a Markdown note: where its text still shows one, it is written in too.
-    const pics = exportImagePlan(note, bodyOf(note));
     if (note.cipher) {
-      const ok = await confirmDialog('Export without encryption?',
-        `The exported file will contain the note as plain text.${pics.count ? ` ${exportImageNotice(pics)} The pictures are not encrypted in the file either.` : ''}`, 'Export plain text', true);
+      const ok = await confirmDialog('Export without encryption?', 'The exported file will contain the note as plain text.', 'Export plain text', true);
       if (!ok || appLocked() || !noteById(note.id)) return;
       if (!isEditable(note)) { toast('The note was locked. Unlock it and try again.', 'error'); return; }
-    } else if (pics.count) {
-      const ok = await confirmDialog('Export with its images?', exportImageNotice(pics), 'Export');
-      if (!ok || appLocked() || !noteById(note.id) || !isEditable(note)) return;
     }
     // An encrypted note's own extension would be .cpnote; this file is plain text, so it gets its language's extension.
     const ext = store.defaultExtFor({ lang: note.lang, cipher: null });
-    const fileText = pics.count ? exportTextWithImages(note, bodyOf(note)) : bodyOf(note);
-    const saved = await exportOut('note', `${T.slugify(titleOf(note)) || 'note'}.${ext}`, fileText, 'text/plain;charset=utf-8');
+    // The source of a script note is written exactly as it is: nothing in it is ever rewritten, image references included.
+    const saved = await exportOut('note', `${T.slugify(titleOf(note)) || 'note'}.${ext}`, bodyOf(note), 'text/plain;charset=utf-8');
     if (saved) toast(`Saved ${saved}.`);
   }
 
@@ -7488,16 +7697,27 @@
         if (gone()) return;
         const type = store.fileTypeOf(ext);
         if (ext === 'json') {
-          const mergeIn = (all) => {
-            // The backup's images were validated like stored ones; here they also have to fit next to the ones already held.
-            const fitted = fitImportedImages(all);
+          // Resolves false when the page was locked or cleared while the backup's images were being re-encoded.
+          const mergeIn = async (all, invalid) => {
+            // The backup's images were validated like stored ones. That is not enough to keep them: each image of
+            // a plain note is decoded and encoded again, as an added image is (reencodeImported).
+            const pictures = all.reduce((sum, n) => sum + (n.cipher ? 0 : imagesOf(n).length), 0);
+            if (pictures) toast(`Checking and re-encoding ${plural(pictures, 'picture')} of ${file.name}…`);
+            const checked = await reencodeImported(all, gone);
+            if (checked === null) return false;
+            // Then they have to fit next to the ones already held.
+            const fitted = fitImportedImages(checked.notes);
             const incoming = fitted.notes;
             const merged = store.mergeNotes(S.notes, incoming);
             S.notes = merged.notes;
             count += merged.added;
             if (merged.added) lastId = S.notes[S.notes.length - 1].id;
-            toast(`Imported ${merged.added} note${merged.added === 1 ? '' : 's'} from ${file.name}${merged.skipped ? `; ${merged.skipped} skipped because the note limit was reached` : ''}.`);
-            if (fitted.dropped) toast(`${plural(fitted.dropped, 'image')} of ${file.name} ${fitted.dropped === 1 ? 'was' : 'were'} left out: ${IM.reasonText('total')}`, 'error');
+            const lost = invalid + checked.failed + fitted.dropped;
+            toast(`Imported ${merged.added} note${merged.added === 1 ? '' : 's'} from ${file.name}${merged.skipped ? `; ${merged.skipped} skipped because the note limit was reached` : ''}.`
+              + (checked.kept ? ` ${plural(checked.kept, 'picture')} checked and re-encoded.` : '')
+              + (checked.pending ? ` ${plural(checked.pending, 'picture')} of encrypted notes will be checked when the note is first unlocked, and ${checked.pending === 1 ? 'is' : 'are'} not shown before that.` : '')
+              + (lost ? ` ${plural(lost, 'picture')} could not be kept (damaged, not a plain PNG or JPEG, or over the limits for images) and ${lost === 1 ? 'was' : 'were'} left out.` : ''), lost ? 'error' : 'info');
+            return true;
           };
           const cipher = encryptedBackupIn(text);
           if (cipher) {
@@ -7505,23 +7725,29 @@
             if (gone()) return;
             if (plain === null) continue; // cancelled
             let incoming;
+            const stats = { dropped: 0 };
             try {
-              incoming = store.parseBackup(plain);
+              incoming = store.parseBackup(plain, undefined, stats);
             } catch (err) {
               if (!(err instanceof store.StoreError)) throw err;
               throw new store.StoreError('The backup decrypted, but its contents are not a valid CyberPad backup.');
             }
-            mergeIn(incoming);
+            if (!(await mergeIn(incoming, stats.dropped))) return;
             continue;
           }
+          let parsed = null;
+          const stats = { dropped: 0 };
           try {
-            mergeIn(store.parseBackup(text));
-            continue;
+            parsed = store.parseBackup(text, undefined, stats);
           } catch (err) {
             if (!(err instanceof store.StoreError)) throw err;
             // A file that says it is a CyberPad backup but fails validation is reported, never imported as text.
             if (claimsBackup(text)) throw new store.StoreError('That file says it is a CyberPad backup, but it is damaged or not valid, so it was not imported.');
             // Any other JSON (or text that does not parse) is an ordinary file: it becomes a JSON note below.
+          }
+          if (parsed) {
+            if (!(await mergeIn(parsed, stats.dropped))) return;
+            continue;
           }
         }
         if (text.length > store.LIMITS.body) throw new store.StoreError('That file is too long for one note.');
@@ -8805,7 +9031,6 @@
     // With a master passphrase, load() shows only the unlock screen and waits there: nothing below runs before it opens.
     const started = await load();
     const { source } = started;
-    pruneImagesAtStart(); // only here, never while editing: an undo can still bring a reference back
     S.lastActive = Date.now(); // the time spent on the unlock screen is not idle time
     if (platform.isDesktop) {
       // Resolves true only when every change is saved, in notes.json and in linked files; false makes the host ask before closing.
@@ -8839,6 +9064,7 @@
     // (as a change, so closing asks if that write fails). A first run only stores the welcome note.
     if (first.resave) persistNow();
     else if (first.firstRun) saveNow();
+    pruneImagesAtStart(); // only here, never while editing: an undo can still bring a reference back
     // The bin lets go of a note after about 30 days: checked once an hour, never at start (see purgeBin).
     setInterval(() => { purgeBin(); }, 3600000);
     noteAfterUnlock(lockFlag.change);
