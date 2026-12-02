@@ -247,7 +247,7 @@ test('the preview: a 4.0 vector becomes a cvss node, also with a word value', ()
 });
 
 test('the page loads the tables, then the 4.0 scorer, then cvss.js, each once', () => {
-  const html = read('index.html');
+  const html = read('index.html').replace(/\?v=[0-9.]+"/g, '"');
   const tags = ['js/core/cvss4data.js', 'js/core/cvss4.js', 'js/core/cvss.js', 'js/core/pentest.js', 'js/ui/render.js', 'js/app.js'];
   for (const t of tags) assert.equal(html.split(`<script src="${t}"></script>`).length - 1, 1, t);
   for (let i = 1; i < tags.length; i++) assert.ok(html.indexOf(`"${tags[i - 1]}"`) < html.indexOf(`"${tags[i]}"`), `${tags[i - 1]} before ${tags[i]}`);

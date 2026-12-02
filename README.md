@@ -440,7 +440,7 @@ powershell -ExecutionPolicy Bypass -File desktop/build.ps1
 7. `build CyberPad-Setup.exe`: embeds the zip and `Uninstall.exe`
 8. `check and copy the setup file`: fails if it is smaller than the zip or larger than 150 MB, if it does not contain exactly `payload.zip` and `Uninstall.exe`, or if either program references anything but .NET Framework assemblies (read from the files, without running them), then writes `dist/CyberPad-Setup-<version>.exe`
 
-The version is set once, in `desktop/CyberPad.Desktop/CyberPad.Desktop.csproj`. `dist/` is not committed. The .NET tests include the installer and uninstaller logic.
+The version is written in `package.json`, in the three desktop projects (`CyberPad.Desktop`, `CyberPad.Setup`, `CyberPad.Uninstall`, plus the two `app.manifest` files) and as a `?v=<version>` tag on every script and stylesheet address in `index.html`. A test (`tests/asset-version.test.js`) fails if they differ, so raise them together. The tag is there so that a browser holding files of an older version fetches the new ones instead of mixing an old script or stylesheet with the new page; it changes nothing else, and the files are still loaded from the app's own folder only. `dist/` is not committed. The .NET tests include the installer and uninstaller logic.
 
 Manual checks for the desktop app:
 - Installer (do these on a PC where losing the install does not matter):
