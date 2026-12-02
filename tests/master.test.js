@@ -644,7 +644,7 @@ test('a lock that cannot save: the envelope object is kept and the page cleared;
 
   const wipe = slice(app, 'function wipePage() {', 'function blockWindow(mode) {');
   for (const cleared of ['M.gen += 1;', 'S.notes = [];', 'S.activeId = null;', 'S.keys.clear();', 'S.plain.clear();', 'S.meta.clear();', "els.editor.value = '';", 'clearHl();', 'clearMirror();',
-    'els.preview', 'els.noteList', 'els.tagList', 'els.toasts', 'els.modal', 'els.paletteList', 'els.search', 'els.findInput', "document.title = 'CyberPad';", 'forgetFileState(n.id)', 'S.pendingDelete = null;', 'S.trash = [];', 'S.templates = [];']) {
+    'els.preview', 'els.noteList', 'els.tagList', 'els.toasts', 'els.modal', 'els.paletteList', 'els.search', 'els.findInput', "document.title = 'CyberPad';", 'forgetFileState(n.id)', 'S.pendingDelete = null;', 'S.trash = [];', 'S.templates = [];', 'themeDraft = null;']) {
     assert.ok(wipe.includes(cleared), `${cleared} is cleared`);
   }
   const blob = slice(app, 'async function writeLockedBlob() {', 'function restoreFromBlob(opened) {');
@@ -715,8 +715,11 @@ test('audit: every write of the state to storage', () => {
   assert.equal(app.split('store.serialize(').length - 1, 1);
   // quarantine: once, with the raw stored text read at start-up. Decrypted text has no path to it.
   assert.deepEqual([...app.matchAll(/platform\.quarantine\(([^)]*)\)/g)].map((m) => m[1]), ['loaded.main']);
-  // localStorage in the page code: the theme name only.
-  assert.deepEqual([...app.matchAll(/localStorage\.[A-Za-z]+\(([^)]*)\)/g)].map((m) => m[1]), ["'cyberpad.theme', setting"]);
+  // localStorage in the page code: the theme name, and beside it the Custom theme's nine colours (or their removal). Nothing of the notes.
+  assert.deepEqual([...app.matchAll(/localStorage\.[A-Za-z]+\(([^)]*)\)/g)].map((m) => m[1]),
+    ["'cyberpad.theme', setting", "'cyberpad.theme.custom', line", "'cyberpad.theme.custom'"]);
+  const hint = slice(app, 'function rememberTheme(setting) {', 'function applySettings() {');
+  assert.match(hint, /const colours = store\.validCustomTheme\(S\.settings\.customTheme\);\n\s+const line = colours \? themeCore\.formatLine\(colours\) : '';/, 'the line is built from validated colours only');
   // Saving stops everywhere when storageOk goes off: the queue's only entry, and the kept envelope.
   assert.match(slice(app, 'function saveRound() {', 'function saveNow() {'), /if \(!S\.storageOk\) \{ setSaveState\('error', 'Not saving'\); return Promise\.resolve\(NOT_SAVED\); \}/);
   assert.equal(app.split('saveQueue.request()').length - 1, 1, 'one way into the queue');

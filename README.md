@@ -242,9 +242,17 @@ Encrypting notes one by one leaves the rest in plain text: the other notes, ever
   - The bytes are in memory only while the dialog is open. Closing it, choosing another file, or any lock drops them.
 
 **Look and feel**
-- Six theme choices, picked from the menu in the title bar or the palette: System, Light, Dark, Neon, Amber, and Terminal green (classic monochrome green screen). Neon is the default. System follows your operating system's light or dark setting: Light in light mode, Dark in dark mode, and it switches live when the setting changes.
+- Seven theme choices, picked from the menu in the title bar or the palette: System, Light, Dark, Neon, Amber, Terminal green (classic monochrome green screen), and Custom (your own colours, below). Neon is the default. System follows your operating system's light or dark setting: Light in light mode, Dark in dark mode, and it switches live when the setting changes.
 - The app starts in the colours of the theme that was last on screen, with no flash of another theme. The window and title bar use it too in the desktop app.
-- In the desktop app, the Windows title bar takes the colour of the theme on screen, for all five themes (Windows 11; Windows 10 shows its own dark bar).
+- In the desktop app, the Windows title bar takes the colour of the theme on screen, for all five built-in themes (Windows 11; Windows 10 shows its own dark bar). With a Custom theme the title bar and the window background are those of Light or Dark, whichever is nearer: the desktop program knows its five themes and is told nothing else.
+- **Custom theme.** **Custom theme…** (palette, section Settings; choosing **Custom** in the theme menu before you have made one opens it too) is an editor for the nine colours CyberPad is built on: background, panel, raised surface, lines, text, dim text and the three accents. Each has a colour picker and a `#rrggbb` field.
+  - The app behind the dialog shows the colours as you choose them. Nothing is saved until **Save and use**, which also switches the theme to Custom; **Cancel** or `Esc` puts the screen back. **Start from…** copies the colours of a built-in theme, and **Reset** returns to the colours the dialog opened with.
+  - A contrast check (WCAG contrast ratio) warns when text on the background is below 4.5:1, or dim text or an accent below 3:1. It only warns: you can save anyway.
+  - Sharing: the dialog shows the theme as one line of text, `cyberpad-theme:1:` followed by the nine colours with commas, with **Copy**; paste a line into the field below it and press **Use pasted line**. There is no theme file.
+  - A colour is `#` and six hex digits. Upper-case digits are accepted and stored in lower case, the same in the pickers, in a pasted line and in what is stored; anything else is refused (short forms such as `#abc`, colour names, spaces). A pasted line must have exactly that shape: nothing before or after it, nine colours, eight commas.
+  - Whether the theme counts as light or dark follows the background colour's luminance: scroll bars and form controls, the CRT effect (faint scanlines only on a light background; scanlines, dark corners and glow on a dark one), and the title bar in the desktop app.
+  - The colours stay stored when you choose another theme, so Custom can be chosen again. The PDF of a note is not affected: paper keeps its own colours.
+  - The app starts in your colours with no flash: like the theme name, the nine colours are also kept outside the notes (`cyberpad.theme.custom` in the browser's storage), also when a master passphrase is set. They are colours and nothing else.
 - A CRT effect (scanlines, glow, vignette) that you can switch off. On Light it gives faint scanlines only. On Dark it gives scanlines and dark corners, with no text glow. Flicker is disabled when your system asks for reduced motion.
 - Optional synthesized typing sounds and a boot screen you can skip.
 - **Version.** The right end of the status bar shows the version, for example `v1.2.0`; it is a button that opens **About CyberPad** (also in the palette, section View, in the browser version and in the desktop app). The unlock screen of a master passphrase shows it too, in small print. The page reads its version from its own script address, as three numbers; anything else is shown as "version unknown".
@@ -412,7 +420,8 @@ They live in `%LOCALAPPDATA%\CyberPad` (paste it into Explorer's address bar). T
 - The wider file-type list is still a fixed allow-list, checked on both sides (the page and the host) with the same text and size rules. The host accepts nothing off the list, and a test keeps the two copies the same. CyberPad can now write script and web file types (such as `.bat`, `.ps1` and `.html`), but only to a path you choose in the Save dialog, and it never runs them. Relinking cannot switch a note between an encrypted and a plain file.
 - The syntax colouring layer and the selection toolbar are built from text nodes, never from markup. The colouring layer holds note text, so it is emptied when a note locks, as is the line-number measuring element. Decoded output and flags are always shown as text and never interpreted. There is no user-supplied regular expression anywhere in the CTF tools: flag formats are plain prefixes. The decoders, the decoding search and the flag finder have limits on input size, output size and the number of steps, so hostile text cannot freeze the page.
 - **Encrypted notes are never copied into a CTF report, and the report does not list their titles, only how many were left out.** A dialog that shows decoded text or flags from an encrypted note closes when the note locks, and copying from it clears the clipboard like copying from the note.
-- `appearance.json` is read with a size cap and accepts only the five theme names; an unreadable file falls back to Neon. It holds a theme name and nothing else, as does `cyberpad.theme` in the browser.
+- `appearance.json` is read with a size cap and accepts only the five theme names; an unreadable file falls back to Neon. It holds a theme name and nothing else, as does `cyberpad.theme` in the browser (one of the seven setting names).
+- **Custom theme colours.** The only other thing kept outside the saved state is `cyberpad.theme.custom`: the Custom theme's nine colours as one line. Colours are validated wherever they come from (the pickers, a pasted line, the stored state, that start-up copy) by one rule: exactly nine values, each `#` and six hex digits, upper case accepted and written in lower case, everything else refused and never repaired. The start-up script checks the line again to the same exact shape before using it and cannot throw; a test runs both checks on the same lines. The colours reach the page only as values of nine fixed custom properties set through the CSSOM (`style.setProperty` on the root element, in one function, from values that just passed the validator): no `style` attribute, no CSS text, no markup, and the CSP is unchanged. The desktop host gets no new message and no colour: for Custom it is told `light` or `dark`.
 - The start-up theme script is an external file (`js/early-theme.js`) allowed by the existing CSP, so there is still no inline script.
 - **Check for updates makes no request.** It is a link (`<a target="_blank" rel="noopener noreferrer">`) whose address is one constant in `js/core/about.js`; a test pins that the address is written nowhere else, that `js/app.js` holds no web address, and that no script uses `fetch`, `XMLHttpRequest`, `sendBeacon`, `WebSocket`, `EventSource` or `window.open`. The CSP still has `connect-src 'none'`. The version shown is three numbers read from the page's own script address and validated; the desktop host's version is validated the same way before it is shown.
 - **Templates.** A template is validated wherever it comes from (the dialog, the stored state, a backup): name, description, text and count against fixed limits, each entry on its own, rejected and never repaired. Names are compared as strings only and never used as object keys. Placeholders are a single left-to-right replacement of five fixed tokens: nothing is evaluated, no regular expression is built from a template, and a value that was put in (a note title that reads `{{date}}`, say) is not looked at again. `{{title}}` is read only from a note that is open for editing, never from a locked one. Templates live in the saved state and nowhere else: not in `localStorage` on their own, not in a log, and messages name a template but never show its text. A lock of the whole app clears them from the page with the notes, and their dialogs close on any lock.
@@ -512,6 +521,15 @@ Manual checks for the desktop app:
   - Export a backup, delete a template, import the backup: the template is back; importing again says it was skipped.
   - With a master passphrase: lock while the Templates dialog is open. The dialog is gone, and after unlocking the templates are there again.
   - With 30 templates **New template** and **Save this note as a template** are off.
+- Custom theme:
+  - **Custom theme…**: move a picker and the app behind the dialog changes at once; type `#FFAA00` in a field and it is taken as `#ffaa00`; `#abc` or `red` marks the field and **Save and use** refuses. **Cancel** puts the old colours back.
+  - Make the text nearly the background colour: the warning names "Text" with its ratio, and saving still works.
+  - **Copy** the line, change some colours, paste the line back and **Use pasted line**: the colours return. A line with a space in front or a tenth colour is refused with a message.
+  - Save a theme with a light background: scroll bars and form controls are light, the CRT effect is faint scanlines only, and in the desktop app the title bar is Light's. With a dark background: dark controls, and Dark's title bar.
+  - Reload (or restart the desktop app): the page starts in the custom colours with no flash of another theme, also on the unlock screen of a master passphrase.
+  - Choose Neon, then **Custom** again in the menu: the saved colours come back without the editor opening.
+  - **Export note as PDF** with a Custom theme: dark text on white, as with every theme.
+  - In the browser's storage, set `cyberpad.theme.custom` to random text and reload: the page starts in Neon colours without an error, then shows the saved theme once the notes are read.
 - Version and updates:
   - The status bar ends with `v<version>`; clicking it opens About, in the browser and in the desktop app. In Zen mode it is hidden with the bar.
   - With a master passphrase set, lock: the unlock screen shows `CyberPad v<version>` in small print and nothing else new.
@@ -628,6 +646,7 @@ css/style.css       themes and layout
 js/core/            pure logic, also loaded by Node tests
   about.js          the version (from the script address) and the one address of the releases page
   templates.js      your own templates: validation, limits, placeholders, merging a backup's templates
+  theme.js          the Custom theme: colour validation, the share line, WCAG luminance and contrast
   calc.js           safe expression evaluator
   markdown.js       Markdown to syntax tree, URL allow-list
   texttools.js      stats, tags, links, transforms, slash commands, fuzzy match, palette sections, selection formatting
@@ -648,7 +667,7 @@ js/core/            pure logic, also loaded by Node tests
   highlight.js      syntax-colouring tokenizer and bracket matching
   ctf.js            CTF codecs, decoding search, flag finder, templates and report
 js/ui/              DOM helpers: renderer, caret position, sound
-js/early-theme.js   applies the last theme before first paint
+js/early-theme.js   applies the last theme (and a Custom theme's colours) before first paint
 js/platform.js      storage and file adapter (browser or desktop host)
 js/app.js           application controller
 tests/              node:test suites (tests/fixtures holds the CVSS 4.0 reference scores and the builder of the test images)

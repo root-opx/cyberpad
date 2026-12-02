@@ -77,6 +77,29 @@
   --glow-strength: 0;
 }
 
+/* Custom: the user's nine colours. Script sets --c-void ... --c-warn on the root element through the CSSOM, only
+   from validated "#rrggbb" values (js/core/theme.js); until it has, Neon's colours apply. The nine tokens are set
+   here, not by script, so the print rules below still replace them on paper. data-scheme (light or dark, from the
+   background's luminance) decides the selection colour's strength, the glow, the CRT variant and color-scheme. */
+[data-theme="custom"] {
+  --void: var(--c-void, #140f2e);
+  --panel: var(--c-panel, #191338);
+  --raise: var(--c-raise, #231a4f);
+  --line: var(--c-line, #362a72);
+  --ink: var(--c-ink, #ece6ff);
+  --dim: var(--c-dim, #8f84c6);
+  --hot: var(--c-hot, #ff3ea5);
+  --cool: var(--c-cool, #3ff2e8);
+  --warn: var(--c-warn, #ffd23f);
+  --sel: color-mix(in srgb, var(--hot) 32%, transparent);
+  --glow-strength: 0.42;
+}
+
+[data-theme="custom"][data-scheme="light"] {
+  --sel: color-mix(in srgb, var(--hot) 18%, transparent);
+  --glow-strength: 0;
+}
+
 [data-theme="terminal"] .wordmark-text { text-shadow: 0 0 8px rgb(51 255 102 / 0.7); }
 [data-theme="terminal"] .btn-primary { color: #010801; }
 
@@ -101,8 +124,9 @@
   color-scheme: dark;
 }
 
-/* Light only: scroll bars and native controls follow it. */
-:root[data-theme="light"] { color-scheme: light; }
+/* Light only (and a Custom theme with a light background): scroll bars and native controls follow it. */
+:root[data-theme="light"],
+:root[data-theme="custom"][data-scheme="light"] { color-scheme: light; }
 
 /* ---------- base ---------- */
 *, *::before, *::after { box-sizing: border-box; }
@@ -1675,8 +1699,9 @@ body.crt::after {
   animation: flicker 6s infinite steps(1);
 }
 
-/* Light: faint scanlines only. No dark corners, no flicker. */
-[data-theme="light"] body.crt::after {
+/* Light, and a Custom theme with a light background: faint scanlines only. No dark corners, no flicker. */
+[data-theme="light"] body.crt::after,
+[data-theme="custom"][data-scheme="light"] body.crt::after {
   background: repeating-linear-gradient(to bottom, transparent 0 2px, rgb(0 0 0 / 0.035) 2px 3px);
   animation: none;
 }
@@ -2076,3 +2101,18 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   .tpl-row { grid-template-columns: minmax(0, 1fr) auto; }
   .tpl-row button { grid-row: auto; }
 }
+
+/* ---------- custom theme editor ---------- */
+.modal.custom-theme .modal-body { max-height: min(42rem, 74vh); overflow-y: auto; }
+.ct-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.4rem 1rem; margin: 0 0 0.9rem; }
+.ct-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.6rem 6.5rem; gap: 0.5rem; align-items: center; font-size: var(--fs-s); color: var(--dim); }
+.ct-row input[type="color"] { width: 2.6rem; height: 1.9rem; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--void); cursor: pointer; }
+.ct-hex, .ct-line { padding: 0.3rem 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--void); color: var(--ink); font-family: var(--mono); font-size: var(--fs-s); min-width: 0; }
+.ct-hex[aria-invalid="true"], .ct-line[aria-invalid="true"] { border-color: var(--hot); }
+.ct-hex:focus-visible, .ct-line:focus-visible, .ct-row input[type="color"]:focus-visible, .ct-tools select:focus-visible { outline: 2px solid var(--cool); outline-offset: 1px; }
+.ct-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 0.9rem; font-size: var(--fs-s); color: var(--dim); }
+.ct-tools select { min-height: 2rem; background: var(--void); color: var(--ink); border: 1px solid var(--line); }
+.ct-tools .ct-line { flex: 1 1 18rem; }
+.ct-warnings { margin: 0 0 0.9rem; padding: 0.5rem 0.7rem 0.5rem 1.8rem; border: 1px solid var(--warn); color: var(--warn); font-size: var(--fs-s); }
+.ct-warnings[hidden] { display: none; }
+.modal p.ct-ok { color: var(--cool); }

@@ -6,15 +6,15 @@
 (function (root, factory) {
   'use strict';
   const deps = typeof module === 'object' && module.exports
-    ? { images: require('./images.js'), templates: require('./templates.js') }
-    : { images: root.NP.images, templates: root.NP.templates };
+    ? { images: require('./images.js'), templates: require('./templates.js'), theme: require('./theme.js') }
+    : { images: root.NP.images, templates: root.NP.templates, theme: root.NP.theme };
   const mod = factory(deps);
   if (typeof module === 'object' && module.exports) module.exports = mod;
   else (root.NP = root.NP || {}).store = mod;
 })(typeof self !== 'undefined' ? self : this, function (deps) {
   'use strict';
 
-  const { images, templates: tpl } = deps;
+  const { images, templates: tpl, theme: themeCore } = deps;
 
   const STORAGE_KEY = 'cyberpad.v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['neonpad.v1']); // migrated on first load
@@ -46,9 +46,14 @@
   const VAULT_DATA_MIN = 24;                     // the 16-byte AES-GCM tag alone
   const MASTER_MIN_PASSPHRASE = 12;
 
-  // THEMES: the values a setting can hold, in picker order. SCREEN_THEMES: what data-theme can hold ('system' never).
-  const THEMES = Object.freeze(['system', 'light', 'dark', 'neon', 'amber', 'terminal']);
+  // THEMES: the values a setting can hold, in picker order. SCREEN_THEMES: the built-in themes data-theme can hold
+  // ('system' never), which are also the five names the desktop host knows. 'custom' is the user's own nine colours
+  // (settings.customTheme): it is a setting only together with valid colours, and the host is told light or dark.
+  const THEMES = Object.freeze(['system', 'light', 'dark', 'neon', 'amber', 'terminal', 'custom']);
   const SCREEN_THEMES = Object.freeze(['light', 'dark', 'neon', 'amber', 'terminal']);
+  const CUSTOM_THEME = 'custom';
+  /** The Custom theme's colours, validated: exactly nine "#rrggbb" (lower case), or null. Rejected, never repaired. */
+  const validCustomTheme = (v) => themeCore.validateColours(v);
   const THEME_ALIASES = Object.freeze({ phosphor: 'terminal' }); // renamed themes
   // The theme to show for a setting. Unknown values give the default.
   function resolveTheme(setting, prefersDark) {
@@ -634,8 +639,12 @@
     if (!isObj(s)) return defaultSettings();
     const bool = (v, def) => (typeof v === 'boolean' ? v : def);
     const theme = Object.prototype.hasOwnProperty.call(THEME_ALIASES, s.theme) ? THEME_ALIASES[s.theme] : s.theme;
+    // The Custom theme's colours are kept only when all nine are valid, and written only then: settings without
+    // them are exactly what they were. Custom without valid colours is not a theme: the default applies.
+    const customTheme = Object.prototype.hasOwnProperty.call(s, 'customTheme') ? validCustomTheme(s.customTheme) : null;
+    const themeOk = THEMES.includes(theme) && (theme !== CUSTOM_THEME || customTheme !== null);
     return {
-      theme: THEMES.includes(theme) ? theme : d.theme,
+      theme: themeOk ? theme : d.theme,
       crt: bool(s.crt, d.crt),
       sound: bool(s.sound, d.sound),
       view: VIEWS.includes(s.view) ? s.view : d.view,
@@ -654,6 +663,7 @@
       splitRatio: validSplitRatio(s.splitRatio),
       flagPrefixes: validateFlagPrefixes(s.flagPrefixes),
       collapsedFolders: validateCollapsed(s.collapsedFolders),
+      ...(customTheme ? { customTheme } : {}),
     };
   }
 
@@ -1040,7 +1050,7 @@
   }
 
   return {
-    STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
+    STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, CUSTOM_THEME, validCustomTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
     newId, cleanFolder, folderList, validateEnvelope, validateImages, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
     VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
     validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,

@@ -58,8 +58,9 @@ test('settings are allow-listed', () => {
   assert.deepEqual(s, { ...store.DEFAULT_SETTINGS, theme: 'amber' });
 });
 
-test('themes: six settings, five screen themes, resolveTheme', () => {
-  assert.deepEqual([...store.THEMES], ['system', 'light', 'dark', 'neon', 'amber', 'terminal']);
+test('themes: seven settings (Custom is the last), five screen themes, resolveTheme', () => {
+  assert.deepEqual([...store.THEMES], ['system', 'light', 'dark', 'neon', 'amber', 'terminal', 'custom']);
+  assert.equal(store.CUSTOM_THEME, 'custom');
   assert.deepEqual([...store.SCREEN_THEMES], ['light', 'dark', 'neon', 'amber', 'terminal']);
   for (const t of ['light', 'dark', 'neon', 'amber', 'terminal']) {
     assert.equal(store.resolveTheme(t, true), t);
@@ -73,8 +74,10 @@ test('themes: six settings, five screen themes, resolveTheme', () => {
   }
 });
 
-test('validateSettings accepts the six themes and falls back for an unknown one', () => {
-  for (const t of store.THEMES) assert.equal(store.validateState({ v: 1, settings: { theme: t } }).settings.theme, t);
+test('validateSettings accepts the six built-in themes and falls back for an unknown one', () => {
+  for (const t of store.THEMES.filter((x) => x !== 'custom')) assert.equal(store.validateState({ v: 1, settings: { theme: t } }).settings.theme, t);
+  // Custom is a theme only together with nine valid colours (tests/theme.test.js).
+  assert.equal(store.validateState({ v: 1, settings: { theme: 'custom' } }).settings.theme, 'neon');
   assert.equal(store.validateState({ v: 1, settings: { theme: 'solarized' } }).settings.theme, 'neon');
 });
 

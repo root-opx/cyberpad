@@ -10,6 +10,7 @@
   const master = window.NP.master;
   const about = window.NP.about;
   const templates = window.NP.templates;
+  const themeCore = window.NP.theme;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -50,7 +51,7 @@
   // It is not part of the state: it shows on the unlock screen too.
   const APP_VERSION = about.versionFromSrc(document.currentScript ? document.currentScript.getAttribute('src') : null);
 
-  const THEME_NAMES = { system: 'System', light: 'Light', dark: 'Dark', neon: 'Neon', amber: 'Amber', terminal: 'Terminal green' };
+  const THEME_NAMES = { system: 'System', light: 'Light', dark: 'Dark', neon: 'Neon', amber: 'Amber', terminal: 'Terminal green', custom: 'Custom' };
 
   const WELCOME = [
     '# Welcome to CyberPad',
@@ -986,7 +987,9 @@
     if (canUnlock) els.masterPass.focus();
     else if (m.button) els.masterRetry.focus();
     // Desktop: the title bar follows the theme already on screen (the start-up hint), since the settings are still encrypted.
-    const theme = document.documentElement.dataset.theme;
+    // A Custom theme is light or dark to the host (the start-up script worked that out from the background colour).
+    const shown = document.documentElement.dataset.theme;
+    const theme = shown === store.CUSTOM_THEME ? (document.documentElement.dataset.scheme === 'light' ? 'light' : 'dark') : shown;
     if (mode === 'start' && platform.isDesktop && store.SCREEN_THEMES.includes(theme) && S.hostTheme !== theme) {
       S.hostTheme = theme;
       platform.setHostTheme(theme).catch((err) => {
@@ -1260,7 +1263,9 @@
     S.templates = []; // and the templates: their text is the user's, and it is in the sealed copy too
     binSeenExpired = new Set();
     S.activeId = null;
-    S.settings = store.validateSettings({ theme: S.settings.theme }); // the theme stays: it is on screen and stored outside the vault anyway
+    // The theme stays, with the Custom theme's colours: they are on screen and stored outside the vault anyway.
+    S.settings = store.validateSettings({ theme: S.settings.theme, customTheme: S.settings.customTheme });
+    themeDraft = null; // colours being tried in the Custom theme dialog (colours only, no note text): the dialog is closed below
     S.keys.clear();
     S.plain.clear();
     S.imgPlain.clear();
@@ -1798,10 +1803,59 @@
   // Desktop: the Windows title bar follows the theme. Sent once per change, not on every settings save.
   // A failure is not shown: the bar keeps its previous colour, and forgetting the sent value retries next time.
   // The theme on screen: the setting, or for System the operating system's current choice.
-  function screenTheme() { return store.resolveTheme(S.settings.theme, !!(darkScheme && darkScheme.matches)); }
+  // For Custom that is 'custom' (only with nine valid colours; otherwise the default theme).
+  function screenTheme() {
+    if (themeDraft !== null || S.settings.theme === store.CUSTOM_THEME) return customColours() ? store.CUSTOM_THEME : store.DEFAULT_SETTINGS.theme;
+    return store.resolveTheme(S.settings.theme, !!(darkScheme && darkScheme.matches));
+  }
+
+  // The Custom theme's colours on screen: the ones being tried in its dialog, else the saved ones. Validated on every read.
+  let themeDraft = null;
+  function customColours() { return store.validCustomTheme(themeDraft !== null ? themeDraft : S.settings.customTheme); }
+
+  // The host knows five theme names and gets no new one: a Custom theme is 'light' or 'dark' to it, by the
+  // luminance of its background, as System already is by the operating system's choice.
+  function hostThemeName() {
+    const theme = screenTheme();
+    return theme === store.CUSTOM_THEME ? themeCore.scheme(customColours()) : theme;
+  }
+
+  /**
+   * The one place that sets data-theme, data-scheme and the Custom theme's nine custom properties (--c-void to
+   * --c-warn) on the root element. The properties are set through the CSSOM, only from colours that just passed the
+   * store's validator, and taken away again when the theme is not Custom. The stylesheet maps them to its tokens.
+   */
+  const CUSTOM_PROPS = Object.freeze(['--c-void', '--c-panel', '--c-raise', '--c-line', '--c-ink', '--c-dim', '--c-hot', '--c-cool', '--c-warn']);
+  let shownCustom = null; // the colours on the root now, as one line; '' for none; null: not known yet (the start-up script may have set some)
+  function applyTheme() {
+    const root = document.documentElement;
+    const theme = screenTheme();
+    const colours = theme === store.CUSTOM_THEME ? store.validCustomTheme(customColours()) : null;
+    root.dataset.theme = theme;
+    if (colours) root.dataset.scheme = themeCore.scheme(colours);
+    else delete root.dataset.scheme;
+    const line = colours ? themeCore.formatLine(colours) : '';
+    if (line === shownCustom) return;
+    shownCustom = line;
+    const st = root.style;
+    if (!colours) {
+      for (const p of CUSTOM_PROPS) st.removeProperty(p);
+      return;
+    }
+    // In the order of themeCore.TOKENS (a test keeps the two lists together). Each value is "#" and six hex digits.
+    st.setProperty('--c-void', colours[0]);
+    st.setProperty('--c-panel', colours[1]);
+    st.setProperty('--c-raise', colours[2]);
+    st.setProperty('--c-line', colours[3]);
+    st.setProperty('--c-ink', colours[4]);
+    st.setProperty('--c-dim', colours[5]);
+    st.setProperty('--c-hot', colours[6]);
+    st.setProperty('--c-cool', colours[7]);
+    st.setProperty('--c-warn', colours[8]);
+  }
 
   function syncHostTheme() {
-    const theme = screenTheme();
+    const theme = hostThemeName();
     if (!platform.isDesktop || S.hostTheme === theme) return;
     S.hostTheme = theme;
     platform.setHostTheme(theme).catch((err) => {
@@ -1810,13 +1864,20 @@
     });
   }
 
-  // The theme SETTING (one of the six names, nothing else) is kept as a start-up hint for js/early-theme.js.
+  // The theme SETTING (one of the seven names, nothing else) is kept as a start-up hint for js/early-theme.js, and
+  // beside it the saved Custom theme's nine colours as one line (colours only, validated here and again there).
+  // Never the colours being tried in the dialog, and nothing else of the state.
   let storedThemeHint = null;
   function rememberTheme(setting) {
-    if (storedThemeHint === setting) return;
-    storedThemeHint = setting;
+    const colours = store.validCustomTheme(S.settings.customTheme);
+    const line = colours ? themeCore.formatLine(colours) : '';
+    const hint = `${setting}|${line}`;
+    if (storedThemeHint === hint) return;
+    storedThemeHint = hint;
     try {
       localStorage.setItem('cyberpad.theme', setting);
+      if (line) localStorage.setItem('cyberpad.theme.custom', line);
+      else localStorage.removeItem('cyberpad.theme.custom');
     } catch (e) {
       // Storage may be unavailable (blocked, full); the value is only a start-up hint, so it is dropped silently.
     }
@@ -1824,7 +1885,7 @@
 
   function applySettings() {
     const s = S.settings;
-    document.documentElement.dataset.theme = screenTheme();
+    applyTheme();
     rememberTheme(s.theme);
     document.body.classList.toggle('crt', s.crt);
     els.app.classList.toggle('no-sidebar', !s.sidebar);
@@ -5777,6 +5838,7 @@
       C('View', 'Show or hide note list', toggleSidebar, 'Ctrl B'),
       C('View', 'Zen mode', toggleZen, 'Alt Z'),
       ...store.THEMES.filter((t) => t !== S.settings.theme).map((t) => C('Theme', `Theme: ${THEME_NAMES[t]}`, () => setTheme(t))),
+      C('Settings', 'Custom theme…', () => customThemeDialog()),
       C('Settings', S.settings.crt ? 'Turn off CRT effect' : 'Turn on CRT effect', toggleCrt),
       C('Settings', S.settings.sound ? 'Turn off typing sounds' : 'Turn on typing sounds', toggleSound),
       C('Settings', S.settings.arrows ? 'Turn off arrow replacement' : 'Turn on arrow replacement', toggleArrows),
@@ -7807,9 +7869,156 @@
 
   function setTheme(theme) {
     if (!store.THEMES.includes(theme)) return; // allow-list: the value comes from the UI
+    if (theme === store.CUSTOM_THEME && !store.validCustomTheme(S.settings.customTheme)) {
+      // No colours chosen yet: the editor opens, and the theme changes only when it is saved.
+      applySettings(); // the menu goes back to the theme in use
+      customThemeDialog();
+      return;
+    }
     S.settings.theme = theme;
     saveSettings();
   }
+
+  /**
+   * Custom theme…: the nine colours CyberPad is built on, each with a colour picker and a #rrggbb field, Start from
+   * a built-in theme, Reset (back to how the dialog opened), the contrast check (it warns, it never blocks), and the
+   * theme as one line of text to copy or paste. While it is open the app behind it shows the colours being tried
+   * (themeDraft); they are saved, and the theme set to Custom, only by "Save and use". Every colour that reaches
+   * the screen or the settings went through the store's validator: upper-case digits are accepted and stored in
+   * lower case, anything else is refused. It holds colours only, never note text.
+   */
+  async function customThemeDialog() {
+    if (appLocked()) return;
+    const gen = M.gen;
+    const first = store.validCustomTheme(S.settings.customTheme) || themeCore.builtIn(screenTheme()) || themeCore.builtIn(store.DEFAULT_SETTINGS.theme);
+    let colours = [...first];
+    const pickers = [];
+    const fields = [];
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const warnings = h('ul', { class: 'ct-warnings', hidden: true });
+    const verdict = h('p', { class: 'ct-ok', role: 'status' });
+    const share = h('input', { type: 'text', class: 'ct-line', id: 'ct-share', 'aria-label': 'This theme as one line of text' });
+    share.readOnly = true;
+    const paste = h('input', { type: 'text', class: 'ct-line', id: 'ct-paste', maxlength: 200, autocomplete: 'off', placeholder: `${themeCore.LINE_PREFIX}…`, 'aria-label': 'Paste a theme line here' });
+    paste.spellcheck = false;
+
+    /** Shows `colours` on the app behind the dialog (the live preview), in the share line and in the contrast check. */
+    const preview = () => {
+      themeDraft = store.validCustomTheme(colours);
+      applyTheme();
+      syncHostTheme();
+      share.value = themeCore.formatLine(colours) || '';
+      const low = themeCore.contrastWarnings(colours);
+      warnings.replaceChildren(...low.map((w) => h('li', null, `${w.label}: its contrast with the background is ${w.ratio.toFixed(2)}:1, below ${w.min}:1.`)));
+      warnings.hidden = low.length === 0;
+      verdict.className = low.length ? 'muted' : 'ct-ok';
+      verdict.textContent = low.length
+        ? 'This is a warning only: you can save the theme as it is.'
+        : 'Contrast check passed: text, dim text and the three accents can be read on the background.';
+    };
+    /** Replaces all nine colours (Start from, Reset, a pasted line). Only a valid set is taken. */
+    const setAll = (next) => {
+      const valid = store.validCustomTheme(next);
+      if (!valid) return false;
+      colours = valid;
+      colours.forEach((c, i) => { pickers[i].value = c; fields[i].value = c; fields[i].setAttribute('aria-invalid', 'false'); });
+      err.textContent = '';
+      preview();
+      return true;
+    };
+
+    const rows = themeCore.TOKENS.map((token, i) => {
+      const label = themeCore.LABELS[i];
+      const picker = h('input', { type: 'color', id: `ct-${token}`, value: colours[i] });
+      const field = h('input', { type: 'text', class: 'ct-hex', maxlength: 7, autocomplete: 'off', value: colours[i], 'aria-label': `${label}, as #rrggbb`, 'aria-invalid': 'false' });
+      field.spellcheck = false;
+      picker.addEventListener('input', () => {
+        const c = themeCore.parseColour(picker.value);
+        if (c === null) return;
+        colours[i] = c;
+        field.value = c;
+        field.setAttribute('aria-invalid', 'false');
+        preview();
+      });
+      field.addEventListener('input', () => {
+        const c = themeCore.parseColour(field.value);
+        field.setAttribute('aria-invalid', String(c === null));
+        if (c === null) return; // not a colour (yet): nothing changes until it is one
+        colours[i] = c;
+        picker.value = c;
+        preview();
+      });
+      pickers.push(picker);
+      fields.push(field);
+      return h('div', { class: 'ct-row' }, h('label', { for: `ct-${token}` }, label), picker, field);
+    });
+
+    const from = h('select', { id: 'ct-from', 'aria-label': 'Start from a built-in theme' },
+      h('option', { value: '' }, 'Start from…'),
+      themeCore.BUILT_IN_NAMES.map((name) => h('option', { value: name }, THEME_NAMES[name])));
+    from.addEventListener('change', () => {
+      const base = themeCore.builtIn(from.value); // an allow-list: any other value gives null
+      from.value = '';
+      if (base) setAll(base);
+    });
+    const reset = h('button', { type: 'button', class: 'chip' }, 'Reset');
+    reset.addEventListener('click', () => { setAll(first); });
+    const copy = h('button', { type: 'button', class: 'chip' }, 'Copy');
+    copy.addEventListener('click', () => { copyText(share.value, NOT_FROM_NOTE); });
+    const usePasted = () => {
+      const got = themeCore.parseLine(paste.value);
+      paste.setAttribute('aria-invalid', String(got === null));
+      if (got === null) {
+        err.textContent = `That is not a theme line. It is exactly "${themeCore.LINE_PREFIX}" followed by nine colours such as #1a2b3c with commas between them, and nothing else.`;
+        return;
+      }
+      paste.value = '';
+      setAll(got);
+    };
+    const apply = h('button', { type: 'button', class: 'chip' }, 'Use pasted line');
+    apply.addEventListener('click', () => { usePasted(); });
+    paste.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault(); // Enter here uses the line; it does not save the dialog
+      usePasted();
+    });
+
+    preview();
+    const res = await showDialog({
+      title: 'Custom theme',
+      className: 'wide custom-theme',
+      initialFocus: '#ct-void',
+      body: [
+        h('p', null, 'Your own colours for CyberPad. The app behind this dialog shows them as you choose; nothing is saved until you press "Save and use". Whether the theme counts as light or dark (scroll bars, the CRT effect, the title bar in the desktop app) follows the background colour.'),
+        h('div', { class: 'ct-grid' }, rows),
+        h('div', { class: 'ct-tools' }, from, reset),
+        warnings,
+        verdict,
+        h('div', { class: 'ct-tools' }, h('label', { for: 'ct-share' }, 'Share'), share, copy),
+        h('div', { class: 'ct-tools' }, h('label', { for: 'ct-paste' }, 'Paste'), paste, apply),
+        err,
+      ],
+      actions: [
+        { label: 'Cancel', value: null },
+        { label: 'Save and use', submit: true, className: 'btn-primary' },
+      ],
+      onSubmit: () => {
+        if (fields.some((f) => themeCore.parseColour(f.value) === null)) {
+          err.textContent = 'Each colour is # and six hex digits, for example #1a2b3c.';
+          return undefined;
+        }
+        return store.validCustomTheme(colours) || undefined;
+      },
+    });
+    themeDraft = null; // whatever happened, the colours being tried are no longer on screen
+    const final = res && gen === M.gen && !appLocked() ? store.validCustomTheme(res) : null;
+    if (!final) { applyTheme(); syncHostTheme(); return; }
+    S.settings.customTheme = final;
+    S.settings.theme = store.CUSTOM_THEME;
+    saveSettings();
+    toast('Custom theme saved and in use.');
+  }
+
 
   function toggleCrt() { S.settings.crt = !S.settings.crt; saveSettings(); }
 
