@@ -8,6 +8,7 @@
   const ctf = window.NP.ctf;
   const pentest = window.NP.pentest;
   const master = window.NP.master;
+  const about = window.NP.about;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -31,7 +32,7 @@
     gutter: $('gutter'), gutterMirror: $('gutter-mirror'), hl: $('hl'),
     ruler: $('ruler'), rulerHandle: $('ruler-handle'), rulerProbe: $('ruler-probe'),
     divider: $('divider'), panes: document.querySelector('.panes'),
-    stVault: $('st-vault'),
+    stVault: $('st-vault'), stVersion: $('st-version'), masterVersion: $('master-version'),
     masterLock: $('master-lock'), masterForm: $('master-form'), masterPass: $('master-pass'), masterField: $('master-field'),
     masterIntro: $('master-intro'), masterNotice: $('master-notice'), masterError: $('master-error'),
     masterUnlock: $('master-unlock'), masterRetry: $('master-retry'), masterHint: $('master-hint'),
@@ -43,6 +44,10 @@
   const narrow = window.matchMedia('(max-width: 760px)');
   // Absent in some environments: System then behaves as Light.
   const darkScheme = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  // This page's version, from the `?v=` tag on its own script address (three numbers, or null: shown as unknown).
+  // It is not part of the state: it shows on the unlock screen too.
+  const APP_VERSION = about.versionFromSrc(document.currentScript ? document.currentScript.getAttribute('src') : null);
 
   const THEME_NAMES = { system: 'System', light: 'Light', dark: 'Dark', neon: 'Neon', amber: 'Amber', terminal: 'Terminal green' };
 
@@ -5599,7 +5604,8 @@
       C('Settings', S.settings.boot ? 'Skip the boot screen on start' : 'Show the boot screen on start', toggleBoot),
       C('Settings', S.settings.selectionToolbar ? 'Turn off the selection toolbar' : 'Turn on the selection toolbar', toggleSelectionToolbar),
       C('View', 'Keyboard shortcuts', showShortcuts, 'F1'),
-      C('View', 'About CyberPad', showAbout, null, platform.isDesktop),
+      C('View', 'About CyberPad', () => showAbout()),
+      C('View', 'Check for updates…', () => checkForUpdates()),
       C('Insert', 'Insert date', () => insertText(T.ymd(new Date())), '/date', editable),
       C('Insert', 'Insert time', () => insertText(T.hm(new Date())), '/time', editable),
       C('Insert', 'Insert table', () => insertText(T.expandSlash('table', {}).text), '/table', editable),
@@ -7779,12 +7785,44 @@
     toast('Version restored. The text it replaced is in the history too.');
   }
 
-  function showAbout() {
-    showDialog({
+  /** The version where it always shows: the status bar (a button that opens About) and the unlock screen. Not state. */
+  function showVersion() {
+    els.stVersion.textContent = about.versionLabel(APP_VERSION);
+    els.stVersion.hidden = false;
+    els.masterVersion.textContent = `CyberPad ${about.versionLabel(APP_VERSION)}`;
+  }
+
+  async function showAbout() {
+    const res = await showDialog({
       title: 'About CyberPad',
       body: [
-        h('p', null, S.host.version ? `CyberPad ${S.host.version}` : 'CyberPad'),
-        h('p', null, `Notes are saved in ${S.host.dataDir || 'the data folder'}`),
+        about.versionLines(APP_VERSION, S.host.version, platform.isDesktop).map((line) => h('p', null, line)),
+        h('p', null, platform.isDesktop
+          ? `Notes are saved in ${S.host.dataDir || 'the data folder'}`
+          : 'Notes are saved in this browser, on this device only.'),
+      ],
+      actions: [
+        { label: 'Check for updates…', value: 'updates' },
+        { label: 'Close', value: null, className: 'btn-primary' },
+      ],
+    });
+    if (res === 'updates') checkForUpdates();
+  }
+
+  /**
+   * Check for updates: a dialog with the installed version and one ordinary link to the releases page. CyberPad
+   * makes no request and reads no answer; the link's address is a fixed constant of about.js, and it opens
+   * the way every external link of a note does (a new tab; the default browser in the desktop app).
+   */
+  function checkForUpdates() {
+    return showDialog({
+      title: 'Check for updates',
+      initialFocus: '.update-link',
+      body: [
+        h('p', null, `Installed version: ${about.validVersion(APP_VERSION) || 'unknown'}.`),
+        h('p', null, 'CyberPad makes no network request of its own and does not read the answer. The link below is an ordinary link: it opens the releases page in your browser, where you can compare the latest version with the one installed.'),
+        h('p', null, h('a', { class: 'update-link', href: about.RELEASES_URL, target: '_blank', rel: 'noopener noreferrer' }, 'Open the releases page')),
+        h('p', { class: 'muted' }, about.RELEASES_URL),
       ],
       actions: [{ label: 'Close', value: null, className: 'btn-primary' }],
     });
@@ -9232,6 +9270,7 @@
     els.btnCrt.addEventListener('click', toggleCrt);
     els.btnSound.addEventListener('click', toggleSound);
     els.btnPalette.addEventListener('click', () => openPalette());
+    els.stVersion.addEventListener('click', () => { showAbout(); });
     document.querySelectorAll('.segmented [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
     wireRef();
 
@@ -9404,6 +9443,7 @@
       clearClipboardNow();
     }
     wireMasterScreen();
+    showVersion(); // before anything is read: the unlock screen shows it too
     // Before the notes are read: a change made by another tab from now on is never missed, also on the unlock screen.
     if (!platform.isDesktop) window.addEventListener('storage', (e) => { onStorageEvent(e); });
     // With a master passphrase, load() shows only the unlock screen and waits there: nothing below runs before it opens.

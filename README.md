@@ -146,7 +146,7 @@ Then open http://localhost:8787.
 **Command palette (`Ctrl+K`)**
 - Runs every command and jumps to any note. Type `@` to jump to a heading in the current note.
 - Commands are grouped in 13 sections, in this order: Recent notes, Note, File, Edit, Format, Text, Insert, View, Settings, Tools, CTF, Vault, Security. `Tab` moves to the next section and `Shift+Tab` back, and typing searches all of them.
-- Edit, Format and Settings are new. **Find and replace** moved from View to Edit, next to **Go to line…**, **Comment or uncomment lines**, **Duplicate line** and **Move line up** and **down**. Format holds the Markdown formatting commands. Settings holds the themes and the switches that used to sit in View (CRT, typing sounds, arrow replacement, line numbers, the boot screen), plus **Turn off syntax colouring**, **Turn off the selection toolbar**, **Text width: Normal (change)**, **Show the ruler** and, while the Split halves are not equal, **Reset the split divider (now 60 / 40)**. View keeps the layout, note list, Zen mode, shortcuts and About.
+- Edit, Format and Settings are new. **Find and replace** moved from View to Edit, next to **Go to line…**, **Comment or uncomment lines**, **Duplicate line** and **Move line up** and **down**. Format holds the Markdown formatting commands. Settings holds the themes and the switches that used to sit in View (CRT, typing sounds, arrow replacement, line numbers, the boot screen), plus **Turn off syntax colouring**, **Turn off the selection toolbar**, **Text width: Normal (change)**, **Show the ruler** and, while the Split halves are not equal, **Reset the split divider (now 60 / 40)**. View keeps the layout, note list, Zen mode, shortcuts, **About CyberPad** and **Check for updates…**.
 - Text transforms on the selection, or on the whole note if nothing is selected: case changes, sort, reverse, dedupe, trim, number lines, Base64, URL encode/decode, and JSON format/minify.
 - 25-minute focus timer and 5-minute break timer.
 
@@ -240,6 +240,8 @@ Encrypting notes one by one leaves the rest in plain text: the other notes, ever
 - In the desktop app, the Windows title bar takes the colour of the theme on screen, for all five themes (Windows 11; Windows 10 shows its own dark bar).
 - A CRT effect (scanlines, glow, vignette) that you can switch off. On Light it gives faint scanlines only. On Dark it gives scanlines and dark corners, with no text glow. Flicker is disabled when your system asks for reduced motion.
 - Optional synthesized typing sounds and a boot screen you can skip.
+- **Version.** The right end of the status bar shows the version, for example `v1.2.0`; it is a button that opens **About CyberPad** (also in the palette, section View, in the browser version and in the desktop app). The unlock screen of a master passphrase shows it too, in small print. The page reads its version from its own script address, as three numbers; anything else is shown as "version unknown".
+- **Check for updates…** (palette, section View, and a button in About) opens a dialog with the installed version and one link to the [releases page](https://github.com/root-opx/cyberpad/releases/latest). It is an ordinary link you click: CyberPad makes no network request of its own and does not read the answer, so you compare the versions yourself. The address is a fixed constant.
 - Zen mode (`Alt+Z`), and a layout that works on phone screens.
 - **Text width.** The text column is 74 characters wide by default. **Text width: Normal (change)** in the palette's Settings section cycles Normal (74), Wide (100), Extra wide (130) and Full width (the whole pane); the title names the current state. It applies in the Write layout (the editor's column, centred) and in the Read layout (the preview and its list of linking notes, 2 characters narrower, as before). Script notes and notes with line numbers showing use the whole editor pane, as before.
 - **Split divider.** In the Split layout the line between the editor and the preview can be dragged, and the same line stands between the editor and a reference note. It sets the editor's share of the width, from 20% to 80%; equal halves are the default.
@@ -323,7 +325,8 @@ The main app is unchanged: it makes no registry changes itself and has no code t
 - Closing the window waits up to 5 seconds for the last save (including any pending encryption), then exits. If that last save fails (for example, the disk is full or the folder is not writable), the app asks "CyberPad could not save your latest changes (to its notes or to a linked file). Close anyway?"; choose **No** to stay open and export a backup. If a linked file is still being written after 5 seconds (for example, on a slow network share), it asks "CyberPad is still saving to a linked file. Close anyway?" instead of closing.
 - Minimizing locks encrypted notes, as the lock-when-hidden setting does in a browser.
 - Exports and backups open the Windows Save dialog. They cannot be saved into the CyberPad data folder. Imports use the Open dialog or drag and drop, as before.
-- Links in the preview open in your default browser only when you click them, and only `http`, `https`, and `mailto` links.
+- Links in the preview open in your default browser only when you click them, and only `http`, `https`, and `mailto` links. The link in **Check for updates…** opens the same way.
+- **About CyberPad** shows the version and the folder your notes are saved in. It shows the version of the page and, when it is not the same, the version of the desktop program around it: two different versions mean a mixed install, and installing CyberPad again brings them together.
 - If the app cannot read its notes file at startup, it restores the previous save, keeps the unreadable file in the data folder, and tells you. If only the backup copy is damaged, it keeps the unreadable files aside and immediately writes your notes back as `notes.json`. If it cannot load your notes at all, saving is turned off for that session, so nothing gets overwritten.
 
 **Your own files**
@@ -403,6 +406,7 @@ They live in `%LOCALAPPDATA%\CyberPad` (paste it into Explorer's address bar). T
 - **Encrypted notes are never copied into a CTF report, and the report does not list their titles, only how many were left out.** A dialog that shows decoded text or flags from an encrypted note closes when the note locks, and copying from it clears the clipboard like copying from the note.
 - `appearance.json` is read with a size cap and accepts only the five theme names; an unreadable file falls back to Neon. It holds a theme name and nothing else, as does `cyberpad.theme` in the browser.
 - The start-up theme script is an external file (`js/early-theme.js`) allowed by the existing CSP, so there is still no inline script.
+- **Check for updates makes no request.** It is a link (`<a target="_blank" rel="noopener noreferrer">`) whose address is one constant in `js/core/about.js`; a test pins that the address is written nowhere else, that `js/app.js` holds no web address, and that no script uses `fetch`, `XMLHttpRequest`, `sendBeacon`, `WebSocket`, `EventSource` or `window.open`. The CSP still has `connect-src 'none'`. The version shown is three numbers read from the page's own script address and validated; the desktop host's version is validated the same way before it is shown.
 - The credentials note is sealed before it joins the note list, and cancelling the passphrase prompt leaves nothing behind.
 - **A pentest report that holds findings from encrypted notes is always encrypted.** Its text is built when the passphrase is submitted, is sealed before the note joins the list, and is never saved, kept in version history or logged in plain form. Locked notes are not read and their titles are not shown, only counted. If a note locks while the dialogs are open, they close and nothing is created. The engagement details are validated (type, length, an allow-list for the language, real dates in order) and refused, not repaired; severities are an allow-list and CVSS vectors go through the strict parser. Table cells are escaped so a finding title cannot break the table. Headings, code blocks and block quotes in a finding are read with the same rules as the preview and its headings are moved below the report's own, so the text of a finding cannot add a section to the report or hide what follows it. No regular expression is built from note text, and the number of notes, findings, field lengths, the characters scanned and the report size are capped.
 - The PDF of an encrypted note is plain text once saved, and so are its pictures. A Markdown export of an encrypted note with pictures holds them unencrypted too; the dialog says so.
@@ -490,6 +494,10 @@ Manual checks for the desktop app:
   - Choose 3.1 again: a fresh 3.1 vector appears, and the 4.0 one is not converted.
   - Put a 4.0 vector in a note: the preview shows the badge; clicking it opens the calculator on 4.0, and **Update in note** writes the changed vector back.
 - Export note as PDF opens the print dialog, and Save as PDF gives a readable file with dark text on white.
+- Version and updates:
+  - The status bar ends with `v<version>`; clicking it opens About, in the browser and in the desktop app. In Zen mode it is hidden with the bar.
+  - With a master passphrase set, lock: the unlock screen shows `CyberPad v<version>` in small print and nothing else new.
+  - **Check for updates…**: the dialog shows the installed version; the link opens the releases page in a new tab (browser) or in the default browser (desktop app). With the browser's network panel open, CyberPad itself requests nothing.
 - Move a note into a folder, close the app and reopen it: the folder and its closed or open state are kept.
 - Delete a linked note and undo: the note returns still linked. Delete it again and wait: the file is still on disk.
 - The bin:
@@ -600,6 +608,7 @@ Manual checks for the desktop app:
 index.html          app shell and CSP
 css/style.css       themes and layout
 js/core/            pure logic, also loaded by Node tests
+  about.js          the version (from the script address) and the one address of the releases page
   calc.js           safe expression evaluator
   markdown.js       Markdown to syntax tree, URL allow-list
   texttools.js      stats, tags, links, transforms, slash commands, fuzzy match, palette sections, selection formatting

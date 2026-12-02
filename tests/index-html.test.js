@@ -121,7 +121,7 @@ test('the master unlock screen is static, hidden at first, outside the app shell
   assert.ok(start < html.indexOf('<div id="boot"'));
   const screen = html.slice(start, html.indexOf('<div id="boot"'));
   assert.match(screen, /^<div id="master-lock" class="masterlock" role="dialog" aria-modal="true" aria-labelledby="master-title" hidden>/);
-  for (const id of ['master-form', 'master-title', 'master-intro', 'master-notice', 'master-field', 'master-pass', 'master-error', 'master-unlock', 'master-retry', 'master-hint']) {
+  for (const id of ['master-form', 'master-title', 'master-intro', 'master-notice', 'master-field', 'master-pass', 'master-error', 'master-unlock', 'master-retry', 'master-hint', 'master-version']) {
     assert.equal(screen.split(`id="${id}"`).length - 1, 1, id);
     assert.equal(html.split(`id="${id}"`).length - 1, 1, `${id} is unique in the page`);
   }
@@ -134,6 +134,8 @@ test('the master unlock screen is static, hidden at first, outside the app shell
   assert.match(screen, /<p class="muted" id="master-intro"><\/p>/);
   assert.match(screen, /<p class="master-notice" id="master-notice" role="alert" hidden><\/p>/);
   assert.match(screen, /<p class="form-error" id="master-error" role="alert"><\/p>/);
+  // The version line too: it is the page's own version, never anything of the state.
+  assert.match(screen, /<p class="muted master-version" id="master-version"><\/p>/);
   assert.match(html, /<span class="st st-vault" id="st-vault" title="[^"<>]*" hidden>Vault on<\/span>/);
 });
 
