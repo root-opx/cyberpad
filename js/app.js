@@ -30,6 +30,7 @@
     secretAlert: $('secret-alert'), secretAlertText: $('secret-alert-text'),
     gutter: $('gutter'), gutterMirror: $('gutter-mirror'), hl: $('hl'),
     ruler: $('ruler'), rulerHandle: $('ruler-handle'), rulerProbe: $('ruler-probe'),
+    divider: $('divider'), panes: document.querySelector('.panes'),
     stVault: $('st-vault'),
     masterLock: $('master-lock'), masterForm: $('master-form'), masterPass: $('master-pass'), masterField: $('master-field'),
     masterIntro: $('master-intro'), masterNotice: $('master-notice'), masterError: $('master-error'),
@@ -1836,7 +1837,9 @@
     syncHostTheme();
     const rulerChanged = syncRuler();
     const widthChanged = !rul.drag && applyTextWidth(s.textWidth); // a drag in progress keeps its own width until it ends
-    if (rulerChanged || widthChanged) refreshEditorLayout();
+    const dividerChanged = syncDivider();
+    const splitChanged = !spl.drag && applySplitRatio(s.splitRatio);
+    if (rulerChanged || widthChanged || dividerChanged || splitChanged) refreshEditorLayout();
   }
 
   // -------------------------------------------------- text width and ruler
@@ -1902,7 +1905,8 @@
 
   function cycleTextWidth() {
     commitTextWidth(store.nextTextWidth(S.settings.textWidth));
-    toast(`Text width: ${store.textWidthLabel(S.settings.textWidth)}.`);
+    const split = paneLayout().view === 'split'; // also while a reference note is beside the editor
+    toast(`Text width: ${store.textWidthLabel(S.settings.textWidth)}.${split ? ' It applies in the Write and Read layouts. In Split, the divider between the panes sets the widths.' : ''}`);
   }
 
   function toggleRuler() {
@@ -2023,6 +2027,163 @@
     else return;
     e.preventDefault();
     commitTextWidth(next);
+  }
+
+  // ------------------------------------------------------- split divider
+  //
+  // In Split layout a divider between the editor and the right-hand pane (the preview, or the reference note) sets
+  // how the width is shared. The setting is one whole percentage for the editor, 20 to 80. The stylesheet takes the
+  // two columns and the divider's place from three custom properties on the root element, all written in
+  // applySplitRatio from the validated number. At 50 they are taken away, so the stylesheet's own equal halves apply.
+  // The divider is shown, and its keys and pointer answer, only in Split layout on a wide window outside Zen mode.
+  const SPLIT_STEP = 2;  // per arrow key
+  const SPLIT_PAGE = 10; // per Page Up or Page Down
+  const SPLIT_SLOP = 3;  // pixels the pointer must travel before a press counts as a drag
+  const SPLIT_PROPS = Object.freeze(['--split-l', '--split-r', '--split-x']);
+  const spl = { shown: store.SPLIT_RATIO_DEFAULT, drag: null, raf: 0 }; // shown: the ratio on screen
+
+  /**
+   * The one place that sets the split properties. Whatever comes in goes through the store's validator first, so
+   * the values written are always "<20 to 80>fr", "<80 to 20>fr" and "<20 to 80>%". Returns true when the ratio changed.
+   */
+  function applySplitRatio(value) {
+    const v = store.validSplitRatio(value);
+    if (v === spl.shown) return false;
+    spl.shown = v;
+    const st = document.documentElement.style;
+    if (v === store.SPLIT_RATIO_DEFAULT) {
+      for (const p of SPLIT_PROPS) st.removeProperty(p);
+    } else {
+      st.setProperty('--split-l', `${v}fr`);
+      st.setProperty('--split-r', `${100 - v}fr`);
+      st.setProperty('--split-x', `${v}%`);
+    }
+    els.divider.setAttribute('aria-valuenow', String(v));
+    els.divider.setAttribute('aria-valuetext', `Editor ${v}%, preview ${100 - v}%`);
+    return true;
+  }
+
+  /** Shows the divider only where there are two panes side by side. Returns true when that changed. */
+  function syncDivider() {
+    const show = !appLocked() && paneLayout().view === 'split' && !narrow.matches && !els.app.classList.contains('zen');
+    if (!show) cancelSplitDrag();
+    if (els.divider.hidden === !show) return false;
+    els.divider.hidden = !show;
+    return true;
+  }
+
+  /** Sets and saves the ratio (a key press, the end of a drag, the reset command). */
+  function commitSplitRatio(value) {
+    const v = store.validSplitRatio(value);
+    if (v !== S.settings.splitRatio) {
+      S.settings.splitRatio = v;
+      saveSettings();
+    } else if (applySplitRatio(v)) {
+      refreshEditorLayout();
+    }
+  }
+
+  function resetSplitRatio() {
+    commitSplitRatio(store.SPLIT_RATIO_DEFAULT);
+    toast('The two panes are equal halves again.');
+  }
+
+  /** The ratio for the line between the panes at x. `box` is the panes' place, read once when the drag starts. */
+  function splitRatioAt(box, x) {
+    return store.clampSplitRatio(((x - box.left) / box.width) * 100);
+  }
+
+  function onSplitPointerDown(e) {
+    if (appLocked() || spl.drag || els.divider.hidden || e.button !== 0 || e.isPrimary === false) return;
+    const r = els.panes.getBoundingClientRect();
+    if (!(r.width > 0)) return;
+    els.divider.setPointerCapture(e.pointerId);
+    // grab: how far from the line the press landed, so the line does not jump under the pointer.
+    const line = r.left + (r.width * spl.shown) / 100;
+    spl.drag = { id: e.pointerId, box: { left: r.left, width: r.width }, grab: e.clientX - line, x0: e.clientX, x: e.clientX, moved: false };
+    els.divider.classList.add('dragging');
+  }
+
+  function onSplitPointerMove(e) {
+    const d = spl.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (appLocked()) { cancelSplitDrag(); return; }
+    d.x = e.clientX;
+    if (!d.moved && Math.abs(d.x - d.x0) < SPLIT_SLOP) return;
+    d.moved = true;
+    if (!spl.raf) spl.raf = requestAnimationFrame(splitFrame);
+  }
+
+  /** At most once per frame while dragging: the newest pointer position becomes the ratio on screen. Nothing is saved. */
+  function splitFrame() {
+    spl.raf = 0;
+    const d = spl.drag;
+    if (!d) return;
+    if (appLocked()) { cancelSplitDrag(); return; }
+    if (applySplitRatio(splitRatioAt(d.box, d.x - d.grab))) refreshEditorLayout();
+  }
+
+  function onSplitPointerUp(e) {
+    const d = spl.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (appLocked()) { cancelSplitDrag(); return; }
+    const moved = d.moved || Math.abs(e.clientX - d.x0) >= SPLIT_SLOP;
+    const v = moved ? splitRatioAt(d.box, e.clientX - d.grab) : S.settings.splitRatio;
+    endSplitDrag();
+    commitSplitRatio(v); // the one save of the drag
+  }
+
+  /** Forgets the drag and lets go of the pointer. The ratio on screen stays as it is. */
+  function endSplitDrag() {
+    const d = spl.drag;
+    if (!d) return;
+    spl.drag = null;
+    cancelAnimationFrame(spl.raf);
+    spl.raf = 0;
+    els.divider.classList.remove('dragging');
+    if (els.divider.hasPointerCapture(d.id)) els.divider.releasePointerCapture(d.id);
+  }
+
+  /** Ends a drag without saving and puts back the saved ratio (Escape, a cancelled pointer, lost focus, a lock). */
+  function cancelSplitDrag() {
+    if (!spl.drag) return;
+    endSplitDrag();
+    if (applySplitRatio(S.settings.splitRatio)) refreshEditorLayout();
+  }
+
+  function onSplitKeydown(e) {
+    if (appLocked() || spl.drag || els.divider.hidden || e.ctrlKey || e.metaKey || e.altKey) return;
+    const cur = S.settings.splitRatio;
+    let next;
+    if (e.key === 'ArrowLeft') next = store.stepSplitRatio(cur, -SPLIT_STEP);
+    else if (e.key === 'ArrowRight') next = store.stepSplitRatio(cur, SPLIT_STEP);
+    else if (e.key === 'PageDown') next = store.stepSplitRatio(cur, -SPLIT_PAGE);
+    else if (e.key === 'PageUp') next = store.stepSplitRatio(cur, SPLIT_PAGE);
+    else if (e.key === 'Home') next = store.SPLIT_RATIO_MIN;
+    else if (e.key === 'End') next = store.SPLIT_RATIO_MAX;
+    else return;
+    e.preventDefault();
+    commitSplitRatio(next);
+  }
+
+  function wireDivider() {
+    const dv = els.divider;
+    dv.addEventListener('pointerdown', onSplitPointerDown);
+    dv.addEventListener('pointermove', onSplitPointerMove);
+    dv.addEventListener('pointerup', onSplitPointerUp);
+    dv.addEventListener('pointercancel', () => cancelSplitDrag());
+    dv.addEventListener('lostpointercapture', () => cancelSplitDrag()); // after a normal end the drag is already forgotten
+    dv.addEventListener('keydown', onSplitKeydown);
+    dv.addEventListener('dblclick', () => { if (!appLocked() && !dv.hidden) { cancelSplitDrag(); commitSplitRatio(store.SPLIT_RATIO_DEFAULT); } });
+    window.addEventListener('blur', () => cancelSplitDrag());
+    window.addEventListener('resize', () => cancelSplitDrag()); // the measurements of the drag no longer hold
+    // Escape during a drag puts the old ratio back, wherever the focus is, and does nothing else.
+    document.addEventListener('keydown', (e) => {
+      if (!spl.drag || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelSplitDrag();
+    }, true);
   }
 
   function wireRuler() {
@@ -5433,6 +5594,7 @@
       C('Settings', lineNumbersTitle(), cycleLineNumbers),
       C('Settings', `Text width: ${store.textWidthLabel(S.settings.textWidth)} (change)`, () => cycleTextWidth()),
       C('Settings', S.settings.ruler ? 'Hide the ruler' : 'Show the ruler', () => toggleRuler()),
+      C('Settings', `Reset the split divider (now ${S.settings.splitRatio} / ${100 - S.settings.splitRatio})`, () => resetSplitRatio(), null, S.settings.splitRatio !== store.SPLIT_RATIO_DEFAULT),
       C('Settings', S.settings.syntaxColors ? 'Turn off syntax colouring' : 'Turn on syntax colouring', toggleSyntaxColors),
       C('Settings', S.settings.boot ? 'Skip the boot screen on start' : 'Show the boot screen on start', toggleBoot),
       C('Settings', S.settings.selectionToolbar ? 'Turn off the selection toolbar' : 'Turn on the selection toolbar', toggleSelectionToolbar),
@@ -7505,6 +7667,7 @@
     if (on) toast('Zen mode on. Press Alt+Z to leave.');
     // Zen mode hides the reference pane (and empties it: see renderRef); leaving Zen mode shows it again.
     if (refOpen()) { applySettings(); renderPreview(); }
+    else if (syncDivider()) refreshEditorLayout(); // Zen mode has no divider and equal halves
     if (isEditable(active())) els.editor.focus();
   }
 
@@ -8972,6 +9135,7 @@
     els.stLang.addEventListener('click', chooseLanguage);
     wireSeltools();
     wireRuler();
+    wireDivider();
     ['keyup', 'mouseup', 'select', 'focus'].forEach((t) => ed.addEventListener(t, scheduleStatus));
     ed.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ed) closeSlash(); }, 120));
     ed.addEventListener('mousedown', () => { arrowMemo = null; closeSlash(); });

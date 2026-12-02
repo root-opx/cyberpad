@@ -1850,3 +1850,66 @@ test('textWidthLabel: the preset names, Custom (N characters) for any other widt
   assert.equal(store.textWidthLabel(240), 'Custom (240 characters)');
   for (const v of [undefined, null, '86', 59, 241, 86.5, '<b>', {}]) assert.equal(store.textWidthLabel(v), 'Normal', String(v));
 });
+
+// ---- split ratio ----
+
+test('splitRatio setting: a whole percentage from 20 to 80, default 50; anything else falls back to 50', () => {
+  assert.equal(store.DEFAULT_SETTINGS.splitRatio, 50);
+  assert.equal(store.SPLIT_RATIO_MIN, 20);
+  assert.equal(store.SPLIT_RATIO_MAX, 80);
+  assert.equal(store.SPLIT_RATIO_DEFAULT, 50);
+  const r = (v) => store.validateSettings({ splitRatio: v }).splitRatio;
+  for (const v of [20, 21, 49, 50, 51, 60, 79, 80]) assert.equal(r(v), v, String(v));
+  const bad = [19, 81, 0, 100, -50, 1e9, 50.5, 20.0001, NaN, Infinity, -Infinity, '60', '60%', '60fr', 'full', '', null, undefined, true, false,
+    [], [60], {}, { valueOf: () => 60 }, '60fr; color: red', 'calc(1px)', 'var(--x)'];
+  for (const v of bad) assert.equal(r(v), 50, JSON.stringify(v) || String(v));
+  for (const v of bad) assert.equal(store.validSplitRatio(v), 50);
+  assert.equal(store.validSplitRatio(), 50);
+  assert.equal(store.validateSettings(null).splitRatio, 50);
+  assert.equal(store.validateSettings({}).splitRatio, 50);
+});
+
+test('splitRatio: old states get 50, a stored ratio survives serialize then load, a tampered one is dropped', () => {
+  const old = store.validateState({ v: 1, settings: { theme: 'amber', textWidth: 100 }, notes: [] });
+  assert.equal(old.settings.splitRatio, 50);
+  assert.equal(old.settings.textWidth, 100);
+  for (const splitRatio of [20, 37, 50, 80]) {
+    const back = store.parseStored(store.serialize({ notes: [], settings: { ...store.DEFAULT_SETTINGS, splitRatio }, activeId: null }));
+    assert.equal(back.settings.splitRatio, splitRatio);
+  }
+  assert.equal(store.validateState({ v: 1, settings: { splitRatio: '60fr' }, notes: [] }).settings.splitRatio, 50);
+});
+
+test('clampSplitRatio: a whole number inside 20 to 80, whatever number comes in; not a number gives 50', () => {
+  assert.equal(store.clampSplitRatio(50), 50);
+  assert.equal(store.clampSplitRatio(19.4), 20);
+  assert.equal(store.clampSplitRatio(-1e9), 20);
+  assert.equal(store.clampSplitRatio(-Infinity), 20);
+  assert.equal(store.clampSplitRatio(80.6), 80);
+  assert.equal(store.clampSplitRatio(Infinity), 80);
+  assert.equal(store.clampSplitRatio(61.4), 61);
+  assert.equal(store.clampSplitRatio(61.5), 62);
+  for (const v of [NaN, '60', null, undefined, {}, [], true]) assert.equal(store.clampSplitRatio(v), 50, String(v));
+  for (const v of [-5, 0, 19.5, 20, 33.3, 79.9, 80, 500]) {
+    const c = store.clampSplitRatio(v);
+    assert.ok(Number.isInteger(c) && c >= 20 && c <= 80, String(v));
+    assert.equal(store.validSplitRatio(c), c);
+  }
+});
+
+test('stepSplitRatio: moves by the step and stops at 20 and 80; an invalid current counts as 50', () => {
+  assert.equal(store.stepSplitRatio(50, 2), 52);
+  assert.equal(store.stepSplitRatio(50, -2), 48);
+  assert.equal(store.stepSplitRatio(50, 10), 60);
+  assert.equal(store.stepSplitRatio(75, 10), 80);
+  assert.equal(store.stepSplitRatio(79, 2), 80);
+  assert.equal(store.stepSplitRatio(80, 2), 80);
+  assert.equal(store.stepSplitRatio(25, -10), 20);
+  assert.equal(store.stepSplitRatio(20, -2), 20);
+  assert.equal(store.stepSplitRatio(33, 2), 35);
+  for (const cur of [undefined, null, '60', 19, 81, 50.5, NaN]) assert.equal(store.stepSplitRatio(cur, 2), 52, String(cur));
+  for (const d of [undefined, null, '2', NaN, Infinity, {}]) assert.equal(store.stepSplitRatio(60, d), 60, String(d));
+  let v = 50;
+  for (let i = 0; i < 40; i++) { v = store.stepSplitRatio(v, 2); assert.equal(store.validSplitRatio(v), v); }
+  assert.equal(v, 80);
+});

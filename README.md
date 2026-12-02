@@ -146,7 +146,7 @@ Then open http://localhost:8787.
 **Command palette (`Ctrl+K`)**
 - Runs every command and jumps to any note. Type `@` to jump to a heading in the current note.
 - Commands are grouped in 13 sections, in this order: Recent notes, Note, File, Edit, Format, Text, Insert, View, Settings, Tools, CTF, Vault, Security. `Tab` moves to the next section and `Shift+Tab` back, and typing searches all of them.
-- Edit, Format and Settings are new. **Find and replace** moved from View to Edit, next to **Go to line…**, **Comment or uncomment lines**, **Duplicate line** and **Move line up** and **down**. Format holds the Markdown formatting commands. Settings holds the themes and the switches that used to sit in View (CRT, typing sounds, arrow replacement, line numbers, the boot screen), plus **Turn off syntax colouring**, **Turn off the selection toolbar**, **Text width: Normal (change)** and **Show the ruler**. View keeps the layout, note list, Zen mode, shortcuts and About.
+- Edit, Format and Settings are new. **Find and replace** moved from View to Edit, next to **Go to line…**, **Comment or uncomment lines**, **Duplicate line** and **Move line up** and **down**. Format holds the Markdown formatting commands. Settings holds the themes and the switches that used to sit in View (CRT, typing sounds, arrow replacement, line numbers, the boot screen), plus **Turn off syntax colouring**, **Turn off the selection toolbar**, **Text width: Normal (change)**, **Show the ruler** and, while the Split halves are not equal, **Reset the split divider (now 60 / 40)**. View keeps the layout, note list, Zen mode, shortcuts and About.
 - Text transforms on the selection, or on the whole note if nothing is selected: case changes, sort, reverse, dedupe, trim, number lines, Base64, URL encode/decode, and JSON format/minify.
 - 25-minute focus timer and 5-minute break timer.
 
@@ -241,8 +241,15 @@ Encrypting notes one by one leaves the rest in plain text: the other notes, ever
 - A CRT effect (scanlines, glow, vignette) that you can switch off. On Light it gives faint scanlines only. On Dark it gives scanlines and dark corners, with no text glow. Flicker is disabled when your system asks for reduced motion.
 - Optional synthesized typing sounds and a boot screen you can skip.
 - Zen mode (`Alt+Z`), and a layout that works on phone screens.
-- **Text width.** The text column is 74 characters wide by default. **Text width: Normal (change)** in the palette's Settings section cycles Normal (74), Wide (100), Extra wide (130) and Full width (the whole pane); the title names the current state. The preview, its list of linking notes and the reference note follow the same width (2 characters narrower, as before). The editor's column is centred and limited by the width in the Write layout. In the Split layout, in script notes and with line numbers showing, the editor already uses its whole pane, as before, so there the setting changes the preview only.
+- **Text width.** The text column is 74 characters wide by default. **Text width: Normal (change)** in the palette's Settings section cycles Normal (74), Wide (100), Extra wide (130) and Full width (the whole pane); the title names the current state. It applies in the Write layout (the editor's column, centred) and in the Read layout (the preview and its list of linking notes, 2 characters narrower, as before). Script notes and notes with line numbers showing use the whole editor pane, as before.
+- **Split divider.** In the Split layout the line between the editor and the preview can be dragged, and the same line stands between the editor and a reference note. It sets the editor's share of the width, from 20% to 80%; equal halves are the default.
+  - In Split the divider decides the widths: the text width applies to neither pane there. The editor fills its half, as before, and the preview or reference note now fills its half too. This changes the look of Split on a wide window: the preview used to stop at 72 characters.
+  - Drag the line, or the short grip on it; the hit area is the first 24 pixels of the right-hand pane. `Esc` during a drag puts the old share back. Double-click for equal halves.
+  - Keyboard: `Tab` to the divider. `←` and `→` move it by 2%, `Page Up` and `Page Down` by 10%, `Home` gives the editor 20% and `End` 80%.
+  - **Reset the split divider (now 60 / 40)** appears in the palette's Settings section while the halves are not equal.
+  - There is no divider in the Write or Read layout, in Zen mode (Split shows equal halves there), on a window 760 pixels wide or narrower (the panes stack) or on paper. The saved share is kept and comes back with Split.
 - **Ruler.** **Show the ruler** in the same section puts a thin strip above the editor, with a tick every 10 characters, a number every 20 and a handle at the right edge of the text column. It is off by default.
+  - The handle shows only where the text width limits the editor: in the Write layout, in a note that wraps and has no line numbers. In Split, in script notes and with line numbers the strip stays as a measure of the columns, without a handle; **Text width: … (change)** in the palette still works, and in Split it says where the width applies.
   - Drag the handle to set the width in steps of 2 characters, from 60 to 240 or to what fits in the pane; drag to the pane's edge and beyond for Full width. `Esc` during a drag puts the old width back. Double-click the handle for Normal. A width set this way shows in the palette as **Custom (N characters)**, and the next step from it is Normal.
   - Keyboard: `Tab` to the handle (a slider named "Text width"). `←` and `→` change the width by 2, `Page Up` and `Page Down` by 10, `Home` sets 60 and `End` sets Full width. A step up from the widest width that fits in the pane is Full width.
   - The ruler is not shown in Zen mode, in the Read layout, on a window 760 pixels wide or narrower, while a note is locked, or on paper. The width itself still applies there, limited by the pane.
@@ -508,13 +515,23 @@ Manual checks for the desktop app:
 - In a Python script note, Tab, Shift+Tab and Enter after a colon indent by four spaces, and a long line scrolls sideways.
 - With line numbers on, the numbers line up with the lines while scrolling, and disappear when an encrypted note locks.
 - Text width and ruler:
-  - With the default (Normal, ruler off) the editor and the preview look exactly as they did before this setting existed.
-  - On a wide window, in the Write layout, choose Wide, Extra wide and Full width from the palette: the editor's column widens each time. In the Split layout the preview widens with it.
-  - Show the ruler, drag the handle and release: the text follows while dragging, and the width is still there after a restart. Press `Esc` during a drag: the old width comes back. Double-click the handle: Normal.
+  - With the default (Normal, ruler off) the Write and Read layouts look exactly as they did before this setting existed.
+  - On a wide window, in the Write layout, choose Wide, Extra wide and Full width from the palette: the editor's column widens each time. In the Read layout the preview does. In the Split layout neither pane changes, and the message says the divider sets the widths there.
+  - In the Write layout, show the ruler, drag the handle and release: the text follows while dragging, and the width is still there after a restart. Press `Esc` during a drag: the old width comes back. Double-click the handle: Normal.
   - The ruler's numbers stand at the same columns as the text below (type a line of 40 characters: it ends under 40).
   - With line numbers on every note and a Python note: numbers, colours and text stay aligned at every width, with the ruler shown and hidden.
   - `Tab` to the handle and use the arrow keys, `Page Up`, `Page Down`, `Home` and `End`; a screen reader says "Text width", then "N characters" or "Full width".
   - The ruler is gone in Zen mode, in the Read layout, on a narrow window and in the print preview; with a master passphrase, it does not respond after `Alt+L`.
+  - In the Split layout, in a script note and with line numbers on: the strip shows without a handle, and `Tab` does not stop on it.
+- Split divider:
+  - In the Split layout with equal halves the two panes are as wide as before; on a wide window the preview's text now runs across its whole half.
+  - Drag the line between the panes: both follow while dragging, it stops at 20% and 80%, and the share is still there after a restart. Press `Esc` during a drag: the old share comes back. Double-click: equal halves.
+  - The editor's scroll bar can still be dragged next to the divider, and text in the preview can be selected from its first character.
+  - `Tab` to the divider and use `←`, `→`, `Page Up`, `Page Down`, `Home` and `End`; a screen reader says "Divider between the editor and the preview", then for example "Editor 60%, preview 40%".
+  - With a share other than 50 the palette lists **Reset the split divider (now 60 / 40)** with the current numbers; at 50 it does not.
+  - Open a note beside (`Alt+O`): the same divider stands between the editor and the reference note.
+  - With line numbers and a Python note: numbers, colours, the ruler's strip and the text stay aligned while the divider moves.
+  - The divider is gone in the Write and Read layouts, in Zen mode (equal halves), on a narrow window and in the print preview; with a master passphrase, it does not respond after `Alt+L`.
 - Open a .py, a .log and a .json file with Open file: each opens in the right mode. Try a .exe and a file with no extension: both are refused with "CyberPad cannot open that file type."
 - The Open dialog's "All supported types" filter lists files of every type, including the last ones in the list (.rst, .gitignore).
 - Save a Python note as file: the dialog proposes .py. Type a name ending in .txt instead: the note is saved as .txt and becomes a Markdown note. Type a name ending in .exe: it is refused and nothing is written.

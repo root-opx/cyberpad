@@ -94,6 +94,28 @@
     return i === -1 ? TEXT_WIDTH_DEFAULT : TEXT_WIDTH_PRESETS[(i + 1) % TEXT_WIDTH_PRESETS.length].value;
   }
 
+  // Split layout: the share of the panes' width the editor gets, a whole percentage in this range.
+  const SPLIT_RATIO_MIN = 20;
+  const SPLIT_RATIO_MAX = 80;
+  const SPLIT_RATIO_DEFAULT = 50;
+
+  /** The stored split ratio, validated: a whole number from 20 to 80. Anything else gives the default. */
+  function validSplitRatio(v) {
+    return Number.isInteger(v) && v >= SPLIT_RATIO_MIN && v <= SPLIT_RATIO_MAX ? v : SPLIT_RATIO_DEFAULT;
+  }
+
+  /** A number from a drag, rounded to a whole percentage inside the range. Not a number gives the default. */
+  function clampSplitRatio(n) {
+    if (typeof n !== 'number' || Number.isNaN(n)) return SPLIT_RATIO_DEFAULT;
+    return Math.min(SPLIT_RATIO_MAX, Math.max(SPLIT_RATIO_MIN, Math.round(n)));
+  }
+
+  /** The ratio one key press away from `current` (itself validated first), kept inside the range. A step that is not a finite number changes nothing. */
+  function stepSplitRatio(current, delta) {
+    const from = validSplitRatio(current);
+    return Number.isFinite(delta) ? clampSplitRatio(from + delta) : from;
+  }
+
   function textWidthLabel(value) {
     const v = validTextWidth(value);
     const preset = TEXT_WIDTH_PRESETS.find((p) => p.value === v);
@@ -117,6 +139,7 @@
     reportLanguage: 'en',
     textWidth: TEXT_WIDTH_DEFAULT,
     ruler: false,
+    splitRatio: SPLIT_RATIO_DEFAULT,
     flagPrefixes: Object.freeze(['flag', 'ctf', 'HTB', 'picoCTF', 'THM', 'DUCTF']),
     collapsedFolders: Object.freeze([]),
   });
@@ -628,6 +651,7 @@
       reportLanguage: REPORT_LANGUAGES.includes(s.reportLanguage) ? s.reportLanguage : d.reportLanguage,
       textWidth: validTextWidth(s.textWidth),
       ruler: bool(s.ruler, d.ruler),
+      splitRatio: validSplitRatio(s.splitRatio),
       flagPrefixes: validateFlagPrefixes(s.flagPrefixes),
       collapsedFolders: validateCollapsed(s.collapsedFolders),
     };
@@ -1003,6 +1027,7 @@
     VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
     validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,
     TEXT_WIDTH_MIN, TEXT_WIDTH_MAX, TEXT_WIDTH_DEFAULT, TEXT_WIDTH_FULL, TEXT_WIDTH_PRESETS, validTextWidth, clampTextWidth, nextTextWidth, textWidthLabel,
+    SPLIT_RATIO_MIN, SPLIT_RATIO_MAX, SPLIT_RATIO_DEFAULT, validSplitRatio, clampSplitRatio, stepSplitRatio,
     makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
   };
 });

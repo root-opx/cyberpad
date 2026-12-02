@@ -93,6 +93,11 @@
   --radius: 2px;
   /* The text column's width. Script replaces it with the validated setting: a whole number of ch, or a value wider than any pane for Full width. */
   --text-w: 74ch;
+  /* Split layout: the two columns and where the divider stands. Script replaces all three together with the validated
+     ratio (for 60: 60fr, 40fr, 60%) and takes them away again at 50, so these equal halves are what applies then. */
+  --split-l: 1fr;
+  --split-r: 1fr;
+  --split-x: 50%;
   color-scheme: dark;
 }
 
@@ -525,9 +530,10 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 }
 
 .panes {
+  position: relative; /* for the divider */
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, var(--split-l)) minmax(0, var(--split-r));
   min-height: 0;
 }
 
@@ -537,6 +543,54 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 .workspace[data-view="preview"] .pane-editor { display: none; }
 
 .pane { position: relative; min-width: 0; min-height: 0; }
+
+/* The divider between the two panes of the Split layout. It takes no column: it lies over the first 24 pixels of
+   the right-hand pane (its padding), so the editor's scroll bar stays free, and the line you see is that pane's own
+   left border. Shown by script only in Split layout, outside Zen mode, on a window wider than a phone. */
+.divider {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  bottom: 0;
+  left: var(--split-x);
+  width: 24px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.divider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: transparent;
+}
+/* A short grip, so the line reads as something to drag. */
+.divider::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 1.25rem);
+  left: 3px;
+  width: 3px;
+  height: 2.5rem;
+  border-radius: var(--radius);
+  background: var(--line);
+}
+.divider:hover::before { background: var(--cool); }
+.divider:hover::after { background: var(--cool); }
+.divider.dragging::before,
+.divider.dragging::after { background: var(--hot); }
+.divider:focus-visible { outline: 2px solid var(--cool); outline-offset: -2px; }
+.divider:focus-visible::before { background: var(--cool); }
+@media (forced-colors: active) {
+  .divider::after { background: CanvasText; }
+  .divider:hover::before, .divider.dragging::before, .divider:focus-visible::before { background: Highlight; }
+}
+/* In Split layout the divider decides the widths: neither pane is limited by the text width. */
+.workspace[data-view="split"] .preview,
+.workspace[data-view="split"] .backlinks { max-width: none; }
 
 .pane-preview {
   overflow-y: auto;
@@ -817,6 +871,11 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
   border-radius: var(--radius);
   background: var(--cool);
 }
+/* No handle where the text width does not limit the editor (the same three cases as --ed-centred: 0): the strip
+   stays as a measure of the columns. Not displayed, so it is out of the tab order too. */
+.workspace[data-view="split"] .ruler-handle,
+.pane-editor.is-script .ruler-handle,
+.pane-editor.has-gutter .ruler-handle { display: none; }
 .ruler-handle:hover::before,
 .ruler-handle.dragging::before { background: var(--hot); }
 .ruler-handle:focus-visible { outline: 2px solid var(--cool); outline-offset: -2px; }
@@ -1629,6 +1688,11 @@ body.crt::after {
 .app.zen { grid-template-columns: 0 minmax(0, 1fr); grid-template-rows: 0 minmax(0, 1fr) 0; }
 .app.zen .titlebar, .app.zen .statusbar, .app.zen .sidebar { visibility: hidden; overflow: hidden; border: 0; padding: 0; }
 .app.zen .pane-editor.has-ruler .ruler { display: none; }
+/* Zen mode: equal halves and no divider (the saved ratio is kept). Wide windows only: on a phone the panes stack. */
+.app.zen .divider { display: none; }
+@media (min-width: 761px) {
+  .app.zen .workspace[data-view="split"] .panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
 .app.zen .pane-editor.has-ruler #editor { height: 100%; margin-top: 0; }
 .app.zen .pane-editor.has-ruler .hl, .app.zen .pane-editor.has-ruler .gutter { top: 0; }
 
@@ -1693,6 +1757,8 @@ body.crt::after {
   .pane-editor.has-ruler .ruler { display: none; }
   .pane-editor.has-ruler #editor { height: 100%; margin-top: 0; }
   .pane-editor.has-ruler .hl, .pane-editor.has-ruler .gutter { top: 0; }
+  /* No divider either: the panes stack. */
+  .divider { display: none; }
   .preview { padding: 1rem; }
   .history { grid-template-columns: 1fr; grid-template-rows: 8rem 1fr; }
   .history-list { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -1829,7 +1895,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   }
 
   .titlebar, .sidebar, .scrim, .statusbar, .findbar, .alertbar, .pane-editor, .pane-ref, .backlinks,
-  .copy-btn, .toasts, .boot, .dropzone, .slash, .seltools, .gutter, .gutter-mirror, .hl, .ruler, dialog { display: none !important; }
+  .copy-btn, .toasts, .boot, .dropzone, .slash, .seltools, .gutter, .gutter-mirror, .hl, .ruler, .divider, dialog { display: none !important; }
   body.crt::after { display: none; }
 
   .workspace[data-view] .pane-preview { display: block; border: 0; }

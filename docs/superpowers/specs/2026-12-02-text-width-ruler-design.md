@@ -66,3 +66,38 @@ definition; the custom property is set only from validated values. Existing test
 - Show the ruler, drag the handle, release: the width stays after a restart. Double-click resets it.
 - With line numbers and a Python note: numbers, colours and text stay aligned at every width.
 - Tab to the handle and use the arrow keys.
+
+## Amendment: the Split layout (2026-12-02, after the first trial)
+
+In the Split layout the editor already fills its half, so dragging the ruler there changed only the preview's
+width, which was confusing. The rule is now: **in Split, the divider decides.**
+
+1. **Split divider.** A new setting, `splitRatio`: the editor's share of the panes' width, a whole percentage
+   from 20 to 80, default 50 (anything else falls back to 50). Helpers in `js/core/store.js`:
+   `validSplitRatio`, `clampSplitRatio`, `stepSplitRatio`.
+   - The columns are `minmax(0, var(--split-l)) minmax(0, var(--split-r))`. The stylesheet defines both as `1fr`
+     (and `--split-x: 50%`, the divider's place), which is the old declaration. Script sets the three on the root
+     element through the CSSOM from the validated number (`60fr`, `40fr`, `60%`) and removes them at 50.
+   - The divider is static markup between the panes, hidden at first: `role="separator"`, focusable, with
+     `aria-valuemin`, `aria-valuemax`, `aria-valuenow` and `aria-valuetext` ("Editor 60%, preview 40%"). It is
+     positioned over the first 24 pixels of the right-hand pane, so it takes no column and leaves the editor's
+     scroll bar free; the visible line is that pane's left border, plus a short grip.
+   - Pointer Events with capture, one layout per animation frame, one save on release, a 3-pixel threshold;
+     `pointercancel`, `lostpointercapture`, window blur and Escape cancel (Escape restores the old ratio).
+     Double-click resets to 50. Keys: Left and Right by 2, Page Up and Page Down by 10, Home 20, End 80.
+   - It works the same between the editor and the reference pane.
+   - Not shown and not applied in the Write or Read layout, in Zen mode (equal halves), in the phone layout or in
+     print; the saved ratio is kept. Nothing answers while the app is locked.
+   - Palette, Settings: "Reset the split divider (now 60 / 40)", listed only when the ratio is not 50.
+2. **Text width in Split.** It applies to neither pane: the editor fills its pane as before, and the preview or
+   reference pane fills its pane too (no `max-width` from `--text-w`, by selectors). This changes the default
+   look of Split on a wide window, where the preview used to stop at 72 characters. The width keeps applying in
+   the Write layout (editor) and the Read layout (preview). This replaces "the width applies to … the preview
+   … and the reference pane, so they stay in step" above for the Split layout.
+3. **Ruler in Split.** The strip stays as a measure of the editor's columns. The handle is hidden, and so out of
+   the tab order, wherever the text width does not limit the editor: in Split, in script notes and with line
+   numbers. The palette command stays, and in Split its message says where the width applies.
+
+Tests: validation and helpers for `splitRatio` in `tests/store.test.js`; static checks in
+`tests/textwidth.test.js` (divider markup, properties set only from validated values, commands not passed bare,
+the Split selectors).
