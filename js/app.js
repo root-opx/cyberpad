@@ -8938,7 +8938,7 @@
 
     const render = (focusSwap = false) => {
       const pair = loadPair();
-      if (!pair) return;
+      if (!pair) { host.replaceChildren(); return; }
       const result = diff.diffLines(pair.lBody, pair.rBody);
       const viewEl = diffview.buildDiffView(result, {
         leftLabel: titleOf(pair.lNote),

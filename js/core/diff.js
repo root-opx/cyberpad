@@ -344,6 +344,7 @@
     let unchanged = prefix + suffix;
     const preStart = prefix > maxLines ? Math.max(0, prefix - context) : 0;
     const sufCount = suffix > maxLines ? Math.min(suffix, context) : suffix;
+    const outerTrimmed = preStart > 0 || sufCount < suffix;
 
     if (!truncated) {
       for (let i = preStart; i < prefix; i += 1) {
@@ -418,7 +419,7 @@
         removed,
         unchanged,
         identical: false,
-        truncated,
+        truncated: truncated || outerTrimmed,
       },
     };
   }
