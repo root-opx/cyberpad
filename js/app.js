@@ -12,6 +12,10 @@
   const templates = window.NP.templates;
   const themeCore = window.NP.theme;
   const folders = window.NP.folders;
+  const nav = window.NP.nav;
+  const tables = window.NP.tables;
+  const diff = window.NP.diff;
+  const diffview = window.NP.diffview;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -27,7 +31,7 @@
     findRegex: $('find-regex'), findCount: $('find-count'),
     stSave: $('st-save'), stSaveText: $('st-save-text'), stPos: $('st-pos'), stWords: $('st-words'), stLang: $('st-lang'), stSel: $('st-sel'),
     stLock: $('st-lock'), stTimer: $('st-timer'), stClock: $('st-clock'),
-    slash: $('slash'), seltools: $('seltools'), statusbar: $('statusbar'), palette: $('palette'), paletteInput: $('palette-input'), paletteList: $('palette-list'),
+    slash: $('slash'), wikiMenu: $('wiki-menu'), seltools: $('seltools'), statusbar: $('statusbar'), palette: $('palette'), paletteInput: $('palette-input'), paletteList: $('palette-list'),
     paletteSections: $('palette-sections'), paletteStatus: $('palette-status'), paletteFoot: $('palette-foot'),
     modal: $('modal'), toasts: $('toasts'), boot: $('boot'), bootLog: $('boot-log'), dropzone: $('dropzone'),
     fileInput: $('file-input'), hashFileInput: $('hash-file-input'), wordmark: document.querySelector('.wordmark-text'),
@@ -47,6 +51,7 @@
   const narrow = window.matchMedia('(max-width: 760px)');
   // Absent in some environments: System then behaves as Light.
   const darkScheme = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  const IS_MAC = /\bMac\b/i.test(navigator.platform || navigator.userAgent || '');
 
   // This page's version, from the `?v=` tag on its own script address (three numbers, or null: shown as unknown).
   // It is not part of the state: it shows on the unlock screen too.
@@ -129,8 +134,12 @@
     tabEscape: false,
     find: { case: false, regex: false, matches: [], idx: -1, capped: false },
     slash: { open: false, items: [], idx: 0, start: 0, query: '' },
+    wiki: { open: false, items: [], idx: 0, trigger: null },
     pal: { items: [], idx: 0 },
   };
+
+  // Session-only Back/Forward note history (never persisted; cleared on lock and wipe).
+  const navHistory = nav.createHistory(100);
 
   // The master passphrase (the whole stored state as one encrypted envelope). `keyInfo` is the one place the master
   // key lives: a non-extractable CryptoKey with its salt and iterations, null while no master passphrase is set and
@@ -491,6 +500,7 @@
     const empty = S.notes.length === 0;
     if (!S.notes.length) S.notes.push(store.createNote(welcomeText()));
     if (!active()) S.activeId = sortedNotes()[0].id;
+    if (S.activeId) navHistory.push(S.activeId);
     if (!loaded.storageOk) setTimeout(() => toast('This browser is blocking storage, so notes will be lost when you close the tab.', 'error'), 0);
 
     /** Sets unreadable copies aside and says so. Resolves { firstRun, resave }: what the first save has to do. */
@@ -591,6 +601,8 @@
     lockGen += 1;
     if (finishCurrentDialog && (dialogSensitive || (n && n.cipher && S.keys.has(n.id)))) finishCurrentDialog(null);
     if (els.palette.open) closePalette();
+    closeWiki();
+    navHistory.clear();
     S.keys.clear();
     S.plain.clear();
     S.imgPlain.clear(); // the decrypted images go with the text they belong to
@@ -1155,6 +1167,8 @@
       if (els.palette.open) { S.paletteSel = null; els.palette.close(); }
       closeSlash();
       hideSeltools();
+      closeWiki();
+      navHistory.clear();
       if (clip.pending) await clearClipboardNow();
       // A change of the master passphrase that is under way finishes first: its saves decide which key is in use.
       // If it did not go through, the user is told after the unlock (the dialog that would say so is closed).
@@ -1290,6 +1304,12 @@
     S.find.idx = -1;
     S.slash.items = [];
     S.slash.open = false;
+    S.wiki.items = [];
+    S.wiki.open = false;
+    S.wiki.idx = 0;
+    S.wiki.trigger = null;
+    if (wikiPosRaf) { cancelAnimationFrame(wikiPosRaf); wikiPosRaf = 0; }
+    navHistory.clear();
     S.pal.items = [];
     S.paletteSel = null;
     S.lastStateChars = 0;
@@ -1312,11 +1332,13 @@
     clearRows();
     hideSeltools();
     for (const el of [els.preview, els.refBody, els.backlinks, els.noteList, els.tagList, els.toasts, els.modal, els.paletteList,
-      els.paletteSections, els.slash, els.bootLog]) el.replaceChildren();
+      els.paletteSections, els.slash, els.wikiMenu, els.bootLog]) el.replaceChildren();
     for (const el of [els.search, els.findInput, els.replaceInput, els.paletteInput, els.unlockPass]) el.value = '';
     for (const el of [els.findCount, els.secretAlertText, els.filterLabel, els.stPos, els.stWords, els.stSel, els.stLang,
       els.stLock, els.unlockError, els.paletteStatus, els.refTitle]) el.textContent = '';
     els.slash.hidden = true;
+    els.wikiMenu.hidden = true;
+    els.editor.removeAttribute('aria-activedescendant');
     els.secretAlert.hidden = true;
     els.filterRow.hidden = true;
     els.findbar.hidden = true;
@@ -1452,6 +1474,8 @@
     saidImagesDropped(opened.state.imagesDropped);
     if (!S.notes.length) S.notes.push(store.createNote(''));
     if (!active()) S.activeId = sortedNotes()[0].id;
+    navHistory.clear();
+    if (S.activeId) navHistory.push(S.activeId);
     M.keyInfo = opened.keyInfo;
     M.ever = true;
     M.blob = null;
@@ -1973,6 +1997,7 @@
     if (appLocked()) return;
     hideSeltools();
     if (S.slash.open) renderSlash();
+    if (S.wiki.open) positionWiki();
     if (g.on) drawGutter(); // re-measures the wrapped lines when the editor's width or padding changed (gutterKey)
     hlRefresh();
     scheduleBracket();
@@ -2303,6 +2328,7 @@
     els.editor.hidden = locked;
     if (locked) {
       clearHl(); // before anything else: a locked note's text must not stay in the layer
+      closeWiki();
       els.editor.value = '';
       els.unlockError.textContent = '';
     } else {
@@ -3393,6 +3419,7 @@
   function setNoteLang(note, id, byHand = false) {
     if (!note || !isEditable(note) || (id !== '' && !codeedit.language(id))) return;
     closeSlash();
+    closeWiki();
     arrowMemo = null;
     note.lang = id;
     if (byHand) langByHand.add(note.id);
@@ -3726,6 +3753,21 @@
       h('code', null, body));
   }
 
+  /** Scrolls to a footnote or back-link inside its own surface without changing the URL fragment. */
+  function jumpFootnote(container, targetId) {
+    if (!container || typeof targetId !== 'string' || !/^fn(?:ref)?-(?:preview|ref)-\d+(?:-\d+)?$/.test(targetId)) return;
+    const el = document.getElementById(targetId);
+    if (!el || !container.contains(el)) return;
+    el.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'nearest' });
+    if (targetId.startsWith('fnref-')) {
+      const link = el.querySelector('a');
+      if (link) link.focus({ preventScroll: true });
+    } else {
+      el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
+  }
+
   /**
    * The renderer's context: which [[links]] exist (locked notes have no title to match), whether task boxes can be
    * ticked, and the pictures of the note being drawn (`slot` names the place that shows them, for the registry of
@@ -3736,6 +3778,7 @@
     let drawn = 0;
     return {
       readOnly,
+      surface: slot === 'ref' ? 'ref' : 'preview',
       image: (id) => (note && slot && drawn++ < 2 * IM.LIMITS.perNote ? imageSource(note, id, slot) : null),
       noteExists: (target) => {
         if (!titles) titles = new Set(S.notes.filter((n) => !isLocked(n)).map((n) => titleOf(n).toLowerCase()));
@@ -3970,6 +4013,8 @@
       }
       const tag = t.closest('a[data-tag]');
       if (tag) { e.preventDefault(); setTag(tag.dataset.tag); return; }
+      const fn = t.closest('a[data-fn-target]');
+      if (fn) { e.preventDefault(); jumpFootnote(els.refBody, fn.dataset.fnTarget); return; }
       const copy = t.closest('button[data-copy]');
       if (copy) {
         const note = noteById(ref.id);
@@ -3980,7 +4025,7 @@
       }
       const sev = t.closest('button[data-cvss]');
       // Read-only: from the pane the calculator can only be looked at and copied from. It never writes into the
-      // note in the editor, which is another note. (The larger view of an image has no write action at all.)
+      // note in the editor, which is another note. (In showImageDialog, Redact… is only enabled from the preview, never from the pane.)
       if (sev) { cvssDialog(sev.dataset.cvss, { readOnly: true, copyFrom: refCopySource() }); return; }
       const pic = t.closest('button[data-image]');
       if (pic) showImageDialog(noteById(ref.id), pic.dataset.image, pic);
@@ -4185,17 +4230,35 @@
    */
   async function reencodeImage(bytes, info) {
     if (typeof createImageBitmap !== 'function') return { ok: false, reason: 'unsupported' };
+    let decoded = null;
     let bitmap = null;
     try {
       try {
-        bitmap = await createImageBitmap(new Blob([bytes], { type: info.mime }));
+        decoded = await createImageBitmap(new Blob([bytes], { type: info.mime }));
       } catch (err) {
         console.error('image decode failed', errName(err));
         return { ok: false, reason: 'decode' };
+      } finally {
+        if (bytes instanceof Uint8Array) bytes.fill(0);
       }
+      bitmap = decoded;
       if (!IM.decodedMatches(info, bitmap.width, bitmap.height)) return { ok: false, reason: 'mismatch' };
       const size = IM.targetSize(bitmap.width, bitmap.height);
       if (!size) return { ok: false, reason: 'dimensions' };
+      if (typeof info.transform === 'function') {
+        const scaled = scaleToCanvas(decoded, size);
+        if (typeof decoded.close === 'function') decoded.close();
+        decoded = null;
+        bitmap = null;
+        if (!scaled) return { ok: false, reason: 'unsupported' };
+        try {
+          bitmap = await info.transform(scaled);
+        } finally {
+          scaled.width = 0;
+          scaled.height = 0;
+        }
+        if (!bitmap) return { ok: false, reason: 'cancelled' };
+      }
       const first = await encodeBitmap(bitmap, size, info.mime);
       if (first.ok || first.reason !== 'too-big' || info.mime !== 'image/png') return first;
       const second = await encodeBitmap(bitmap, size, 'image/jpeg');
@@ -4204,26 +4267,41 @@
       console.error('image prepare failed', errName(err));
       return { ok: false, reason: 'encode' };
     } finally {
-      if (bitmap && typeof bitmap.close === 'function') bitmap.close();
+      if (bitmap && bitmap !== decoded && typeof bitmap.getContext === 'function') { bitmap.width = 0; bitmap.height = 0; }
+      if (decoded && typeof decoded.close === 'function') decoded.close();
     }
+  }
+
+  function scaleToCanvas(bitmap, size) {
+    const canvas = h('canvas');
+    canvas.width = size.w;
+    canvas.height = size.h;
+    const pen = canvas.getContext('2d');
+    if (!pen) { canvas.width = 0; canvas.height = 0; return null; }
+    pen.drawImage(bitmap, 0, 0, size.w, size.h);
+    return canvas;
   }
 
   /** One encoding of a decoded picture at `size` as `mime` (from the allow-list), checked: see reencodeImage. */
   async function encodeBitmap(bitmap, size, mime) {
     if (!IM.isMime(mime)) return { ok: false, reason: 'encode' };
     const canvas = h('canvas');
-    canvas.width = size.w;
-    canvas.height = size.h;
-    const pen = canvas.getContext('2d');
-    if (!pen) return { ok: false, reason: 'unsupported' };
-    if (mime === 'image/jpeg') { // JPEG has no transparency: what was see-through becomes white, not black
-      pen.fillStyle = '#ffffff';
-      pen.fillRect(0, 0, size.w, size.h);
+    let blob = null;
+    try {
+      canvas.width = size.w;
+      canvas.height = size.h;
+      const pen = canvas.getContext('2d');
+      if (!pen) return { ok: false, reason: 'unsupported' };
+      if (mime === 'image/jpeg') { // JPEG has no transparency: what was see-through becomes white, not black
+        pen.fillStyle = '#ffffff';
+        pen.fillRect(0, 0, size.w, size.h);
+      }
+      pen.drawImage(bitmap, 0, 0, size.w, size.h);
+      blob = await new Promise((resolve) => { canvas.toBlob(resolve, mime, IM.LIMITS.jpegQuality); });
+    } finally {
+      canvas.width = 0; // lets go of the pixels
+      canvas.height = 0;
     }
-    pen.drawImage(bitmap, 0, 0, size.w, size.h);
-    const blob = await new Promise((resolve) => { canvas.toBlob(resolve, mime, IM.LIMITS.jpegQuality); });
-    canvas.width = 0; // lets go of the pixels
-    canvas.height = 0;
     if (!blob) return { ok: false, reason: 'encode' };
     if (blob.size > IM.LIMITS.imageBytes) return { ok: false, reason: 'too-big' };
     const out = new Uint8Array(await blob.arrayBuffer());
@@ -4345,7 +4423,8 @@
    * with the note's key; only then are the entry and its reference added, in one step. A refusal says why and
    * changes nothing. Resolves whether the image was added.
    */
-  async function addImageFile(file, alt = 'image') {
+  async function addImageFile(file, alt = 'image', opts = null) {
+    const redact = Boolean(opts && opts.redact);
     const refuse = (reason) => { toast(IM.reasonText(reason), 'error'); return false; };
     if (appLocked()) return false;
     const note = active();
@@ -4358,19 +4437,30 @@
     const early = IM.addProblem({ count: imagesOf(note).length, used: imageBytesUsed(), size: 1 });
     if (early) return refuse(early);
     const gen = M.gen;
+    const lgen = lockGen;
     const key = note.cipher ? S.keys.get(note.id) : null;
     // The page was cleared, or the note was left, locked, re-keyed or turned into a script while this waited: nothing is added.
-    const stale = () => gen !== M.gen || appLocked() || active() !== note || !isEditable(note) || isScript(note)
+    const stale = () => gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || isScript(note)
       || (note.cipher ? S.keys.get(note.id) : null) !== key;
+    let bytes = null;
+    let redactedCount = 0;
     imageBusy = true;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      bytes = new Uint8Array(await file.arrayBuffer());
       if (stale()) return false;
       const info = IM.inspect(bytes);
       if (!info.ok) return refuse(info.reason);
+      if (redact) {
+        info.transform = async (scaled) => {
+          const out = await redactImageDialog(scaled, 'Redact image', { allowEmpty: true });
+          if (!out) return null;
+          redactedCount = out.appliedCount;
+          return out.canvas;
+        };
+      }
       const made = await reencodeImage(bytes, info);
       if (stale()) return false;
-      if (!made.ok) return refuse(made.reason);
+      if (!made.ok) return made.reason === 'cancelled' ? false : refuse(made.reason);
       // The same validation a stored image gets on load, and the full check of its bytes.
       const entry = IM.validateEntry({ id: IM.newId(), mime: made.mime, w: made.w, h: made.h, data: IM.toBase64(made.bytes) });
       if (!entry || !IM.entryBytes(entry)) return refuse('encode');
@@ -4400,18 +4490,34 @@
       }
       markChanged();
       replaceRange(place.start, place.end, place.text); // its input event saves (or seals) and redraws, as typing does
+      const addedId = entry.id;
+      const wasRedacted = redact && redactedCount > 0;
+      const redactAction = wasRedacted ? null : [{ label: 'Redact…', fn: () => { redactExistingImage(note, addedId); } }];
       if (first && platform.isDesktop && note.file) {
-        toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.');
+        if (redactAction) {
+          toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.', 'info', redactAction);
+        } else {
+          toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.');
+        }
+      } else if (wasRedacted) {
+        toast(made.asJpeg
+          ? `Redacted image added as JPEG (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
+          : `Redacted image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`);
+      } else if (redact) {
+        toast(made.asJpeg
+          ? `Image added as JPEG (no redactions drawn, ${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
+          : `Image added (no redactions drawn, ${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`, 'info', redactAction);
       } else {
         toast(made.asJpeg
           ? `Image added as JPEG (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
-          : `Image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`);
+          : `Image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`, 'info', redactAction);
       }
       return true;
     } catch (err) {
       console.error('image add failed', errName(err));
       return refuse('decode');
     } finally {
+      if (bytes instanceof Uint8Array) bytes.fill(0);
       imageBusy = false;
     }
   }
@@ -4430,6 +4536,161 @@
       if (file) addImageFile(file);
     }, { once: true });
     input.click();
+  }
+
+  /** Insert redacted image…: picks a file and opens the redaction modal before anything is added to the note. */
+  function insertRedactedImageCommand() {
+    if (appLocked()) return;
+    const problem = imageTargetProblem(active());
+    if (problem) { toast(problem, 'error'); return; }
+    const input = h('input', { type: 'file', hidden: true });
+    input.accept = 'image/png,image/jpeg';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (file) addImageFile(file, 'image', { redact: true });
+    }, { once: true });
+    input.click();
+  }
+
+  /**
+   * Interactive redaction modal (`sensitive: true`): lets the user draw blackout or pixelate boxes on `bitmap`,
+   * supports Ctrl+Z inside the modal, and always disposes all canvas/pixel buffers in `finally`.
+   * Resolves `{ canvas, appliedCount }` on Apply, or `null` on Cancel, Esc, lock, or no changes when required.
+   */
+  async function redactImageDialog(bitmap, title = 'Redact image', opts = {}) {
+    if (appLocked() || !bitmap || !window.NP || !window.NP.redactui) return null;
+    const gen = M.gen;
+    const lgen = lockGen;
+    const allowEmpty = Boolean(opts && opts.allowEmpty);
+    let ui = null;
+    try {
+      ui = window.NP.redactui.buildRedactor(bitmap);
+    } catch (err) {
+      console.error('image redact init failed', errName(err));
+      return null;
+    }
+    const onKeyDown = (e) => {
+      if (appLocked() || !els.modal.open) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        ui.undo();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    try {
+      const res = await showDialog({
+        title,
+        className: 'wide redact-modal',
+        sensitive: true,
+        body: [ui.el],
+        actions: [
+          { label: 'Cancel', value: null },
+          { label: 'Apply redaction', value: 'apply', className: 'btn-primary' },
+        ],
+        initialFocus: '.redact-mode',
+      });
+      if (res !== 'apply' || appLocked() || gen !== M.gen || lgen !== lockGen) return null;
+      const appliedCount = ui.count();
+      if (!allowEmpty && appliedCount === 0) {
+        toast('No redactions were drawn.');
+        return null;
+      }
+      const canvas = ui.renderFinalCanvas();
+      return canvas ? { canvas, appliedCount } : null;
+    } finally {
+      document.removeEventListener('keydown', onKeyDown);
+      ui.dispose();
+    }
+  }
+
+  /**
+   * Redacts an existing stored image of an editable Markdown note in place: decodes via the standard verified path,
+   * opens the sensitive redaction modal, re-encodes under the 2 MB / 20 MB limits (accounting for replacing the old
+   * entry), re-seals under the note's key when encrypted, revokes stale blob URLs, redraws, and persists.
+   */
+  async function redactExistingImage(note, id) {
+    const refuse = (reason) => { toast(IM.reasonText(reason), 'error'); return false; };
+    if (appLocked()) return false;
+    if (!note || noteById(note.id) !== note || active() !== note || !isEditable(note) || isScript(note)) return false;
+    if (imageBusy) { toast('Another image is still being added. Try again in a moment.'); return false; }
+    const entry = imageEntry(note, id);
+    const bytes = entry ? IM.entryBytes(entry) : null;
+    if (!entry || !bytes) { toast('That image is not available to redact.', 'error'); return false; }
+    const info = IM.inspect(bytes);
+    if (!info.ok) { bytes.fill(0); return refuse(info.reason); }
+    const gen = M.gen;
+    const lgen = lockGen;
+    const key = note.cipher ? S.keys.get(note.id) : null;
+    const stale = () => gen !== M.gen || lgen !== lockGen || appLocked() || noteById(note.id) !== note
+      || active() !== note || !isEditable(note) || isScript(note)
+      || (note.cipher ? S.keys.get(note.id) : null) !== key
+      || !imagesOf(note).some((e) => e && e.id === id);
+    imageBusy = true;
+    try {
+      const req = {
+        ...info,
+        transform: async (scaled) => {
+          const out = await redactImageDialog(scaled, 'Redact image', { allowEmpty: false });
+          return out ? out.canvas : null;
+        },
+      };
+      const made = await reencodeImage(bytes, req);
+      if (stale()) return false;
+      if (!made.ok) return made.reason === 'cancelled' ? false : refuse(made.reason);
+      const fresh = IM.validateEntry({ id, mime: made.mime, w: made.w, h: made.h, data: IM.toBase64(made.bytes) });
+      if (!fresh || !IM.entryBytes(fresh)) return refuse('encode');
+      const checkBudget = () => {
+        const list = imagesOf(note);
+        const idx = list.findIndex((e) => e && e.id === id);
+        if (idx < 0) return { idx: -1, problem: 'decode' };
+        const oldSize = IM.entryBytesCount(list[idx]);
+        const usedWithout = Math.max(0, imageBytesUsed() - oldSize);
+        return {
+          idx,
+          list,
+          problem: IM.addProblem({ count: Math.max(0, list.length - 1), used: usedWithout, size: made.bytes.length }),
+        };
+      };
+      const pre = checkBudget();
+      if (pre.idx < 0) return false;
+      if (pre.problem) return refuse(pre.problem);
+      let sealed = null;
+      if (key) {
+        try {
+          [sealed] = await sealImages(key, [fresh]);
+        } catch (err) {
+          console.error('image seal failed', errName(err));
+          return refuse('seal');
+        }
+        if (stale()) return false;
+      }
+      const post = checkBudget();
+      if (post.idx < 0) return false;
+      if (post.problem) return refuse(post.problem);
+      const next = [...post.list];
+      if (sealed) {
+        next[post.idx] = sealed;
+        const open = S.imgPlain.get(note.id);
+        if (open) open.set(id, fresh);
+      } else {
+        next[post.idx] = fresh;
+      }
+      note.images = next;
+      note.updated = Date.now();
+      imageUrls.releaseNote(note.id);
+      if (ref.id === note.id) ref.shown = null;
+      renderPreview();
+      persistNow();
+      toast(made.asJpeg ? 'Image redacted (saved as JPEG).' : 'Image redacted.');
+      return true;
+    } catch (err) {
+      console.error('image redact failed', errName(err));
+      return refuse('encode');
+    } finally {
+      bytes.fill(0);
+      imageBusy = false;
+    }
   }
 
   const DROP_MAX = 20; // files taken from one drop, as for an import
@@ -4474,12 +4735,16 @@
   let imageDialogSeq = 0;
   async function showImageDialog(note, id, from) {
     if (!note || appLocked()) return;
+    const gen = M.gen;
+    const lgen = lockGen;
     const slot = `dialog:${++imageDialogSeq}`;
     const shown = from && typeof from.querySelector === 'function' ? from.querySelector('img') : null;
     const alt = shown && typeof shown.alt === 'string' ? shown.alt.slice(0, IM.LIMITS.alt) : '';
     const src = imageSource(note, id, slot);
     const img = src ? imageElement(src.src, alt, src.w, src.h) : null;
     if (!img) { imageUrls.end(slot); return; }
+    const fromPreview = Boolean(from && els.preview && els.preview.contains(from));
+    const canRedact = fromPreview && note === active() && isEditable(note) && !isScript(note) && !appLocked();
     const res = await showDialog({
       title: 'Image',
       className: 'wide image-view',
@@ -4489,6 +4754,7 @@
         h('p', { class: 'image-alt' }, alt ? `${alt} (${src.w} × ${src.h})` : `No description (${src.w} × ${src.h})`),
       ],
       actions: [
+        ...(canRedact ? [{ label: 'Redact…', value: 'redact' }] : []),
         ...(alt ? [{ label: 'Copy description', value: 'copy' }] : []),
         { label: 'Close', value: null, className: 'btn-primary' },
       ],
@@ -4496,6 +4762,10 @@
     });
     imageUrls.end(slot);
     imageUrls.sweep();
+    if (res === 'redact' && canRedact && !appLocked() && gen === M.gen && lgen === lockGen && active() === note && isEditable(note) && !isScript(note)) {
+      await redactExistingImage(note, id);
+      return;
+    }
     // From an encrypted note the clipboard is cleared afterwards; from a plain one (also in the reference pane, with an encrypted note in the editor) it is not.
     if (res === 'copy' && !appLocked()) copyText(alt, note.cipher ? true : NOT_FROM_NOTE);
   }
@@ -4686,11 +4956,34 @@
 
   // ---------------------------------------------------------- note actions
 
-  function openNote(id, { focus = true } = {}) {
+  const noteExists = (id) => Boolean(noteById(id));
+
+  function goBack() {
+    if (appLocked()) return false;
+    const id = navHistory.back(noteExists);
+    if (!id) return false;
+    openNote(id, { recordHistory: false });
+    return true;
+  }
+
+  function goForward() {
+    if (appLocked()) return false;
+    const id = navHistory.forward(noteExists);
+    if (!id) return false;
+    openNote(id, { recordHistory: false });
+    return true;
+  }
+
+  function openNote(id, { focus = true, recordHistory = true } = {}) {
     if (!noteById(id)) return;
     closeSlash();
+    closeWiki();
     hideSeltools();
     arrowMemo = null;
+    if (recordHistory !== false) {
+      if (S.activeId && noteById(S.activeId) && navHistory.current() !== S.activeId) navHistory.push(S.activeId);
+      navHistory.push(id);
+    }
     S.activeId = id;
     expandFolder(noteById(id).folder); // opening a note shows the folder it is in
     schedulePersist();
@@ -4827,6 +5120,7 @@
     if (blank && isUnusedBlank(blank)) {
       S.notes = S.notes.filter((n) => n.id !== blank.id);
       S.meta.delete(blank.id);
+      navHistory.remove(blank.id);
     }
     S.notes.splice(Math.min(p.index, S.notes.length), 0, note); // an encrypted note has no key in S.keys, so it returns locked
     S.query = '';
@@ -4887,6 +5181,7 @@
     S.sealTimers.delete(note.id);
     const index = S.notes.findIndex((n) => n.id === note.id);
     S.notes = S.notes.filter((n) => n.id !== note.id);
+    navHistory.remove(note.id);
     S.keys.delete(note.id);
     S.plain.delete(note.id);
     S.imgPlain.delete(note.id);
@@ -5000,6 +5295,7 @@
     if (blank) {
       S.notes = [];
       S.meta.delete(blank.id);
+      navHistory.remove(blank.id);
     }
     if (noteById(note.id)) note.id = store.newId(); // a note with this id came in meanwhile (an import)
     const said = [];
@@ -5320,6 +5616,7 @@
     scheduleListRefresh();
     scheduleSecretScan();
     updateSlash();
+    updateWiki();
     if (!els.findbar.hidden) scheduleFind();
   }
 
@@ -5346,6 +5643,19 @@
       }
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptSlash(sl.idx); return; }
       if (e.key === 'Escape') { e.preventDefault(); closeSlash(); return; }
+    }
+
+    const wk = S.wiki;
+    if (wk.open && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const n = wk.items.length;
+      if (!e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        wk.idx = (wk.idx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+        updateWikiSelection();
+        return;
+      }
+      if (!e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); acceptWiki(wk.idx); return; }
+      if (e.key === 'Escape') { e.preventDefault(); closeWiki(); return; }
     }
 
     if (S.settings.sound && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat
@@ -5638,7 +5948,7 @@
     const ed = els.editor;
     const focused = document.activeElement === ed || (inToolbarOk && els.seltools.contains(document.activeElement));
     return S.settings.selectionToolbar && isEditable(active()) && !ed.hidden && !selMouseDown && focused
-      && ed.selectionStart !== ed.selectionEnd && !els.modal.open && !els.palette.open && !S.slash.open;
+      && ed.selectionStart !== ed.selectionEnd && !els.modal.open && !els.palette.open && !S.slash.open && !S.wiki.open;
   }
 
   function hideSeltools() {
@@ -5798,6 +6108,116 @@
     });
   }
 
+  // ------------------------------------------------ wiki-link autocomplete
+
+  let wikiPosRaf = 0;
+
+  function positionWiki() {
+    if (appLocked() || !S.wiki.open || !S.wiki.trigger) return;
+    const ed = els.editor;
+    const c = caret.coords(ed, S.wiki.trigger.start);
+    if (c.top + c.height < 0 || c.top > ed.clientHeight) { closeWiki(); return; }
+    const r = ed.getBoundingClientRect();
+    const box = els.wikiMenu.getBoundingClientRect();
+    let top = r.top + c.top + c.height + 4;
+    if (top + box.height > window.innerHeight - 8) top = Math.max(8, r.top + c.top - box.height - 4);
+    top = Math.max(8, top);
+    const left = Math.max(8, Math.min(r.left + c.left, window.innerWidth - box.width - 8));
+    els.wikiMenu.style.top = `${top}px`;
+    els.wikiMenu.style.left = `${left}px`;
+  }
+
+  function scheduleWikiPosition() {
+    if (wikiPosRaf) return;
+    wikiPosRaf = requestAnimationFrame(() => {
+      wikiPosRaf = 0;
+      if (S.wiki.open) positionWiki();
+    });
+  }
+
+  function updateWikiSelection() {
+    if (appLocked() || !S.wiki.open || !S.wiki.items.length) { closeWiki(); return; }
+    const wk = S.wiki;
+    const rows = els.wikiMenu.children;
+    for (let i = 0; i < rows.length; i += 1) {
+      rows[i].setAttribute('aria-selected', String(i === wk.idx));
+    }
+    els.editor.setAttribute('aria-activedescendant', `wiki-opt-${wk.idx}`);
+    const sel = rows[wk.idx];
+    if (sel) sel.scrollIntoView({ block: 'nearest' });
+  }
+
+  function updateWiki() {
+    if (appLocked() || S.slash.open) { closeWiki(); return; }
+    const note = active();
+    if (!isEditable(note) || isScript(note) || paneLayout().view === 'preview') { closeWiki(); return; }
+    const ed = els.editor;
+    const s = ed.selectionStart;
+    if (ed.hidden || s !== ed.selectionEnd || document.activeElement !== ed) { closeWiki(); return; }
+    const trigger = nav.wikiTrigger(ed.value, s, S.settings.math);
+    if (!trigger) { closeWiki(); return; }
+    // Locked encrypted notes are passed as bare { locked: true } markers; their titles are never read or listed.
+    const entries = sortedNotes().map((n) => (isLocked(n)
+      ? { id: n.id, locked: true }
+      : { id: n.id, title: titleOf(n), folder: n.folder || '', locked: false }));
+    const items = nav.rankWikiCandidates(entries, trigger.query, note.id, 8);
+    if (!items.length) { closeWiki(); return; }
+    const wk = S.wiki;
+    if (!wk.open || !wk.trigger || wk.trigger.query !== trigger.query) wk.idx = 0;
+    else if (wk.idx >= items.length) wk.idx = 0;
+    Object.assign(wk, { open: true, items, trigger });
+    renderWiki();
+  }
+
+  function renderWiki() {
+    if (appLocked() || !S.wiki.open || !S.wiki.items.length) { closeWiki(); return; }
+    const wk = S.wiki;
+    els.wikiMenu.replaceChildren(...wk.items.map((c, i) => h('div', {
+      class: 'slash-item', role: 'option', 'data-idx': i, 'aria-selected': String(i === wk.idx), id: `wiki-opt-${i}`,
+    }, h('span', { class: 'name' }, c.title), c.folder ? h('span', { class: 'folder' }, c.folder) : null)));
+    closeSlash();
+    hideSeltools();
+    els.wikiMenu.hidden = false;
+    els.editor.setAttribute('aria-activedescendant', `wiki-opt-${wk.idx}`);
+    positionWiki();
+    if (!S.wiki.open) return;
+    const sel = els.wikiMenu.children[wk.idx];
+    if (sel) sel.scrollIntoView({ block: 'nearest' });
+  }
+
+  function closeWiki() {
+    const was = S.wiki.open;
+    if (wikiPosRaf) { cancelAnimationFrame(wikiPosRaf); wikiPosRaf = 0; }
+    S.wiki.open = false;
+    S.wiki.items = [];
+    S.wiki.idx = 0;
+    S.wiki.trigger = null;
+    els.wikiMenu.hidden = true;
+    els.wikiMenu.replaceChildren();
+    if (was) els.editor.removeAttribute('aria-activedescendant');
+  }
+
+  function acceptWiki(i) {
+    if (appLocked()) { closeWiki(); return; }
+    const wk = S.wiki;
+    const item = wk.items[i];
+    const trigger = wk.trigger;
+    closeWiki();
+    if (!item || !trigger) return;
+    const note = active();
+    if (!isEditable(note) || isScript(note)) return;
+    const rep = nav.wikiReplacement(trigger, item.title);
+    if (!rep) return;
+    const v = els.editor.value;
+    if (rep.end > v.length || v.slice(rep.start, rep.start + 2) !== '[[') return;
+    if (v.length - (rep.end - rep.start) + rep.text.length > store.LIMITS.body) {
+      toast('The result would be too long for one note.', 'error');
+      return;
+    }
+    replaceRange(rep.start, rep.end, rep.text, rep.caret);
+    closeWiki();
+  }
+
   // ------------------------------------------------------------ slash menu
 
   function updateSlash() {
@@ -5830,6 +6250,7 @@
     els.slash.replaceChildren(...sl.items.map((c, i) => h('div', {
       class: 'slash-item', role: 'option', 'data-idx': i, 'aria-selected': String(i === sl.idx), id: `slash-${c.name}`,
     }, h('span', { class: 'name' }, `/${c.name}`), h('span', { class: 'desc' }, c.desc), c.mine ? h('span', { class: 'yours' }, 'yours') : null)));
+    closeWiki();
     hideSeltools();
     els.slash.hidden = false;
     els.editor.setAttribute('aria-activedescendant', `slash-${sl.items[sl.idx].name}`);
@@ -5904,6 +6325,7 @@
     }
     insertExpansion(ex, start, end);
     closeSlash();
+    if (cmd.name === 'wiki') updateWiki();
   }
 
   // ------------------------------------------------------------- templates
@@ -6257,12 +6679,20 @@
       C('Format', 'Link', () => formatAction('link'), null, markdownEditable),
       C('Format', 'Quote', () => formatAction('quote'), null, markdownEditable),
       C('Format', 'Bulleted list', () => formatAction('list'), null, markdownEditable),
+      C('Format', 'Format table', () => runTableEdit('formatAt'), null, markdownEditable),
+      C('Format', 'Table: add row below', () => runTableEdit('addRowBelow'), null, markdownEditable),
+      C('Format', 'Table: delete row', () => runTableEdit('deleteRow'), null, markdownEditable),
+      C('Format', 'Table: add column right', () => runTableEdit('addColumnRight'), null, markdownEditable),
+      C('Format', 'Table: delete column', () => runTableEdit('deleteColumn'), null, markdownEditable),
       C('View', 'Layout: Write only', () => setView('edit'), null, S.settings.view !== 'edit' && !refOpen()),
       C('View', 'Layout: Split', () => setView('split'), null, S.settings.view !== 'split' && !refOpen()),
       C('View', 'Layout: Read only', () => setView('preview'), null, S.settings.view !== 'preview' && !refOpen()),
       C('View', refOpen() ? 'Open another note beside…' : 'Open a note beside…', () => openRefPicker(), 'Alt O', S.notes.length > 1),
       C('View', 'Swap the editor and the reference note', () => swapRef(), null, refOpen() && ref.id !== S.activeId),
       C('View', 'Close the reference note', () => closeRef({ focus: true }), null, refOpen()),
+      C('View', 'Compare two notes…', () => compareNotesDialog(), null, editable && S.notes.some((n) => n.id !== note.id && isEditable(n))),
+      C('View', 'Go back to previous note', () => goBack(), 'Alt ←', navHistory.canBack(noteExists)),
+      C('View', 'Go forward to next note', () => goForward(), 'Alt →', navHistory.canForward(noteExists)),
       C('View', 'Show or hide note list', toggleSidebar, 'Ctrl B'),
       C('View', 'Zen mode', toggleZen, 'Alt Z'),
       ...store.THEMES.filter((t) => t !== S.settings.theme).map((t) => C('Theme', `Theme: ${THEME_NAMES[t]}`, () => setTheme(t))),
@@ -6284,7 +6714,10 @@
       C('Insert', 'Insert date', () => insertText(T.ymd(new Date())), '/date', editable),
       C('Insert', 'Insert time', () => insertText(T.hm(new Date())), '/time', editable),
       C('Insert', 'Insert table', () => insertText(T.expandSlash('table', {}).text), '/table', editable),
+      C('Insert', 'Convert selection to table (CSV/TSV)', () => convertSelectionToTable(), null, markdownEditable && els.editor.selectionStart !== els.editor.selectionEnd),
+      C('Insert', 'Insert table from CSV/TSV…', () => insertTableFromDelimitedDialog(), null, markdownEditable),
       C('Insert', 'Insert image…', () => insertImageCommand(), null, editable),
+      C('Insert', 'Insert redacted image…', () => insertRedactedImageCommand(), null, markdownEditable),
       C('Insert', 'Insert formula', () => insertSlash('math'), '/math', markdownEditable),
       C('Insert', 'Templates…', () => templatesDialog()),
       ...S.templates.map((t) => C('Templates', `Template: ${t.name}`, () => insertTemplate(t.name), SLASH_NAMES.includes(t.name) ? null : `/${t.name}`, editable)),
@@ -6364,8 +6797,9 @@
       // Choosing a note for something else (the reference pane): the same rows and the same matching, notes only,
       // without the open one. A locked note is listed as "Encrypted note", as everywhere.
       const others = noteItems(pick.run).filter((n) => n.id !== S.activeId);
-      if (!q) return others.slice(0, 60);
-      return others
+      const list = typeof pick.filter === 'function' ? others.filter((n) => pick.filter(n.id)) : others;
+      if (!q) return list.slice(0, 60);
+      return list
         .map((i) => ({ ...i, score: T.paletteScore(q, i) }))
         .filter((i) => i.score > 0)
         .sort((a, b) => b.score - a.score)
@@ -6410,6 +6844,7 @@
   /** `pick` ({ placeholder, run(id) }) turns the palette into a note chooser for one use: it lists notes only. */
   function openPalette(prefill = '', pick = null) {
     closeSlash();
+    closeWiki();
     hideSeltools();
     if (els.modal.open) return;
     if (!els.palette.open) {
@@ -6584,6 +7019,142 @@
     const ns = T.numberStats(selectedText());
     if (!ns) { toast('Select some text that contains numbers.'); return; }
     toast(`${ns.count} numbers: sum ${calc.format(ns.sum)}, average ${calc.format(ns.avg)}, min ${calc.format(ns.min)}, max ${calc.format(ns.max)}.`);
+  }
+
+  // ----------------------------------------------------------- table tools
+
+  const TABLE_OPS = Object.freeze({
+    formatAt: tables.formatAt,
+    addRowBelow: tables.addRowBelow,
+    deleteRow: tables.deleteRow,
+    addColumnRight: tables.addColumnRight,
+    deleteColumn: tables.deleteColumn,
+  });
+
+  function runTableEdit(op) {
+    const note = active();
+    if (appLocked() || !isEditable(note) || isScript(note) || els.editor.hidden) return;
+    const fn = Object.prototype.hasOwnProperty.call(TABLE_OPS, op) ? TABLE_OPS[op] : null;
+    if (!fn) return;
+    if (paneLayout().view === 'preview') {
+      toast('Switch to Write or Split layout to edit a table.');
+      return;
+    }
+    const ed = els.editor;
+    const value = ed.value;
+    const pos = ed.selectionStart;
+    const res = fn(value, pos);
+    if (!res) {
+      if (!tables.findTableAt(value, pos)) {
+        toast('Place the cursor inside a Markdown table first.');
+        return;
+      }
+      if (op === 'deleteRow') toast('Cannot delete the header or separator row.');
+      else if (op === 'deleteColumn') toast('Cannot delete the last remaining column.');
+      else if (op === 'addColumnRight') toast(`Tables can have at most ${tables.LIMITS.maxCols} columns.`);
+      else if (op === 'addRowBelow') toast(`Tables can have at most ${tables.LIMITS.maxRows.toLocaleString('en-US')} rows.`);
+      else toast('Could not edit this table.');
+      return;
+    }
+    if (op === 'formatAt' && value.slice(res.start, res.end) === res.text) {
+      toast('Table is already formatted.');
+      return;
+    }
+    const nextLen = value.length - (res.end - res.start) + res.text.length;
+    if (nextLen > store.LIMITS.body) {
+      toast('That change would exceed the note size limit.', 'error');
+      return;
+    }
+    replaceRange(res.start, res.end, res.text, res.caret);
+  }
+
+  function convertSelectionToTable() {
+    const note = active();
+    if (appLocked() || !isEditable(note) || isScript(note) || els.editor.hidden) return;
+    if (paneLayout().view === 'preview') {
+      toast('Switch to Write or Split layout to convert text to a table.');
+      return;
+    }
+    const ed = els.editor;
+    const start = ed.selectionStart;
+    const end = ed.selectionEnd;
+    if (start === end) {
+      toast('Select CSV or TSV lines first.');
+      return;
+    }
+    const res = tables.fromDelimited(ed.value.slice(start, end));
+    if (!res.ok) {
+      toast(res.error, 'error');
+      return;
+    }
+    const nextLen = ed.value.length - (end - start) + res.text.length;
+    if (nextLen > store.LIMITS.body) {
+      toast('That table would exceed the note size limit.', 'error');
+      return;
+    }
+    replaceRange(start, end, res.text, start, start + res.text.length);
+    toast(`Converted to a ${res.cols}×${res.rows} table.`);
+  }
+
+  async function insertTableFromDelimitedDialog() {
+    const note = active();
+    if (appLocked() || !isEditable(note) || isScript(note)) return;
+    if (paneLayout().view === 'preview') {
+      toast('Switch to Write or Split layout to insert a table.');
+      return;
+    }
+    const gen = M.gen;
+    const lgen = lockGen;
+    const input = h('textarea', {
+      id: 'csv-input',
+      class: 'csv-input',
+      autocomplete: 'off',
+      placeholder: 'Paste comma-separated (CSV) or tab-separated (TSV) rows…',
+      maxlength: String(tables.LIMITS.maxInput),
+    });
+    input.spellcheck = false;
+    const delimSel = h('select', { id: 'csv-delim' },
+      h('option', { value: 'auto' }, 'Auto-detect (CSV or TSV)'),
+      h('option', { value: ',' }, 'Comma (CSV)'),
+      h('option', { value: '\t' }, 'Tab (TSV)'),
+    );
+    const errEl = h('p', { class: 'form-error', role: 'alert' });
+    const clearError = () => { errEl.textContent = ''; };
+    input.addEventListener('input', clearError);
+    delimSel.addEventListener('change', clearError);
+
+    const converted = await showDialog({
+      title: 'Insert table from CSV/TSV',
+      className: 'wide csv-dialog',
+      sensitive: true,
+      initialFocus: '#csv-input',
+      body: [
+        h('label', { class: 'field' }, h('span', null, 'Delimiter'), delimSel),
+        h('label', { class: 'field' }, h('span', null, 'CSV or TSV text'), input),
+        errEl,
+      ],
+      actions: [
+        { label: 'Cancel', value: null },
+        { label: 'Insert table', submit: true, className: 'btn-primary' },
+      ],
+      onSubmit: () => {
+        const opts = delimSel.value === 'auto' ? {} : { delimiter: delimSel.value };
+        const r = tables.fromDelimited(input.value, opts);
+        if (!r.ok) { errEl.textContent = r.error; input.focus(); return undefined; }
+        return r;
+      },
+    });
+    input.value = '';
+    if (!converted) return;
+    if (gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || isScript(note)) return;
+    const ed = els.editor;
+    const p = templates.place(ed.value, { text: converted.text, caret: converted.text.length, block: true }, ed.selectionStart, ed.selectionEnd);
+    if (p.length > store.LIMITS.body) {
+      toast('That table would exceed the note size limit.', 'error');
+      return;
+    }
+    replaceRange(p.start, p.end, p.text, p.caret);
+    toast(`Inserted a ${converted.cols}×${converted.rows} table.`);
   }
 
   // -------------------------------------------------------- security tools
@@ -8324,6 +8895,7 @@
     if (!store.VIEWS.includes(view)) return; // allow-list: the value comes from the UI
     if (refOpen()) { toast(VIEW_LOCKED_TIP); return; } // the reference pane is in the preview's place
     S.settings.view = view;
+    if (view === 'preview') { closeSlash(); closeWiki(); }
     saveSettings();
     renderPreview();
   }
@@ -8556,6 +9128,7 @@
     // Locked or locking: nothing opens, and whatever asked gets the answer of a cancelled dialog.
     if (appLocked()) return Promise.resolve(null);
     return new Promise((resolve) => {
+      closeWiki();
       hideSeltools();
       if (els.palette.open) { S.paletteSel = null; els.palette.close(); }
       if (finishCurrentDialog) finishCurrentDialog(null); // cancel a dialog that is still open
@@ -8624,36 +9197,165 @@
     if (!isEditable(note)) return;
     if (note.cipher) { toast('Version history is off for encrypted notes, so no plaintext copies are kept.'); return; }
     if (!note.history.length) { toast('No earlier versions yet. A version is kept at most once a minute while you write.'); return; }
+    const gen = M.gen;
+    const lgen = lockGen;
     const items = [...note.history].reverse();
     let selected = 0;
-    const view = h('pre', { class: 'history-view', tabindex: 0 });
-    const list = h('ul', { class: 'history-list' });
-    const select = (i) => {
-      selected = i;
-      view.textContent = items[i].body;
-      list.querySelectorAll('button').forEach((b, j) => b.setAttribute('aria-current', String(j === i)));
+
+    const restoreSelected = () => {
+      note.history = store.addSnapshot(note.history, note.body, Date.now(), true);
+      replaceRange(0, els.editor.value.length, items[selected].body, 0);
+      persistNow();
+      toast('Version restored. The text it replaced is in the history too.');
     };
-    items.forEach((snap, i) => {
-      const st = T.stats(snap.body);
-      const b = h('button', { type: 'button' }, new Date(snap.t).toLocaleString(), h('span', { class: 'meta' }, `${st.words} words, ${T.relativeTime(snap.t)}`));
-      b.addEventListener('click', () => select(i));
-      list.append(h('li', null, b));
-    });
-    select(0);
-    const res = await showDialog({
-      title: `Earlier versions of "${titleOf(note)}"`,
-      className: 'wide',
-      body: [h('div', { class: 'history' }, list, view)],
+
+    while (true) {
+      if (gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || note.cipher) return;
+      const view = h('pre', { class: 'history-view', tabindex: 0 });
+      const list = h('ul', { class: 'history-list' });
+      const select = (i) => {
+        selected = i;
+        view.textContent = items[i].body;
+        list.querySelectorAll('.history-pick').forEach((b, j) => b.setAttribute('aria-current', String(j === i)));
+      };
+      items.forEach((snap, i) => {
+        const st = T.stats(snap.body);
+        const pick = h('button', { type: 'button', class: 'history-pick' }, new Date(snap.t).toLocaleString(), h('span', { class: 'meta' }, `${st.words} words, ${T.relativeTime(snap.t)}`));
+        pick.addEventListener('click', () => select(i));
+        const cmp = h('button', { type: 'button', class: 'chip history-compare', title: 'Compare this version with the current note' }, 'Compare');
+        cmp.addEventListener('click', () => {
+          select(i);
+          const trigger = els.modal.querySelector('.history-compare-action');
+          if (trigger) trigger.click();
+        });
+        list.append(h('li', { class: 'history-item' }, pick, cmp));
+      });
+      select(selected);
+
+      const res = await showDialog({
+        title: `Earlier versions of "${titleOf(note)}"`,
+        className: 'wide',
+        sensitive: true,
+        body: [h('div', { class: 'history' }, list, view)],
+        actions: [
+          { label: 'Close', value: null },
+          { label: 'Compare', value: 'compare', className: 'btn history-compare-action' },
+          { label: 'Restore this version', value: 'restore', className: 'btn-primary' },
+        ],
+      });
+      if (gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || note.cipher) return;
+      if (res === 'restore') { restoreSelected(); return; }
+      if (res !== 'compare') return;
+
+      const snap = items[selected];
+      const currentBody = bodyOf(note);
+      if (typeof currentBody !== 'string') return;
+      const stamp = new Date(snap.t).toLocaleString();
+      const diffEl = diffview.buildDiffView(diff.diffLines(snap.body, currentBody), {
+        leftLabel: `Version from ${stamp}`,
+        rightLabel: 'Current',
+      });
+      const diffRes = await showDialog({
+        title: `Compare version of "${titleOf(note)}"`,
+        className: 'wide diff-modal',
+        sensitive: true,
+        body: [diffEl],
+        actions: [
+          { label: 'Back', value: 'back' },
+          { label: 'Close', value: null },
+          { label: 'Restore this version', value: 'restore', className: 'btn-primary' },
+        ],
+      });
+      if (gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || note.cipher) return;
+      if (diffRes === 'restore') { restoreSelected(); return; }
+      if (diffRes !== 'back') return;
+    }
+  }
+
+  /** Picks another readable (non-locked) note and opens a sensitive diff modal against the active note. */
+  function compareNotesDialog() {
+    if (appLocked()) return;
+    const note = active();
+    if (!isEditable(note) || typeof bodyOf(note) !== 'string') return;
+    const readableIds = S.notes.filter((n) => isEditable(n) && typeof bodyOf(n) === 'string').map((n) => n.id);
+    const pickable = RP.pickable(readableIds, note.id);
+    if (!pickable.length) { toast('There is no other readable note to compare with.'); return; }
+    const gen = M.gen;
+    const lgen = lockGen;
+    const leftId = note.id;
+    setTimeout(() => {
+      if (appLocked() || gen !== M.gen || lgen !== lockGen) return;
+      const cur = noteById(leftId);
+      if (!isEditable(cur) || typeof bodyOf(cur) !== 'string') return;
+      openPalette('', {
+        placeholder: 'Compare with which note?',
+        filter: (id) => {
+          const n = noteById(id);
+          return id !== leftId && isEditable(n) && typeof bodyOf(n) === 'string';
+        },
+        run: (otherId) => openNotesDiff(leftId, otherId),
+      });
+    }, 0);
+  }
+
+  async function openNotesDiff(leftId, rightId) {
+    if (appLocked() || !leftId || !rightId || leftId === rightId) return;
+    const gen = M.gen;
+    const lgen = lockGen;
+    let curLeft = leftId;
+    let curRight = rightId;
+    const host = h('div', { class: 'diff-host' });
+
+    const loadPair = () => {
+      if (appLocked() || gen !== M.gen || lgen !== lockGen) return null;
+      const lNote = noteById(curLeft);
+      const rNote = noteById(curRight);
+      if (!isEditable(lNote) || !isEditable(rNote)) return null;
+      const lBody = bodyOf(lNote);
+      const rBody = bodyOf(rNote);
+      if (typeof lBody !== 'string' || typeof rBody !== 'string') return null;
+      return { lNote, rNote, lBody, rBody };
+    };
+
+    const initial = loadPair();
+    if (!initial) return;
+
+    if (initial.lNote.cipher || initial.rNote.cipher) {
+      host.addEventListener('copy', () => { noteSensitiveCopy(true); });
+    }
+
+    const render = (focusSwap = false) => {
+      const pair = loadPair();
+      if (!pair) { host.replaceChildren(); return; }
+      const result = diff.diffLines(pair.lBody, pair.rBody);
+      const viewEl = diffview.buildDiffView(result, {
+        leftLabel: titleOf(pair.lNote),
+        rightLabel: titleOf(pair.rNote),
+        onSwap: () => {
+          const tmp = curLeft;
+          curLeft = curRight;
+          curRight = tmp;
+          render(true);
+        },
+      });
+      host.replaceChildren(viewEl);
+      if (focusSwap) {
+        const swapBtn = viewEl.querySelector('.diff-swap');
+        if (swapBtn) swapBtn.focus();
+      }
+    };
+
+    render(false);
+    await showDialog({
+      title: 'Compare notes',
+      className: 'wide diff-modal',
+      sensitive: true,
+      body: [host],
       actions: [
-        { label: 'Close', value: null },
-        { label: 'Restore this version', value: 'restore', className: 'btn-primary' },
+        { label: 'Close', value: null, className: 'btn-primary' },
       ],
     });
-    if (res !== 'restore' || active() !== note) return;
-    note.history = store.addSnapshot(note.history, note.body, Date.now(), true);
-    replaceRange(0, els.editor.value.length, items[selected].body, 0);
-    persistNow();
-    toast('Version restored. The text it replaced is in the history too.');
+    if (appLocked() || gen !== M.gen || lgen !== lockGen) return;
   }
 
   /** The version where it always shows: the status bar (a button that opens About) and the unlock screen. Not state. */
@@ -8705,7 +9407,8 @@
       ['Alt P', 'Pin or unpin note'], ['Ctrl S', 'Save now'], ['Ctrl E', 'Switch Write / Split / Read'], ['Ctrl B', 'Show or hide note list'],
       ['Ctrl F', 'Find'], ['Ctrl H', 'Find and replace'], ['F3 / Shift F3', 'Next / previous match'], ['Alt Z', 'Zen mode'],
       ['Alt O', 'Open a note beside the editor (reference note)'], ['F6', 'Move between the editor and the reference note'],
-      ['Alt L', 'Lock encrypted notes (all of CyberPad when a master passphrase is set)'], ['Alt I', 'Extract IOCs from the note or selection'], ['/', 'Quick inserts (at the start of a word)'], ['Tab after "="', 'Work out the sum on that line'],
+      ['Alt ← / Alt →', 'Go back / forward in note history'],
+      ['Alt L', 'Lock encrypted notes (all of CyberPad when a master passphrase is set)'], ['Alt I', 'Extract IOCs from the note or selection'], ['/', 'Quick inserts (at the start of a word)'], ['[[', 'Link to another note (autocomplete)'], ['Tab after "="', 'Work out the sum on that line'],
       ['Ctrl Enter', 'Make a task, or tick it'], ['Tab / Shift Tab', 'Indent / outdent'], ['Esc, then Tab', 'Move focus out of the editor'],
       ['Ctrl /', 'Comment or uncomment lines (script notes)'], ['Ctrl Shift D', 'Duplicate the line or selected lines'],
       ['Alt ↑ / Alt ↓', 'Move the line or selected lines'], ['Ctrl G', 'Go to line (next match while the find bar is open)'],
@@ -8829,6 +9532,8 @@
   let printFocusCleanup = null;
   let printing = false;
   function prepareForPrint() {
+    closeSlash();
+    closeWiki();
     g.hold = true; // the measuring copy of the note must not exist while printing
     clearMirror();
     clearRows();
@@ -9300,6 +10005,7 @@
       S.meta.delete(note.id);
       S.sealFailed.delete(note.id);
       if (ref.id === note.id) emptyRef(); // the note is locked again: its old text leaves the reference pane at once
+      closeWiki();
       persistNow();
       if (note.id === S.activeId) { closeSlash(); renderAll(); } else renderList();
     } else {
@@ -9641,6 +10347,55 @@
       : 'The note now holds the file’s version. The text it replaced is in the version history.');
   }
 
+  /** Reads the linked plain-text file on disk via the existing readFile bridge and opens a sensitive diff modal. */
+  async function viewLinkedFileDiff(id, linkId) {
+    if (!platform.isDesktop || appLocked()) return;
+    const note = noteById(id);
+    if (!linkedTo(id, linkId) || !isEditable(note) || note.cipher || note.file.format === 'cpnote') return;
+    const gen = M.gen;
+    const lgen = lockGen;
+    let res;
+    try {
+      res = await platform.readFile(linkId);
+    } catch (err) {
+      console.error('file read failed', errName(err));
+      if (linkedTo(id, linkId) && !appLocked() && gen === M.gen && lgen === lockGen) {
+        toast(`The file could not be read: ${fileReason(err)}`, 'error');
+      }
+      return;
+    }
+    if (gen !== M.gen || lgen !== lockGen || appLocked() || !linkedTo(id, linkId)) return;
+    const cur = noteById(id);
+    if (!isEditable(cur) || cur.cipher || cur.file.format === 'cpnote') return;
+    if (res.missing) {
+      setFileStatus(cur.id, 'missing');
+      toast(`${cur.file.name} can’t be found on disk.`, 'error');
+      return;
+    }
+    if (typeof res.text !== 'string') return;
+    const currentBody = bodyOf(cur);
+    if (typeof currentBody !== 'string') return;
+    const viewEl = diffview.buildDiffView(diff.diffLines(currentBody, res.text), {
+      leftLabel: 'Current in CyberPad',
+      rightLabel: 'File on disk',
+    });
+    const choice = await showDialog({
+      title: `Changes in ${cur.file.name}`,
+      className: 'wide diff-modal',
+      sensitive: true,
+      body: [viewEl],
+      actions: [
+        { label: 'Close', value: null },
+        { label: "Use the file's version", value: 'use-file', className: 'btn-primary' },
+      ],
+    });
+    if (choice !== 'use-file') return;
+    if (gen !== M.gen || lgen !== lockGen || appLocked() || !linkedTo(id, linkId)) return;
+    const after = noteById(id);
+    if (!isEditable(after) || after.cipher || after.file.format === 'cpnote') return;
+    await useFileVersion(id, linkId);
+  }
+
   // ---- opening
 
   function openFileCommand() {
@@ -9752,7 +10507,8 @@
     fileUi.status.dataset.state = st.state;
     if (fileUi.name.textContent !== note.file.name) fileUi.name.textContent = note.file.name;
     if (fileUi.state.textContent !== label) fileUi.state.textContent = label;
-    const key = BAR_STATES.includes(st.state) ? [note.id, note.file.linkId, note.file.name, st.state, st.reason].join('\u0000') : null;
+    const canDiff = isEditable(note) && !note.cipher && note.file.format !== 'cpnote';
+    const key = BAR_STATES.includes(st.state) ? [note.id, note.file.linkId, note.file.name, st.state, st.reason, canDiff].join('\u0000') : null;
     if (key === fileUi.key) return;
     fileUi.key = key;
     if (!key) { fileUi.bar.hidden = true; fileUi.actions.replaceChildren(); return; }
@@ -9767,11 +10523,13 @@
     const retry = act('Retry', () => { if (linkedTo(id, linkId)) requestWrite(id, true, false); });
     if (st.state === 'changed') {
       fileUi.text.textContent = `${name} was changed outside CyberPad. Choose which version to keep.`;
-      fileUi.actions.replaceChildren(
+      const barButtons = [
         act('Keep mine', () => { if (linkedTo(id, linkId)) requestWrite(id, true, true); }),
         act("Use the file's version", () => useFileVersion(id, linkId)),
-        act('Save mine as a copy…', () => saveAsFileFor(noteById(id), { copy: true })),
-      );
+      ];
+      if (canDiff) barButtons.push(act('View diff', () => viewLinkedFileDiff(id, linkId)));
+      barButtons.push(act('Save mine as a copy…', () => saveAsFileFor(noteById(id), { copy: true })));
+      fileUi.actions.replaceChildren(...barButtons);
     } else if (st.state === 'missing') {
       fileUi.text.textContent = `${name} can’t be found. It may have been moved, renamed or deleted. The note is safe in CyberPad, and CyberPad never recreates the file. If the file comes back unchanged, saving to it resumes on its own.`;
       fileUi.actions.replaceChildren(saveAs, act('Unlink', () => { if (linkedTo(id, linkId)) unlinkActive(); }), retry);
@@ -10040,6 +10798,15 @@
       if (focusSeltools()) e.preventDefault();
       return;
     }
+    if (e.altKey && !mod && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const activeEl = document.activeElement;
+      const tag = activeEl && activeEl.tagName ? activeEl.tagName : '';
+      if (tag === 'INPUT' || tag === 'SELECT' || (IS_MAC && tag === 'TEXTAREA')) return;
+      e.preventDefault();
+      if (e.key === 'ArrowLeft') goBack();
+      else goForward();
+      return;
+    }
     if (e.altKey && !mod && !e.shiftKey) {
       const actions = { KeyN: newNote, KeyT: openDaily, KeyP: togglePin, KeyZ: toggleZen, KeyI: showIocs };
       const fn = actions[e.code];
@@ -10057,20 +10824,30 @@
     wireRuler();
     wireDivider();
     ['keyup', 'mouseup', 'select', 'focus'].forEach((t) => ed.addEventListener(t, scheduleStatus));
-    ed.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ed) closeSlash(); }, 120));
-    ed.addEventListener('mousedown', () => { arrowMemo = null; closeSlash(); });
+    ed.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ed) { closeSlash(); closeWiki(); } }, 120));
+    ed.addEventListener('mousedown', () => { arrowMemo = null; closeSlash(); closeWiki(); });
+    ed.addEventListener('keyup', (e) => {
+      if (S.wiki.open && ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) updateWiki();
+    });
     ed.addEventListener('input', onGutterInput);
     ed.addEventListener('beforeinput', onHlBeforeInput);
     ed.addEventListener('input', onHlInput); // after onGutterInput: the layer reuses the gutter's line count
     ['keyup', 'mouseup', 'select', 'focus'].forEach((t) => ed.addEventListener(t, scheduleBracket));
     ['keyup', 'mouseup', 'select', 'focus'].forEach((t) => ed.addEventListener(t, onGutterCaret));
-    document.addEventListener('selectionchange', () => { if (document.activeElement === ed) { onGutterCaret(); scheduleBracket(); } });
+    document.addEventListener('selectionchange', () => {
+      if (document.activeElement === ed) {
+        onGutterCaret();
+        scheduleBracket();
+        if (S.wiki.open) updateWiki();
+      }
+    });
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (g.on) drawGutter(); hlRefresh(); }).observe(ed);
     ed.addEventListener('scroll', () => {
       scheduleGutterDraw();
       onHlScroll();
       if (performance.now() > selQuietUntil) hideSeltools();
       if (S.slash.open) renderSlash();
+      if (S.wiki.open) scheduleWikiPosition();
       if (S.settings.view !== 'split') return;
       const max = ed.scrollHeight - ed.clientHeight;
       const pmax = els.previewPane.scrollHeight - els.previewPane.clientHeight;
@@ -10084,6 +10861,14 @@
       acceptSlash(Number(item.dataset.idx));
     });
 
+    els.wikiMenu.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !(e.target instanceof Element)) return;
+      const item = e.target.closest('.slash-item');
+      if (!item) return;
+      e.preventDefault();
+      acceptWiki(Number(item.dataset.idx));
+    });
+
     els.preview.addEventListener('click', (e) => {
       const box = e.target.closest('input[type="checkbox"][data-line]');
       if (box) { toggleTaskLine(Number(box.dataset.line)); return; }
@@ -10091,6 +10876,8 @@
       if (wiki) { e.preventDefault(); openOrCreateByTitle(wiki.dataset.wiki); return; }
       const tag = e.target.closest('a[data-tag]');
       if (tag) { e.preventDefault(); setTag(tag.dataset.tag); return; }
+      const fn = e.target.closest('a[data-fn-target]');
+      if (fn) { e.preventDefault(); jumpFootnote(els.preview, fn.dataset.fnTarget); return; }
       const copy = e.target.closest('button[data-copy]');
       if (copy) { copyText(copy.parentElement.querySelector('code').textContent); return; }
       const sev = e.target.closest('button[data-cvss]');
@@ -10253,7 +11040,9 @@
         restoreEditorSelection(sel);
       }
     });
-    els.modal.addEventListener('click', (e) => { if (e.target === els.modal) els.modal.close(); });
+    els.modal.addEventListener('click', (e) => {
+      if (e.target === els.modal && !els.modal.classList.contains('redact-modal')) els.modal.close();
+    });
 
     // import
     els.hashFileInput.addEventListener('change', () => {

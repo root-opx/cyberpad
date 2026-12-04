@@ -4,6 +4,14 @@
   const { h } = root.NP.dom;
 
   const LINK_OK = /^(https?:|mailto:)/i;
+  const CALLOUT_LABELS = Object.freeze({
+    note: 'Note',
+    tip: 'Tip',
+    important: 'Important',
+    warning: 'Warning',
+    caution: 'Caution',
+  });
+  const surfaceOf = (ctx) => (ctx && ctx.surface === 'ref' ? 'ref' : 'preview');
 
   // ---- formulas -----------------------------------------------------------
   // A `math` node holds the LaTeX source only. Here it is read (js/core/mathtex.js) and drawn as MathML elements
@@ -73,6 +81,16 @@
         }, n.label);
       }
       case 'tag': return h('a', { href: '#', class: 'tag', 'data-tag': n.name, title: `Show notes tagged #${n.name}` }, `#${n.name}`);
+      case 'fnref': {
+        const num = Number.isSafeInteger(n.num) && n.num >= 1 ? n.num : 0;
+        if (!num) return document.createTextNode('');
+        const refIdx = Number.isSafeInteger(n.refIndex) && n.refIndex > 1 ? n.refIndex : 1;
+        const surf = surfaceOf(ctx);
+        const refId = `fnref-${surf}-${num}${refIdx > 1 ? `-${refIdx}` : ''}`;
+        const targetId = `fn-${surf}-${num}`;
+        return h('sup', { class: 'fn-ref', id: refId },
+          h('a', { href: `#${targetId}`, 'data-fn-target': targetId, 'aria-label': `Footnote ${num}` }, String(num)));
+      }
       case 'image': {
         // The node holds an id, never an address. The page looks the id up in the note being shown (ctx.image).
         const info = typeof ctx.image === 'function' ? ctx.image(n.id) : null;
@@ -141,7 +159,49 @@
           h('code', null, b.text));
         return pre;
       }
-      case 'quote': return h('blockquote', null, b.children.map((c) => block(c, ctx)));
+      case 'quote': {
+        const nested = ctx.noTasks ? ctx : { ...ctx, noTasks: true };
+        return h('blockquote', null, b.children.map((c) => block(c, nested)));
+      }
+      case 'callout': {
+        const kind = typeof b.kind === 'string' && Object.prototype.hasOwnProperty.call(CALLOUT_LABELS, b.kind) ? b.kind : 'note';
+        const label = CALLOUT_LABELS[kind];
+        const nested = ctx.noTasks ? ctx : { ...ctx, noTasks: true };
+        return h('aside', { class: `callout callout-${kind}` },
+          h('p', { class: 'callout-title' }, label),
+          ...(Array.isArray(b.children) ? b.children.map((c) => block(c, nested)) : []));
+      }
+      case 'footnotes': {
+        if (!Array.isArray(b.items) || !b.items.length) return document.createTextNode('');
+        const surf = surfaceOf(ctx);
+        const nested = ctx.noTasks ? ctx : { ...ctx, noTasks: true };
+        const lis = [];
+        for (const item of b.items) {
+          const num = Number.isSafeInteger(item && item.num) && item.num >= 1 ? item.num : 0;
+          if (!num) continue;
+          const fnId = `fn-${surf}-${num}`;
+          const backId = `fnref-${surf}-${num}`;
+          const rendered = Array.isArray(item.children) ? item.children.map((c) => block(c, nested)) : [];
+          const backLink = h('a', {
+            class: 'fn-back',
+            href: `#${backId}`,
+            'data-fn-target': backId,
+            title: 'Back to text',
+            'aria-label': `Back to text for footnote ${num}`,
+          }, '↩');
+          const last = rendered[rendered.length - 1];
+          if (last && last.tagName && last.tagName.toLowerCase() === 'p') {
+            last.append(document.createTextNode(' '), backLink);
+          } else {
+            rendered.push(backLink);
+          }
+          lis.push(h('li', { id: fnId }, rendered));
+        }
+        if (!lis.length) return document.createTextNode('');
+        return h('section', { class: 'footnotes', 'aria-label': 'Footnotes' },
+          h('hr', { class: 'fn-rule' }),
+          h('ol', { class: 'fn-list' }, lis));
+      }
       case 'list': {
         const list = h(b.ordered ? 'ol' : 'ul', b.ordered && b.start !== 1 ? { start: b.start } : null);
         for (const item of b.items) {
@@ -149,13 +209,20 @@
           if (item.indent) li.style.marginLeft = `${item.indent * 1.25}rem`;
           if (item.task !== null) {
             li.className = item.task ? 'task done' : 'task';
-            const box = h('input', {
-              type: 'checkbox',
-              'data-line': item.line,
-              'aria-label': item.task ? 'Mark as not done' : 'Mark as done',
-              checked: item.task,
-              disabled: ctx.readOnly,
-            });
+            const box = ctx.noTasks
+              ? h('input', {
+                type: 'checkbox',
+                'aria-label': item.task ? 'Done' : 'Not done',
+                checked: item.task,
+                disabled: true,
+              })
+              : h('input', {
+                type: 'checkbox',
+                'data-line': item.line,
+                'aria-label': item.task ? 'Mark as not done' : 'Mark as done',
+                checked: item.task,
+                disabled: ctx.readOnly,
+              });
             li.append(box, h('span', { class: 'task-text' }, inlines(item.children, ctx)));
           } else {
             li.append(...inlines(item.children, ctx));

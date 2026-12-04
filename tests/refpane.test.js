@@ -258,10 +258,14 @@ test('from the pane the CVSS calculator is read-only: Close and Copy only, and n
   const writes = dlg.slice(dlg.indexOf('const result = await promise;'));
   assert.equal((dlg.match(/replaceRange\(|insertText\(/g) || []).length, (writes.match(/replaceRange\(|insertText\(/g) || []).length, 'no write before that check');
   assert.match(dlg, /copyText\(state\.vector, copyFrom\)/);
-  // The other dialog the pane can open, the larger view of an image, has no write action at all.
+  // The other dialog the pane can open, the larger view of an image, only offers Redact… from the active note's preview (never from the pane).
   const image = slice(app, 'async function showImageDialog(note, id, from) {', 'function removeUnusedImages() {');
   assert.doesNotMatch(image, /replaceRange|insertText|persistNow|markChanged|note\.body\s*=|S\.plain\.set|submit: true/);
-  assert.deepEqual([...image.matchAll(/label: '([^']+)'/g)].map((m) => m[1]), ['Copy description', 'Close']);
+  assert.match(image, /const fromPreview = Boolean\(from && els\.preview && els\.preview\.contains\(from\)\);/);
+  assert.match(image, /const canRedact = fromPreview && note === active\(\) && isEditable\(note\) && !isScript\(note\) && !appLocked\(\);/);
+  assert.match(image, /\.\.\.\(canRedact \? \[\{ label: 'Redact…', value: 'redact' \}\] : \[\]\),/);
+  assert.match(image, /if \(res === 'redact' && canRedact &&/);
+  assert.deepEqual([...image.matchAll(/label: '([^']+)'/g)].map((m) => m[1]), ['Redact…', 'Copy description', 'Close']);
   // Nothing else in the pane opens a dialog.
   assert.deepEqual([...new Set([...paneCode.matchAll(/\b(showDialog|confirmDialog|[a-zA-Z]+Dialog)\(/g)].map((m) => m[1]))].sort(), ['cvssDialog', 'showImageDialog']);
 });
