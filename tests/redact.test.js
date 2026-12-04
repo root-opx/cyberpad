@@ -125,6 +125,13 @@ test('normalizeBox: strictly rejects zero-area, out-of-bounds, unknown modes and
   assert.equal(redact.normalizeBox({ x: 1e308, y: 0, w: 1e308, h: 10, mode: 'black' }, 100, 100), null);
   // Mixed xywh + x1y1x2y2 rejected
   assert.equal(redact.normalizeBox({ x: 0, y: 0, w: 10, h: 10, x1: 0, y1: 0, x2: 10, y2: 10, mode: 'black' }, 100, 100), null);
+  // Inherited `mode` on prototype is ignored (prototype-pollution resistance): defaults to 'black'.
+  const protoPixel = Object.create({ mode: 'pixelate' });
+  Object.assign(protoPixel, { x: 1, y: 2, w: 3, h: 4 });
+  assert.deepEqual(redact.normalizeBox(protoPixel, 100, 100), { x: 1, y: 2, w: 3, h: 4, mode: 'black' });
+  const protoBad = Object.create({ mode: 'blur' });
+  Object.assign(protoBad, { x: 1, y: 2, w: 3, h: 4 });
+  assert.deepEqual(redact.normalizeBox(protoBad, 100, 100), { x: 1, y: 2, w: 3, h: 4, mode: 'black' });
   // Invalid raw / dimensions / inherited prototype properties
   for (const raw of [null, undefined, 'box', 42, [], {}, Object.create({ x: 0, y: 0, w: 10, h: 10, mode: 'black' })]) {
     assert.equal(redact.normalizeBox(raw, 100, 100), null);
@@ -184,7 +191,7 @@ test('applyBoxes (pixelate): computes uniform per-tile mean, destroys fine detai
     }
   }
 
-  // Every tile inside box has identical mean color across all pixels of that tile.
+  // Every tile inside box has identical alpha-weighted mean color across all pixels of that tile.
   for (let ty = box.y; ty < box.y + box.h; ty += size) {
     const yEnd = Math.min(ty + size, box.y + box.h);
     for (let tx = box.x; tx < box.x + box.w; tx += size) {
@@ -193,17 +200,47 @@ test('applyBoxes (pixelate): computes uniform per-tile mean, destroys fine detai
       for (let y = ty; y < yEnd; y++) {
         for (let x = tx; x < xEnd; x++) {
           const [r, g, b, a] = pixelAt(before, W, x, y);
-          sr += r; sg += g; sb += b; sa += a; n++;
+          sr += r * a; sg += g * a; sb += b * a; sa += a; n++;
         }
       }
-      const expected = [Math.round(sr / n), Math.round(sg / n), Math.round(sb / n), Math.round(sa / n)];
+      const expected = [
+        sa > 0 ? Math.round(sr / sa) : 0,
+        sa > 0 ? Math.round(sg / sa) : 0,
+        sa > 0 ? Math.round(sb / sa) : 0,
+        Math.round(sa / n),
+      ];
       for (let y = ty; y < yEnd; y++) {
         for (let x = tx; x < xEnd; x++) {
           assert.deepEqual(pixelAt(rgba, W, x, y), expected, `tile pixel (${x},${y})`);
         }
       }
-      // On an even-dimension tile of our checkerboard, mean is exact midpoint [100, 60, 60, 228]: fine detail gone.
-      assert.deepEqual(expected, [100, 60, 60, 228]);
+      // On an even-dimension tile of our checkerboard, alpha-weighted mean is [112, 65, 58, 228]: fine detail gone.
+      assert.deepEqual(expected, [112, 65, 58, 228]);
+    }
+  }
+});
+
+test('applyBoxes (pixelate): alpha-weighted averaging prevents dark fringes and hides a=0 secret RGB', () => {
+  const W = 16;
+  const H = 8;
+  // Left 8x8 tile: half opaque bright (200, 100, 50, 255), half fully transparent with secret RGB (12, 34, 56, 0).
+  // Right 8x8 tile: all fully transparent with hidden non-zero RGB (99, 88, 77, 0).
+  const rgba = makeBuffer(W, H, (x, y) => {
+    if (x < 8) return (x + y) % 2 === 0 ? [200, 100, 50, 255] : [12, 34, 56, 0];
+    return [99, 88, 77, 0];
+  });
+  const res = redact.applyBoxes(rgba, W, H, [{ x: 0, y: 0, w: 16, h: 8, mode: 'pixelate' }]);
+  assert.deepEqual(res, { ok: true, applied: 1 });
+  // Left tile: RGB equals pure visible color (200, 100, 50), no dark fringe or a=0 RGB leak; alpha averaged to 128.
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      assert.deepEqual(pixelAt(rgba, W, x, y), [200, 100, 50, 128], `left (${x},${y})`);
+    }
+  }
+  // Right tile: all transparent -> RGB zeroed to (0, 0, 0, 0), hidden RGB completely erased.
+  for (let y = 0; y < 8; y++) {
+    for (let x = 8; x < 16; x++) {
+      assert.deepEqual(pixelAt(rgba, W, x, y), [0, 0, 0, 0], `right (${x},${y})`);
     }
   }
 });
@@ -251,6 +288,7 @@ test('applyBoxes: overlapping boxes apply in order, maxBoxes cap (200) is enforc
 
 function makeMockEnv(bitmapPixels, width, height) {
   const createdCanvases = [];
+  let activeElement = null;
 
   function makeNode(tag, attrs, ...children) {
     const el = {
@@ -260,6 +298,7 @@ function makeMockEnv(bitmapPixels, width, height) {
       listeners: new Map(),
       disabled: false,
       textContent: '',
+      focus() { activeElement = this; },
       setAttribute(k, v) {
         if (!SAFE_ATTR.test(k)) throw new Error(`Attribute not allowed: ${k}`);
         this.attrs[k] = String(v);
@@ -301,10 +340,13 @@ function makeMockEnv(bitmapPixels, width, height) {
       el.width = 0;
       el.height = 0;
       let pixels = null;
-      let captured = new Set();
+      const captured = new Set();
+      el._captured = captured;
       el.setPointerCapture = (id) => captured.add(id);
       el.hasPointerCapture = (id) => captured.has(id);
-      el.releasePointerCapture = (id) => captured.delete(id);
+      el.releasePointerCapture = (id) => {
+        if (captured.delete(id)) el.dispatch('lostpointercapture', { pointerId: id });
+      };
       el.getBoundingClientRect = () => ({ left: 100, top: 50, width: width / 2, height: height / 2 });
       el._getPixels = () => pixels;
       el.getContext = (kind) => {
@@ -344,7 +386,7 @@ function makeMockEnv(bitmapPixels, width, height) {
     return out;
   }
 
-  return { h: makeNode, findAll, createdCanvases };
+  return { h: makeNode, findAll, createdCanvases, getActiveElement: () => activeElement, setActiveElement: (n) => { activeElement = n; } };
 }
 
 test('buildRedactor: interactive draw, mode toggle, undo, clear, renderFinalCanvas and dispose', () => {
@@ -418,6 +460,83 @@ test('buildRedactor: interactive draw, mode toggle, undo, clear, renderFinalCanv
   assert.equal(ui.renderFinalCanvas(), null);
   for (const set of canvas.listeners.values()) assert.equal(set.size, 0, 'all canvas listeners removed');
   for (const b of buttons) for (const set of b.listeners.values()) assert.equal(set.size, 0, 'all button listeners removed');
+  // Calling dispose() a second time is idempotent and never throws.
+  ui.dispose();
+});
+
+test('buildRedactor edge cases: focus shift on disable, lostpointercapture, pointercancel, zero rect, right-click, maxBoxes cap, dispose mid-drag', () => {
+  const W = 20;
+  const H = 16;
+  const base = makeBuffer(W, H, () => [180, 120, 60, 255]);
+  const bitmap = { width: W, height: H, _pixels: base };
+  const env = makeMockEnv(base, W, H);
+  const ui = redactui.buildRedactor(bitmap, { h: env.h, redact, getActiveElement: env.getActiveElement });
+  const canvas = env.findAll(ui.el, (n) => n.tag === 'canvas')[0];
+  const [btnBlack, btnPixel, btnUndo, btnClear] = env.findAll(ui.el, (n) => n.tag === 'button');
+  const countEl = env.findAll(ui.el, (n) => n.attrs && n.attrs.class === 'redact-count')[0];
+
+  // Non-left mouse button is ignored.
+  canvas.dispatch('pointerdown', { button: 2, pointerId: 10, clientX: 100, clientY: 50, preventDefault() {} });
+  canvas.dispatch('pointerup', { pointerId: 10, clientX: 105, clientY: 55 });
+  assert.equal(ui.count(), 0);
+
+  // Zero-size bounding rect is safely ignored.
+  const origRect = canvas.getBoundingClientRect;
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 });
+  canvas.dispatch('pointerdown', { button: 0, pointerId: 11, clientX: 10, clientY: 10, preventDefault() {} });
+  canvas.dispatch('pointerup', { pointerId: 11, clientX: 20, clientY: 20 });
+  assert.equal(ui.count(), 0);
+  canvas.getBoundingClientRect = origRect;
+
+  // pointercancel aborts drag cleanly without committing a box.
+  canvas.dispatch('pointerdown', { button: 0, pointerId: 12, clientX: 100, clientY: 50, preventDefault() {} });
+  canvas.dispatch('pointermove', { pointerId: 12, clientX: 105, clientY: 55 });
+  canvas.dispatch('pointercancel', { pointerId: 12 });
+  canvas.dispatch('pointerup', { pointerId: 12, clientX: 105, clientY: 55 });
+  assert.equal(ui.count(), 0);
+
+  // lostpointercapture aborts drag cleanly without committing a box.
+  canvas.dispatch('pointerdown', { button: 0, pointerId: 13, clientX: 100, clientY: 50, preventDefault() {} });
+  canvas.dispatch('pointermove', { pointerId: 13, clientX: 105, clientY: 55 });
+  canvas.dispatch('lostpointercapture', { pointerId: 13 });
+  canvas.dispatch('pointerup', { pointerId: 13, clientX: 105, clientY: 55 });
+  assert.equal(ui.count(), 0);
+
+  // Disabling focused Undo button shifts focus to active mode button (Pixelate when active).
+  btnPixel.dispatch('click');
+  canvas.dispatch('pointerdown', { button: 0, pointerId: 14, clientX: 100, clientY: 50, preventDefault() {} });
+  canvas.dispatch('pointerup', { pointerId: 14, clientX: 104, clientY: 54 });
+  assert.equal(ui.count(), 1);
+  env.setActiveElement(btnUndo);
+  btnUndo.dispatch('click');
+  assert.equal(ui.count(), 0);
+  assert.equal(btnUndo.disabled, true);
+  assert.equal(env.getActiveElement(), btnPixel, 'focus shifts to active mode button when Undo disables');
+
+  // Disabling focused Clear button shifts focus to active mode button (Blackout when active).
+  btnBlack.dispatch('click');
+  canvas.dispatch('pointerdown', { button: 0, pointerId: 15, clientX: 100, clientY: 50, preventDefault() {} });
+  canvas.dispatch('pointerup', { pointerId: 15, clientX: 104, clientY: 54 });
+  env.setActiveElement(btnClear);
+  btnClear.dispatch('click');
+  assert.equal(ui.count(), 0);
+  assert.equal(env.getActiveElement(), btnBlack, 'focus shifts to active mode button when Clear disables');
+
+  // Hitting maxBoxes (200) caps further boxes and updates label with (limit).
+  for (let i = 0; i < 205; i++) {
+    canvas.dispatch('pointerdown', { button: 0, pointerId: 100 + i, clientX: 100, clientY: 50, preventDefault() {} });
+    canvas.dispatch('pointerup', { pointerId: 100 + i, clientX: 102, clientY: 52 });
+  }
+  assert.equal(ui.count(), 200);
+  assert.equal(countEl.textContent, '200 redactions (limit)');
+
+  // Dispose mid-drag releases active pointer capture cleanly and is idempotent.
+  ui.clear();
+  canvas.dispatch('pointerdown', { button: 0, pointerId: 999, clientX: 100, clientY: 50, preventDefault() {} });
+  assert.equal(canvas._captured.has(999), true);
+  ui.dispose();
+  assert.equal(canvas._captured.has(999), false, 'active pointer capture released on dispose');
+  ui.dispose();
 });
 
 // ------------------------------------------------ static & security invariants
@@ -447,15 +566,38 @@ test('index.html loads core/redact.js and ui/redact.js once in the right order w
   assert.ok(iDom > 0 && iDiff > iDom && iUi > iDiff && iUi < iApp);
 });
 
-test('app.js integration: sensitive modal, dispose in finally, Ctrl+Z, arrow-wrapped palette command, ref pane read-only', () => {
+test('app.js integration: sensitive modal, dispose in finally, document Ctrl+Z, backdrop guard, safe cleanup, arrow-wrapped palette command, ref pane read-only', () => {
+  // reencodeImage clears bitmap alongside decoded before transform and guards canvas cleanup + zeroes bytes.
+  const reStart = appSrc.indexOf('async function reencodeImage(bytes, info) {');
+  const reEnd = appSrc.indexOf('async function reencodeEntry(entry) {');
+  assert.ok(reStart > 0 && reEnd > reStart);
+  const re = appSrc.slice(reStart, reEnd);
+  assert.match(re, /decoded = null;\n\s+bitmap = null;/);
+  assert.match(re, /if \(bitmap && bitmap !== decoded && typeof bitmap\.getContext === 'function'\) \{ bitmap\.width = 0; bitmap\.height = 0; \}/);
+  assert.match(re, /if \(bytes instanceof Uint8Array\) bytes\.fill\(0\);/);
+  const enc = re.slice(re.indexOf('async function encodeBitmap('));
+  assert.match(enc, /finally \{\n\s+canvas\.width = 0;[^\n]*\n\s+canvas\.height = 0;\n\s+\}/);
+
   const dlgStart = appSrc.indexOf('async function redactImageDialog(');
   const dlgEnd = appSrc.indexOf('async function redactExistingImage(');
   assert.ok(dlgStart > 0 && dlgEnd > dlgStart);
   const dlg = appSrc.slice(dlgStart, dlgEnd);
   assert.match(dlg, /className: 'wide redact-modal'/);
   assert.match(dlg, /sensitive: true,/);
-  assert.match(dlg, /finally \{\s*els\.modal\.removeEventListener\('keydown', onKeyDown\);\s*ui\.dispose\(\);\s*\}/);
+  assert.match(dlg, /document\.addEventListener\('keydown', onKeyDown\);/);
+  assert.match(dlg, /finally \{\s*document\.removeEventListener\('keydown', onKeyDown\);\s*ui\.dispose\(\);\s*\}/);
   assert.match(dlg, /ui\.undo\(\)/);
+  assert.match(dlg, /return canvas \? \{ canvas, appliedCount \} : null;/);
+
+  // Backdrop click does not discard an open redaction modal.
+  assert.match(appSrc, /els\.modal\.addEventListener\('click', \(e\) => \{\s*if \(e\.target === els\.modal && !els\.modal\.classList\.contains\('redact-modal'\)\) els\.modal\.close\(\);\s*\}\);/);
+
+  // Insert redacted image with 0 boxes drawn gives accurate toast + keeps Redact… action.
+  const addStart = appSrc.indexOf('async function addImageFile(file, alt');
+  const addEnd = appSrc.indexOf('const sizeText =', addStart);
+  const add = appSrc.slice(addStart, addEnd);
+  assert.match(add, /no redactions drawn/);
+  assert.match(add, /const wasRedacted = redact && redactedCount > 0;/);
 
   const existingStart = dlgEnd;
   const existingEnd = appSrc.indexOf('const DROP_MAX = 20;');
@@ -489,10 +631,15 @@ test('css/style.css defines responsive redaction styles without @import or url()
   assert.ok(start > 0);
   const section = cssSrc.slice(start, cssSrc.indexOf('/* ---------- formulas', start));
   assert.match(section, /\.modal\.redact-modal\b/);
+  assert.match(section, /\.redact-stage\b[\s\S]*background:\s*var\(--void\)/);
+  assert.match(section, /\.redact-toolbar \.chip:disabled\b/);
+  assert.match(section, /\.redact-canvas\b[\s\S]*margin:\s*auto/);
   assert.match(section, /\.redact-canvas\b[\s\S]*max-width:\s*100%/);
   assert.match(section, /\.redact-canvas\b[\s\S]*max-height:\s*62vh/);
   assert.match(section, /\.redact-canvas\b[\s\S]*width:\s*auto/);
   assert.match(section, /\.redact-canvas\b[\s\S]*height:\s*auto/);
+  assert.match(section, /\.redact-canvas\b[\s\S]*outline:\s*1px solid var\(--line\)/);
+  assert.doesNotMatch(section, /\.redact-canvas\b[^}]*border:/);
   assert.match(section, /touch-action:\s*none/);
   assert.doesNotMatch(section, /@import|url\(/);
 });

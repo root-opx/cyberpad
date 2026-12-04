@@ -1960,6 +1960,8 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   color: var(--cool);
   background: color-mix(in srgb, var(--cool) 14%, transparent);
 }
+.redact-toolbar .chip:disabled { opacity: 0.45; cursor: not-allowed; }
+.redact-toolbar .chip:disabled:hover { color: var(--dim); background: transparent; }
 .redact-count {
   font-size: var(--fs-xs);
   font-family: var(--mono);
@@ -1974,12 +1976,16 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   padding: 0.5rem;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--bg);
+  background: var(--void);
   overflow: auto;
   max-height: 65vh;
 }
 .redact-canvas {
   display: block;
+  margin: auto;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 0;
   max-width: 100%;
   max-height: 62vh;
   width: auto;
@@ -1987,7 +1993,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   cursor: crosshair;
   touch-action: none;
   user-select: none;
-  border: 1px solid var(--line);
+  outline: 1px solid var(--line);
 }
 
 /* ---------- formulas (MathML made by js/ui/mathml.js) ---------- */

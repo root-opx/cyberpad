@@ -4219,6 +4219,8 @@
       } catch (err) {
         console.error('image decode failed', errName(err));
         return { ok: false, reason: 'decode' };
+      } finally {
+        if (bytes instanceof Uint8Array) bytes.fill(0);
       }
       bitmap = decoded;
       if (!IM.decodedMatches(info, bitmap.width, bitmap.height)) return { ok: false, reason: 'mismatch' };
@@ -4228,6 +4230,7 @@
         const scaled = scaleToCanvas(decoded, size);
         if (typeof decoded.close === 'function') decoded.close();
         decoded = null;
+        bitmap = null;
         if (!scaled) return { ok: false, reason: 'unsupported' };
         try {
           bitmap = await info.transform(scaled);
@@ -4245,7 +4248,7 @@
       console.error('image prepare failed', errName(err));
       return { ok: false, reason: 'encode' };
     } finally {
-      if (bitmap && bitmap !== decoded) { bitmap.width = 0; bitmap.height = 0; }
+      if (bitmap && bitmap !== decoded && typeof bitmap.getContext === 'function') { bitmap.width = 0; bitmap.height = 0; }
       if (decoded && typeof decoded.close === 'function') decoded.close();
     }
   }
@@ -4264,18 +4267,22 @@
   async function encodeBitmap(bitmap, size, mime) {
     if (!IM.isMime(mime)) return { ok: false, reason: 'encode' };
     const canvas = h('canvas');
-    canvas.width = size.w;
-    canvas.height = size.h;
-    const pen = canvas.getContext('2d');
-    if (!pen) return { ok: false, reason: 'unsupported' };
-    if (mime === 'image/jpeg') { // JPEG has no transparency: what was see-through becomes white, not black
-      pen.fillStyle = '#ffffff';
-      pen.fillRect(0, 0, size.w, size.h);
+    let blob = null;
+    try {
+      canvas.width = size.w;
+      canvas.height = size.h;
+      const pen = canvas.getContext('2d');
+      if (!pen) return { ok: false, reason: 'unsupported' };
+      if (mime === 'image/jpeg') { // JPEG has no transparency: what was see-through becomes white, not black
+        pen.fillStyle = '#ffffff';
+        pen.fillRect(0, 0, size.w, size.h);
+      }
+      pen.drawImage(bitmap, 0, 0, size.w, size.h);
+      blob = await new Promise((resolve) => { canvas.toBlob(resolve, mime, IM.LIMITS.jpegQuality); });
+    } finally {
+      canvas.width = 0; // lets go of the pixels
+      canvas.height = 0;
     }
-    pen.drawImage(bitmap, 0, 0, size.w, size.h);
-    const blob = await new Promise((resolve) => { canvas.toBlob(resolve, mime, IM.LIMITS.jpegQuality); });
-    canvas.width = 0; // lets go of the pixels
-    canvas.height = 0;
     if (!blob) return { ok: false, reason: 'encode' };
     if (blob.size > IM.LIMITS.imageBytes) return { ok: false, reason: 'too-big' };
     const out = new Uint8Array(await blob.arrayBuffer());
@@ -4416,13 +4423,22 @@
     // The page was cleared, or the note was left, locked, re-keyed or turned into a script while this waited: nothing is added.
     const stale = () => gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || isScript(note)
       || (note.cipher ? S.keys.get(note.id) : null) !== key;
+    let bytes = null;
+    let redactedCount = 0;
     imageBusy = true;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      bytes = new Uint8Array(await file.arrayBuffer());
       if (stale()) return false;
       const info = IM.inspect(bytes);
       if (!info.ok) return refuse(info.reason);
-      if (redact) info.transform = (scaled) => redactImageDialog(scaled, 'Redact image', { allowEmpty: true });
+      if (redact) {
+        info.transform = async (scaled) => {
+          const out = await redactImageDialog(scaled, 'Redact image', { allowEmpty: true });
+          if (!out) return null;
+          redactedCount = out.appliedCount;
+          return out.canvas;
+        };
+      }
       const made = await reencodeImage(bytes, info);
       if (stale()) return false;
       if (!made.ok) return made.reason === 'cancelled' ? false : refuse(made.reason);
@@ -4456,13 +4472,22 @@
       markChanged();
       replaceRange(place.start, place.end, place.text); // its input event saves (or seals) and redraws, as typing does
       const addedId = entry.id;
-      const redactAction = redact ? null : [{ label: 'Redact…', fn: () => { redactExistingImage(note, addedId); } }];
+      const wasRedacted = redact && redactedCount > 0;
+      const redactAction = wasRedacted ? null : [{ label: 'Redact…', fn: () => { redactExistingImage(note, addedId); } }];
       if (first && platform.isDesktop && note.file) {
-        toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.');
-      } else if (redact) {
+        if (redactAction) {
+          toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.', 'info', redactAction);
+        } else {
+          toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.');
+        }
+      } else if (wasRedacted) {
         toast(made.asJpeg
           ? `Redacted image added as JPEG (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
           : `Redacted image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`);
+      } else if (redact) {
+        toast(made.asJpeg
+          ? `Image added as JPEG (no redactions drawn, ${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
+          : `Image added (no redactions drawn, ${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`, 'info', redactAction);
       } else {
         toast(made.asJpeg
           ? `Image added as JPEG (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
@@ -4473,6 +4498,7 @@
       console.error('image add failed', errName(err));
       return refuse('decode');
     } finally {
+      if (bytes instanceof Uint8Array) bytes.fill(0);
       imageBusy = false;
     }
   }
@@ -4510,7 +4536,7 @@
   /**
    * Interactive redaction modal (`sensitive: true`): lets the user draw blackout or pixelate boxes on `bitmap`,
    * supports Ctrl+Z inside the modal, and always disposes all canvas/pixel buffers in `finally`.
-   * Resolves a fresh redacted `<canvas>` on Apply, or `null` on Cancel, Esc, lock, or no changes when required.
+   * Resolves `{ canvas, appliedCount }` on Apply, or `null` on Cancel, Esc, lock, or no changes when required.
    */
   async function redactImageDialog(bitmap, title = 'Redact image', opts = {}) {
     if (appLocked() || !bitmap || !window.NP || !window.NP.redactui) return null;
@@ -4532,7 +4558,7 @@
         ui.undo();
       }
     };
-    els.modal.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown);
     try {
       const res = await showDialog({
         title,
@@ -4546,13 +4572,15 @@
         initialFocus: '.redact-mode',
       });
       if (res !== 'apply' || appLocked() || gen !== M.gen || lgen !== lockGen) return null;
-      if (!allowEmpty && !ui.hasChanges()) {
+      const appliedCount = ui.count();
+      if (!allowEmpty && appliedCount === 0) {
         toast('No redactions were drawn.');
         return null;
       }
-      return ui.renderFinalCanvas();
+      const canvas = ui.renderFinalCanvas();
+      return canvas ? { canvas, appliedCount } : null;
     } finally {
-      els.modal.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown);
       ui.dispose();
     }
   }
@@ -4571,7 +4599,7 @@
     const bytes = entry ? IM.entryBytes(entry) : null;
     if (!entry || !bytes) { toast('That image is not available to redact.', 'error'); return false; }
     const info = IM.inspect(bytes);
-    if (!info.ok) return refuse(info.reason);
+    if (!info.ok) { bytes.fill(0); return refuse(info.reason); }
     const gen = M.gen;
     const lgen = lockGen;
     const key = note.cipher ? S.keys.get(note.id) : null;
@@ -4581,7 +4609,13 @@
       || !imagesOf(note).some((e) => e && e.id === id);
     imageBusy = true;
     try {
-      const req = { ...info, transform: (scaled) => redactImageDialog(scaled, 'Redact image', { allowEmpty: false }) };
+      const req = {
+        ...info,
+        transform: async (scaled) => {
+          const out = await redactImageDialog(scaled, 'Redact image', { allowEmpty: false });
+          return out ? out.canvas : null;
+        },
+      };
       const made = await reencodeImage(bytes, req);
       if (stale()) return false;
       if (!made.ok) return made.reason === 'cancelled' ? false : refuse(made.reason);
@@ -4635,6 +4669,7 @@
       console.error('image redact failed', errName(err));
       return refuse('encode');
     } finally {
+      bytes.fill(0);
       imageBusy = false;
     }
   }
@@ -10841,7 +10876,9 @@
         restoreEditorSelection(sel);
       }
     });
-    els.modal.addEventListener('click', (e) => { if (e.target === els.modal) els.modal.close(); });
+    els.modal.addEventListener('click', (e) => {
+      if (e.target === els.modal && !els.modal.classList.contains('redact-modal')) els.modal.close();
+    });
 
     // import
     els.hashFileInput.addEventListener('change', () => {

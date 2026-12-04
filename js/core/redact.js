@@ -45,7 +45,7 @@
    */
   function normalizeBox(raw, width, height) {
     if (!isObj(raw) || !isDim(width) || !isDim(height)) return null;
-    const mode = raw.mode === undefined ? 'black' : raw.mode;
+    const mode = hasOwn(raw, 'mode') && raw.mode !== undefined ? raw.mode : 'black';
     if (!isMode(mode)) return null;
 
     let ax;
@@ -115,23 +115,24 @@
         let r = 0;
         let g = 0;
         let b = 0;
-        let a = 0;
+        let aSum = 0;
         let count = 0;
         for (let y = ty; y < yEnd; y++) {
           let idx = (y * width + tx) * 4;
           for (let x = tx; x < xEnd; x++) {
-            r += rgba[idx];
-            g += rgba[idx + 1];
-            b += rgba[idx + 2];
-            a += rgba[idx + 3];
+            const a = rgba[idx + 3];
+            r += rgba[idx] * a;
+            g += rgba[idx + 1] * a;
+            b += rgba[idx + 2] * a;
+            aSum += a;
             idx += 4;
             count++;
           }
         }
-        const mr = Math.round(r / count);
-        const mg = Math.round(g / count);
-        const mb = Math.round(b / count);
-        const ma = Math.round(a / count);
+        const mr = aSum > 0 ? Math.round(r / aSum) : 0;
+        const mg = aSum > 0 ? Math.round(g / aSum) : 0;
+        const mb = aSum > 0 ? Math.round(b / aSum) : 0;
+        const ma = Math.round(aSum / count);
         for (let y = ty; y < yEnd; y++) {
           let idx = (y * width + tx) * 4;
           for (let x = tx; x < xEnd; x++) {

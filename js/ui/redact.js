@@ -56,12 +56,25 @@
       throw new Error('2D canvas context is unavailable');
     }
 
-    ctx.drawImage(sourceBitmap, 0, 0, w, height);
-    const initial = ctx.getImageData(0, 0, w, height);
-    let basePixels = new Uint8ClampedArray(initial.data);
-    let committedImageData = ctx.createImageData(w, height);
-    committedImageData.data.set(basePixels);
-    initial.data.fill(0);
+    let basePixels = null;
+    let committedImageData = null;
+    try {
+      ctx.drawImage(sourceBitmap, 0, 0, w, height);
+      const initial = ctx.getImageData(0, 0, w, height);
+      try {
+        basePixels = new Uint8ClampedArray(initial.data);
+        committedImageData = ctx.createImageData(w, height);
+        committedImageData.data.set(basePixels);
+      } finally {
+        initial.data.fill(0);
+      }
+    } catch (err) {
+      if (basePixels) { basePixels.fill(0); basePixels = null; }
+      if (committedImageData && committedImageData.data) { committedImageData.data.fill(0); committedImageData = null; }
+      canvas.width = 0;
+      canvas.height = 0;
+      throw err;
+    }
 
     const btnBlack = h('button', {
       type: 'button',
@@ -106,8 +119,16 @@
       btnBlack.setAttribute('aria-pressed', String(mode === 'black'));
       btnPixel.setAttribute('aria-pressed', String(mode === 'pixelate'));
       const n = boxes.length;
+      const activeEl = typeof o.getActiveElement === 'function'
+        ? o.getActiveElement()
+        : (typeof document !== 'undefined' ? document.activeElement : null);
+      const shiftFocus = n === 0 && (activeEl === btnUndo || activeEl === btnClear);
       btnUndo.disabled = n === 0;
       btnClear.disabled = n === 0;
+      if (shiftFocus) {
+        const target = mode === 'black' ? btnBlack : btnPixel;
+        if (typeof target.focus === 'function') target.focus();
+      }
       const baseLabel = n === 1 ? '1 redaction' : `${n} redactions`;
       countEl.textContent = n >= maxBoxes ? `${baseLabel} (limit)` : baseLabel;
     }
@@ -217,20 +238,21 @@
 
     const onPointerUp = (e) => {
       if (disposed || !dragging || e.pointerId !== dragging.pointerId) return;
+      const cur = dragging;
+      dragging = null;
       const pt = toCanvasPoint(e);
       if (pt) {
-        dragging.x2 = pt.x;
-        dragging.y2 = pt.y;
+        cur.x2 = pt.x;
+        cur.y2 = pt.y;
       }
-      releaseCapture(dragging.pointerId);
+      releaseCapture(cur.pointerId);
       const box = redact.normalizeBox({
-        x1: dragging.x1,
-        y1: dragging.y1,
-        x2: dragging.x2,
-        y2: dragging.y2,
+        x1: cur.x1,
+        y1: cur.y1,
+        x2: cur.x2,
+        y2: cur.y2,
         mode,
       }, w, height);
-      dragging = null;
       if (box && boxes.length < maxBoxes) {
         boxes.push(box);
         renderCommitted();
@@ -242,7 +264,14 @@
 
     const onPointerCancel = (e) => {
       if (disposed || !dragging || e.pointerId !== dragging.pointerId) return;
-      releaseCapture(dragging.pointerId);
+      const cur = dragging;
+      dragging = null;
+      releaseCapture(cur.pointerId);
+      drawDragPreview();
+    };
+
+    const onLostPointerCapture = (e) => {
+      if (disposed || !dragging || e.pointerId !== dragging.pointerId) return;
       dragging = null;
       drawDragPreview();
     };
@@ -255,6 +284,7 @@
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', onPointerCancel);
+    canvas.addEventListener('lostpointercapture', onLostPointerCapture);
 
     function renderFinalCanvas() {
       if (disposed || !sourceBitmap) return null;
@@ -284,6 +314,11 @@
     function dispose() {
       if (disposed) return;
       disposed = true;
+      if (dragging) {
+        const cur = dragging;
+        dragging = null;
+        releaseCapture(cur.pointerId);
+      }
       btnBlack.removeEventListener('click', onBlackClick);
       btnPixel.removeEventListener('click', onPixelClick);
       btnUndo.removeEventListener('click', onUndoClick);
@@ -292,7 +327,7 @@
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerCancel);
-      dragging = null;
+      canvas.removeEventListener('lostpointercapture', onLostPointerCapture);
       boxes.length = 0;
       sourceBitmap = null;
       if (basePixels) {
