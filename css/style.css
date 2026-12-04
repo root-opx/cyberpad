@@ -391,10 +391,28 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 .note-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0 0 1.75rem;
   overflow-y: auto;
   flex: 1;
   min-height: 0;
+}
+
+.folder-group {
+  list-style: none;
+  margin: 0 0 0 0.7rem;
+  padding: 0 0 0 0.3rem;
+  border-left: 1px solid var(--line);
+}
+
+.folder-group > .folder-li::before,
+.folder-group > .note-row::before {
+  content: "";
+  position: absolute;
+  left: -0.3rem;
+  top: 0.95rem;
+  width: 0.3rem;
+  border-top: 1px solid var(--line);
+  pointer-events: none;
 }
 
 .note-item {
@@ -410,28 +428,29 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
   color: var(--ink);
 }
 
+.note-row[role="treeitem"] > .note-item { cursor: pointer; }
 .note-row, .folder-li { position: relative; }
-.note-row.in-folder .note-item { padding-left: 1.25rem; }
 .note-row .note-item { padding-right: 2.25rem; }
-.note-row.drop-target, .folder-li.drop-target { background: var(--raise); outline: 1px dashed var(--cool); outline-offset: -2px; }
+.note-row.drop-target, .folder-head.drop-target { background: var(--raise); outline: 1px dashed var(--cool); outline-offset: -2px; }
 .note-list.drop-loose { outline: 1px dashed var(--cool); outline-offset: -2px; }
 
 .folder-head {
   display: flex;
   align-items: baseline;
-  gap: 0.4rem;
+  gap: 0.35rem;
   width: 100%;
-  padding: 0.4rem 0.75rem 0.4rem 0.5rem;
+  padding: 0.4rem 0.75rem 0.4rem 0.45rem;
   border: 0;
   border-left: 2px solid transparent;
   background: transparent;
   color: var(--cool);
   text-align: left;
   font-size: var(--fs-s);
+  cursor: pointer;
 }
 
 .folder-head:hover { background: var(--raise); }
-.folder-caret { width: 1rem; color: var(--dim); font-size: var(--fs-xs); }
+.folder-caret { width: 0.9rem; flex-shrink: 0; color: var(--dim); font-size: var(--fs-xs); }
 .folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-head .count { color: var(--dim); font-size: var(--fs-xs); }
 .note-folder { color: var(--cool); overflow: hidden; text-overflow: ellipsis; }
@@ -468,6 +487,9 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 
 .note-row:hover .note-del, .note-row:focus-within .note-del { opacity: 1; }
 .note-del:hover { color: var(--hot); border-color: var(--hot); }
+.folder-li:focus-visible, .note-row[role="treeitem"]:focus-visible { outline: none; }
+.folder-li:focus-visible > .folder-head,
+.note-row[role="treeitem"]:focus-visible > .note-item { outline: 2px solid var(--cool); outline-offset: -2px; }
 .note-item:focus-visible, .folder-head:focus-visible, .note-del:focus-visible { outline-offset: -2px; }
 
 @media (hover: none) {
@@ -476,7 +498,8 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 
 .note-item:hover { background: var(--raise); }
 
-.note-item[aria-current="true"] {
+.note-item[aria-current="true"],
+.note-row[aria-selected="true"] > .note-item {
   background: var(--raise);
   border-left-color: var(--hot);
 }
@@ -488,7 +511,8 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
   line-height: 1.9;
 }
 
-.note-item[aria-current="true"] .note-mark { color: var(--hot); }
+.note-item[aria-current="true"] .note-mark,
+.note-row[aria-selected="true"] > .note-item .note-mark { color: var(--hot); }
 
 .note-title {
   overflow: hidden;

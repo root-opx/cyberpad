@@ -277,10 +277,12 @@ test('validateNotes keeps a duplicate link id only on the first note', () => {
   assert.equal(notes[1].file, null);
 });
 
-test('cleanFolder accepts a tidy name and rejects everything else', () => {
+test('cleanFolder accepts a tidy path (up to 5 levels) and rejects everything else', () => {
   assert.equal(store.cleanFolder('  Client   work '), 'Client work');
   assert.equal(store.cleanFolder('a'.repeat(40)), 'a'.repeat(40));
-  for (const bad of ['', '   ', 'a'.repeat(41), 'a/b', 'a\\b', 'a\u0008b', 'a\nb', '\u200b', '\u200b\u200d', '\u2060 \ufeff', '\u0085', 'a\u0000b', 'a\u007fb', 7, null, undefined, {}, ['x'], true]) {
+  assert.equal(store.cleanFolder('Acme / Web / Findings'), 'Acme/Web/Findings');
+  assert.equal(store.cleanFolder('A/B/C/D/E'), 'A/B/C/D/E');
+  for (const bad of ['', '   ', 'a'.repeat(41), 'a//b', '/a', 'a/', 'a/b/c/d/e/f', 'a\\b', 'a\u0008b', 'a\nb', '\u200b', '\u200b\u200d', '\u2060 \ufeff', '\u0085', 'a\u0000b', 'a\u007fb', 7, null, undefined, {}, ['x'], true]) {
     assert.equal(store.cleanFolder(bad), '');
   }
   assert.equal(store.cleanFolder('__proto__'), '__proto__');
@@ -319,8 +321,8 @@ test('data written before folders existed loads with no folder', () => {
 
 test('bad folder values are dropped, the note is kept', () => {
   const mk = (i, folder) => ({ id: String(i).padStart(32, '0'), body: 'x', created: 1, updated: 1, folder });
-  const notes = store.validateNotes([mk(1, 'a/b'), mk(2, 5), mk(3, 'x'.repeat(5000)), mk(4, 'line\nbreak'), mk(5, 'Fine')], 10);
-  assert.deepEqual(notes.map((n) => n.folder), ['', '', '', '', 'Fine']);
+  const notes = store.validateNotes([mk(1, 'a//b'), mk(2, 5), mk(3, 'x'.repeat(5000)), mk(4, 'line\nbreak'), mk(5, '  Untrimmed  '), mk(6, 'a/b/c/d/e/f'), mk(7, 'Acme/Web'), mk(8, 'Fine')], 10);
+  assert.deepEqual(notes.map((n) => n.folder), ['', '', '', '', '', '', 'Acme/Web', 'Fine']);
 });
 
 test('at most 100 distinct folders survive validation', () => {
@@ -339,9 +341,9 @@ test('folderList counts and sorts, ignoring case', () => {
 });
 
 test('collapsedFolders and arrows settings are validated', () => {
-  const s = store.validateSettings({ arrows: false, collapsedFolders: ['A', 'A', 'b/c', 9, ' x', 'B'] });
+  const s = store.validateSettings({ arrows: false, collapsedFolders: ['A', 'A', 'b/c', 'b//c', '/d', 9, ' x', '', 'B'] });
   assert.equal(s.arrows, false);
-  assert.deepEqual(s.collapsedFolders, ['A', 'B']);
+  assert.deepEqual(s.collapsedFolders, ['A', 'b/c', 'B']);
   assert.deepEqual(store.validateSettings({ arrows: 'no', collapsedFolders: 'A' }).collapsedFolders, []);
   assert.equal(store.validateSettings({ arrows: 'no' }).arrows, true);
 });
@@ -1123,13 +1125,14 @@ test('the bin: a note that would need any repair is dropped, not repaired', () =
     assert.equal(kept(without), 0, `no ${field}`);
     assert.equal(kept(Object.assign(Object.create({ [field]: base[field] }), without)), 0, `${field} only inherited`);
   }
+  assert.equal(kept({ ...base, folder: 'Acme/Web/Findings' }), 1, 'a valid nested folder path survives the bin');
   const repaired = [
     { body: 5 }, { body: null },
     { pinned: 'yes' }, { pinned: 1 },
     { created: 'now' }, { created: -1 }, { updated: null }, { updated: 1.5 },
     { history: null }, { history: [{ t: 'now', body: 1 }, { t: 5, body: 'old' }] }, { history: new Array(25).fill({ t: 5, body: 'v' }) },
     { file: { linkId: 'b'.repeat(32), name: 'y.md', format: 'md' } }, { file: 'x' }, { file: 0 },
-    { folder: 'a/b' }, { folder: '  Work  ' }, { folder: 7 }, { folder: 'x'.repeat(41) },
+    { folder: 'a//b' }, { folder: 'a/b/c/d/e/f' }, { folder: '  Work  ' }, { folder: 7 }, { folder: 'x'.repeat(41) },
     { lang: '__proto__' }, { lang: 'cobol' }, { lang: null },
     { cipher: ENV }, // with plain text and history next to it
     { cipher: ENV, body: 'leak', history: [] },
@@ -1139,7 +1142,7 @@ test('the bin: a note that would need any repair is dropped, not repaired', () =
   ];
   for (const change of repaired) assert.equal(kept({ ...base, ...change }), 0, JSON.stringify(change).slice(0, 60));
   // For comparison: as a stored note, the same input is repaired and kept.
-  assert.ok(store.validateNote({ ...base, pinned: 'yes', folder: 'a/b', lang: 'cobol' }, NOW));
+  assert.ok(store.validateNote({ ...base, pinned: 'yes', folder: 'a//b', lang: 'cobol' }, NOW));
 });
 
 test('the bin: no entry is dropped on load for its date, whatever the clock says', () => {

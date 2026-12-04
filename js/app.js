@@ -11,6 +11,7 @@
   const about = window.NP.about;
   const templates = window.NP.templates;
   const themeCore = window.NP.theme;
+  const folders = window.NP.folders;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -1295,6 +1296,11 @@
     langByHand.clear();
     dropRef(); // the reference pane is not part of the state: it is closed and emptied, and does not come back
     S.pal.pick = null;
+    treeFocusKey = null;
+    treeRows = [];
+    dragId = null;
+    els.noteList.removeAttribute('role');
+    els.noteList.removeAttribute('aria-label');
     if (finishCurrentDialog) finishCurrentDialog(null);
     if (els.modal.open) els.modal.close();
     if (els.palette.open) els.palette.close();
@@ -3011,9 +3017,13 @@
   const LIST_CAP = 500;
   const LOOSE_RESERVE = 50; // rows kept for the newest notes without a folder, so open folders cannot use up the cap
   const isFlatList = () => !!(S.query.trim() || S.tag);
+  let treeRows = [];
+  let treeFocusKey = null; // { kind: 'folder', path } | { kind: 'note', id }
 
-  /** One sidebar row: the note button plus its delete button. `grouped` rows sit under a folder header and can be dragged. */
-  function noteRow(n, q, grouped) {
+  const keyMatchesRow = (key, row) => !!key && row.kind === key.kind && (row.kind === 'folder' ? row.path === key.path : row.id === key.id);
+
+  /** One sidebar note row. In tree mode (`treeMeta` set) the `<li>` is a focusable WAI-ARIA `treeitem` and draggable. */
+  function noteRow(n, q, grouped, treeMeta = null) {
     const m = metaOf(n);
     const mark = n.pinned ? '◆' : n.cipher ? (isLocked(n) ? '▣' : '□') : isScript(n) ? '›' : '';
     const scriptMark = isScript(n) && (n.pinned || n.cipher); // the pin or lock takes the mark column; the title then carries the script sign
@@ -3032,20 +3042,41 @@
     }
     const linked = platform.isDesktop && !!n.file;
     const states = [grouped && n.folder && `in ${n.folder}`, n.pinned && 'pinned', n.cipher && (isLocked(n) ? 'encrypted, locked' : 'encrypted, unlocked'), isScript(n) && `script, ${langName(n)}`, linked && 'linked to a file'].filter(Boolean).join(', ');
-    // In the flat (search or tag) list there are no headers, so the row names its folder.
+    // In the flat (search or tag) list there are no headers, so the row names its full folder path.
     const folderTag = !grouped && n.folder ? h('span', { class: 'note-folder' }, n.folder) : null;
-    const li = h('li', { class: grouped && n.folder ? 'note-row in-folder' : 'note-row', 'data-id': n.id, 'data-group': grouped ? n.folder : null },
-      h('button', {
-        type: 'button',
-        class: 'note-item',
-        'data-id': n.id,
-        'aria-current': String(n.id === S.activeId),
-      },
+    const content = [
       h('span', { class: 'note-mark', 'aria-hidden': 'true' }, mark),
       h('span', { class: 'note-title' }, scriptMark ? h('span', { class: 'note-file', 'aria-hidden': 'true' }, '›') : null, linked ? h('span', { class: 'note-file', 'aria-hidden': 'true' }, '⇄') : null, m.title,
-        states ? h('span', { class: 'sr-only' }, ` (${states})`) : null),
-      h('span', { class: 'note-meta' }, h('span', null, T.relativeTime(n.updated)), folderTag, extra)),
-      h('button', { type: 'button', class: 'note-del', 'data-id': n.id, 'aria-label': `Delete ${m.title}` }, '×'));
+        !treeMeta && states ? h('span', { class: 'sr-only' }, ` (${states})`) : null),
+      h('span', { class: 'note-meta' }, h('span', null, T.relativeTime(n.updated)), folderTag, extra),
+    ];
+    let li;
+    if (treeMeta) {
+      const active = n.id === S.activeId;
+      li = h('li', {
+        class: n.folder ? 'note-row in-folder' : 'note-row',
+        role: 'treeitem',
+        'aria-level': String(treeMeta.level),
+        'aria-posinset': String(treeMeta.posInSet),
+        'aria-setsize': String(treeMeta.setSize),
+        'aria-selected': String(active),
+        'aria-label': states ? `${m.title}, ${states}` : m.title,
+        tabindex: '-1',
+        'data-id': n.id,
+        'data-group': n.folder,
+      },
+      h('div', { class: 'note-item', 'data-id': n.id, 'aria-current': String(active) }, content),
+      h('button', { type: 'button', class: 'note-del', tabindex: '-1', 'data-id': n.id, 'aria-label': `Delete ${m.title}` }, '×'));
+    } else {
+      li = h('li', { class: 'note-row', 'data-id': n.id },
+        h('button', {
+          type: 'button',
+          class: 'note-item',
+          'data-id': n.id,
+          'aria-current': String(n.id === S.activeId),
+        }, content),
+        h('button', { type: 'button', class: 'note-del', 'data-id': n.id, 'aria-label': `Delete ${m.title}` }, '×'));
+    }
     // draggable is not in the h() allow-list and the allow-list is deliberately not widened: it is set as a property, and the value is a fixed boolean, never data.
     if (grouped) li.draggable = true;
     return li;
@@ -3059,39 +3090,150 @@
     const q = S.query.trim();
     const flat = isFlatList();
     const frag = document.createDocumentFragment();
+    treeRows = [];
     if (!list.length) {
+      els.noteList.removeAttribute('role');
+      els.noteList.removeAttribute('aria-label');
       frag.append(h('li', { class: 'empty-list' }, S.query || S.tag ? 'No notes match. Clear the filter, or press Alt+N to start one.' : 'No notes yet. Press Alt+N to start one.'));
+      els.noteList.replaceChildren(frag);
+      els.filterRow.hidden = !S.tag;
+      els.filterLabel.textContent = S.tag ? `Tagged #${S.tag}` : '';
+      return;
     }
     let rows = 0;
     let omitted = 0;
-    const add = (n, grouped, limit = LIST_CAP) => {
-      if (rows < limit) { frag.append(noteRow(n, q, grouped)); rows += 1; } else omitted += 1;
-    };
     if (flat) {
-      for (const n of list) add(n, false);
-    } else {
-      const byFolder = new Map();
-      const loose = [];
+      els.noteList.removeAttribute('role');
+      els.noteList.removeAttribute('aria-label');
       for (const n of list) {
-        if (!n.folder) { loose.push(n); continue; }
-        if (!byFolder.has(n.folder)) byFolder.set(n.folder, []);
-        byFolder.get(n.folder).push(n);
+        if (rows < LIST_CAP) { frag.append(noteRow(n, q, false)); rows += 1; } else omitted += 1;
       }
-      const closed = new Set(S.settings.collapsedFolders);
-      const folderLimit = LIST_CAP - Math.min(LOOSE_RESERVE, loose.length);
-      for (const f of store.folderList(S.notes)) {
-        const open = !closed.has(f.name);
-        frag.append(h('li', { class: 'folder-li', 'data-group': f.name },
-          h('button', { type: 'button', class: 'folder-head', 'aria-expanded': String(open), 'data-folder': f.name },
-            h('span', { class: 'folder-caret', 'aria-hidden': 'true' }, open ? '▾' : '▸'),
-            h('span', { class: 'folder-name' }, f.name),
-            h('span', { class: 'count' }, f.count))));
-        if (open) for (const n of byFolder.get(f.name) || []) add(n, true, folderLimit);
+    } else {
+      els.noteList.setAttribute('role', 'tree');
+      els.noteList.setAttribute('aria-label', 'Notes');
+      const tree = folders.buildTree(list, S.settings.collapsedFolders);
+      const folderLimit = LIST_CAP - Math.min(LOOSE_RESERVE, tree.loose.length);
+      const looseShown = tree.loose.slice(0, Math.max(0, LIST_CAP - Math.min(folderLimit, list.length - tree.loose.length)));
+      const topSize = tree.folders.length + looseShown.length;
+
+      const renderFolder = (node, level, posInSet, setSize, parentIndex) => {
+        const open = !node.collapsed;
+        const myIndex = treeRows.length;
+        const entry = {
+          kind: 'folder',
+          path: node.path,
+          name: node.name,
+          level,
+          posInSet,
+          setSize,
+          expanded: open,
+          hasChildren: false,
+          parentIndex,
+          el: null,
+        };
+        treeRows.push(entry);
+        let groupEl = null;
+        if (open) {
+          const shownNotes = [];
+          for (const n of node.notes) {
+            if (rows < folderLimit) { shownNotes.push(n); rows += 1; } else omitted += 1;
+          }
+          const childCount = node.children.length + shownNotes.length;
+          entry.hasChildren = childCount > 0;
+          if (childCount > 0) {
+            groupEl = h('ul', { class: 'folder-group', role: 'group' });
+            for (let i = 0; i < node.children.length; i++) {
+              groupEl.append(renderFolder(node.children[i], level + 1, i + 1, childCount, myIndex));
+            }
+            for (let i = 0; i < shownNotes.length; i++) {
+              const n = shownNotes[i];
+              const meta = { level: level + 1, posInSet: node.children.length + i + 1, setSize: childCount };
+              const noteEl = noteRow(n, q, true, meta);
+              treeRows.push({
+                kind: 'note',
+                id: n.id,
+                folder: n.folder,
+                level: meta.level,
+                posInSet: meta.posInSet,
+                setSize: meta.setSize,
+                parentIndex: myIndex,
+                el: noteEl,
+              });
+              groupEl.append(noteEl);
+            }
+          }
+        }
+        const li = h('li', {
+          class: 'folder-li',
+          role: 'treeitem',
+          'aria-expanded': String(open),
+          'aria-level': String(level),
+          'aria-posinset': String(posInSet),
+          'aria-setsize': String(setSize),
+          'aria-label': `${node.name}, ${plural(node.count, 'note')}`,
+          tabindex: '-1',
+          'data-folder': node.path,
+          'data-group': node.path,
+          'data-depth': String(level),
+        },
+        h('div', { class: 'folder-head', 'data-folder': node.path },
+          h('span', { class: 'folder-caret', 'aria-hidden': 'true' }, open ? '▾' : '▸'),
+          h('span', { class: 'folder-name' }, node.name),
+          h('span', { class: 'count' }, node.count)),
+        groupEl);
+        entry.el = li;
+        return li;
+      };
+
+      for (let i = 0; i < tree.folders.length; i++) {
+        frag.append(renderFolder(tree.folders[i], 1, i + 1, topSize, -1));
       }
-      for (const n of loose) add(n, true);
+      let looseRendered = 0;
+      for (let i = 0; i < tree.loose.length; i++) {
+        const n = tree.loose[i];
+        if (rows < LIST_CAP) {
+          rows += 1;
+          looseRendered += 1;
+          const meta = { level: 1, posInSet: tree.folders.length + looseRendered, setSize: topSize };
+          const noteEl = noteRow(n, q, true, meta);
+          treeRows.push({
+            kind: 'note',
+            id: n.id,
+            folder: '',
+            level: 1,
+            posInSet: meta.posInSet,
+            setSize: topSize,
+            parentIndex: -1,
+            el: noteEl,
+          });
+          frag.append(noteEl);
+        } else {
+          omitted += 1;
+        }
+      }
+      // Adjust top-level setsize if fewer loose notes fit than originally estimated.
+      const actualTopSize = tree.folders.length + looseRendered;
+      if (actualTopSize !== topSize) {
+        for (const r of treeRows) {
+          if (r.level === 1 && r.el) {
+            r.setSize = actualTopSize;
+            r.el.setAttribute('aria-setsize', String(actualTopSize));
+          }
+        }
+      }
+      // Roving tabindex: exactly one treeitem is in the tab order.
+      if (treeRows.length) {
+        let pick = treeFocusKey ? treeRows.find((r) => keyMatchesRow(treeFocusKey, r)) : null;
+        if (!pick && S.activeId) pick = treeRows.find((r) => r.kind === 'note' && r.id === S.activeId);
+        if (!pick) pick = treeRows[0];
+        if (pick && pick.el) {
+          pick.el.setAttribute('tabindex', '0');
+          treeFocusKey = pick.kind === 'folder' ? { kind: 'folder', path: pick.path } : { kind: 'note', id: pick.id };
+        }
+      }
     }
     if (omitted) {
-      frag.append(h('li', { class: 'empty-list' }, omitted === 1
+      frag.append(h('li', { class: 'empty-list', role: flat ? null : 'none' }, omitted === 1
         ? '1 more note not shown. Search to find it.'
         : `${omitted} more notes not shown. Search to find them.`));
     }
@@ -3102,70 +3244,128 @@
 
   // ---------------------------------------------------------------- folders
 
-  const folderHeadFor = (name) => [...els.noteList.querySelectorAll('.folder-head')].find((b) => b.dataset.folder === name) || null;
+  function setRovingFocus(row, { focus = true } = {}) {
+    if (!row || !row.el) return;
+    for (const r of treeRows) {
+      if (r.el) r.el.setAttribute('tabindex', r === row ? '0' : '-1');
+    }
+    treeFocusKey = row.kind === 'folder' ? { kind: 'folder', path: row.path } : { kind: 'note', id: row.id };
+    if (focus) {
+      row.el.focus();
+      if (typeof row.el.scrollIntoView === 'function') row.el.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function focusTreeKey(key) {
+    const row = treeRows.find((r) => keyMatchesRow(key, r));
+    if (row) setRovingFocus(row, { focus: true });
+    return !!row;
+  }
 
   /** Forget closed-state for folders that no longer exist. Always a new array: the settings object never shares one. */
   function pruneCollapsed() {
-    const live = new Set(store.folderList(S.notes).map((f) => f.name));
-    S.settings.collapsedFolders = S.settings.collapsedFolders.filter((name) => live.has(name));
+    const live = folders.allFolderPaths(S.notes);
+    S.settings.collapsedFolders = S.settings.collapsedFolders.filter((path) => live.has(path));
   }
 
-  function toggleFolder(name) {
-    if (!store.folderList(S.notes).some((f) => f.name === name)) return;
+  function setFolderOpen(path, open, { focus = false } = {}) {
+    if (!folders.allFolderPaths(S.notes).has(path)) return;
     const closed = S.settings.collapsedFolders;
-    S.settings.collapsedFolders = closed.includes(name) ? closed.filter((x) => x !== name) : [...closed, name];
+    const isClosed = closed.includes(path);
+    if (open && isClosed) S.settings.collapsedFolders = closed.filter((x) => x !== path);
+    else if (!open && !isClosed) S.settings.collapsedFolders = [...closed, path];
+    else {
+      if (focus) focusTreeKey({ kind: 'folder', path });
+      return;
+    }
+    treeFocusKey = { kind: 'folder', path };
     pruneCollapsed();
     saveSettings();
     renderList();
-    const head = folderHeadFor(name);
-    if (head) head.focus();
+    if (focus) focusTreeKey({ kind: 'folder', path });
   }
 
-  function expandFolder(name) {
-    if (name && S.settings.collapsedFolders.includes(name)) S.settings.collapsedFolders = S.settings.collapsedFolders.filter((x) => x !== name);
+  function toggleFolder(path, { focus = true } = {}) {
+    if (!folders.allFolderPaths(S.notes).has(path)) return;
+    const open = S.settings.collapsedFolders.includes(path);
+    setFolderOpen(path, open, { focus });
   }
 
-  /** Puts a note in a folder ('' for none). Returns whether anything changed. `name` is already cleaned. */
-  function setNoteFolder(note, name) {
-    if (note.folder === name) return false;
-    note.folder = name;
-    if (note.id === S.activeId) expandFolder(name);
+  function expandFolder(path) {
+    if (!path) return;
+    const anc = new Set(folders.ancestors(path));
+    if (!anc.size) return;
+    if (S.settings.collapsedFolders.some((x) => anc.has(x))) {
+      S.settings.collapsedFolders = S.settings.collapsedFolders.filter((x) => !anc.has(x));
+    }
+  }
+
+  /** Puts a note in a folder ('' for none). Returns whether anything changed. `path` is already cleaned. */
+  function setNoteFolder(note, path) {
+    if (note.folder === path) return false;
+    note.folder = path;
+    if (note.id === S.activeId) expandFolder(path);
     pruneCollapsed();
     persistNow();
     renderList();
     return true;
   }
 
-  const FOLDER_NAME_MSG = `Folder names are 1 to ${store.LIMITS.folderName} characters, without / or \\, line breaks or invisible characters.`;
-  const FOLDER_LIMIT_MSG = `You already have ${store.LIMITS.folders} folders. Move the note into one of them.`;
+  const FOLDER_SEG_MSG = `Folder names are 1 to ${store.LIMITS.folderName} characters, without / or \\, line breaks or invisible characters.`;
+  const FOLDER_PATH_MSG = `Enter 1 to ${store.LIMITS.folderDepth} folder names separated by / (each 1 to ${store.LIMITS.folderName} characters, ${store.LIMITS.folderPath} total, without \\, line breaks or invisible characters).`;
+  const FOLDER_LIMIT_MSG = `You already have ${store.LIMITS.folders} folders across all levels. Use an existing folder.`;
 
-  /** Dialog with a name box and the existing folders as buttons. Resolves to the cleaned name, or null when cancelled. */
-  function folderNameDialog({ title, label, initial, submit, checkLimit }) {
-    const folders = store.folderList(S.notes);
-    const input = h('input', { type: 'text', id: 'folder-name', maxlength: store.LIMITS.folderName, autocomplete: 'off', value: initial });
+  function folderReasonMsg(reason) {
+    switch (reason) {
+      case 'depth': return `Folders can be nested at most ${store.LIMITS.folderDepth} levels deep.`;
+      case 'length': return `A folder path can be at most ${store.LIMITS.folderPath} characters long.`;
+      case 'limit': return FOLDER_LIMIT_MSG;
+      case 'descendant': return 'A folder cannot be moved into itself or one of its own subfolders.';
+      case 'missing': return 'That folder no longer exists.';
+      default: return FOLDER_PATH_MSG;
+    }
+  }
+
+  function folderChips(list, onPick) {
+    if (!list.length) return null;
+    return h('div', { class: 'folder-choices', role: 'group', 'aria-label': 'Existing folders' }, list.map((f) => {
+      const b = h('button', { type: 'button', class: 'chip' }, f.name);
+      b.addEventListener('click', () => onPick(f.name));
+      return b;
+    }));
+  }
+
+  /** Dialog with a path box and existing folders as buttons. Resolves to the cleaned path, or null when cancelled. */
+  function folderPathDialog({ title, label, initial, submit, noteId }) {
+    const list = folders.folderList(S.notes);
+    const input = h('input', {
+      type: 'text', id: 'folder-name', maxlength: store.LIMITS.folderPath,
+      autocomplete: 'off', placeholder: 'e.g. Acme/Web/Findings', value: initial,
+    });
     const err = h('p', { class: 'form-error', role: 'alert' });
-    const choices = folders.length
-      ? h('div', { class: 'folder-choices', role: 'group', 'aria-label': 'Existing folders' }, folders.map((f) => {
-        const b = h('button', { type: 'button', class: 'chip' }, f.name);
-        b.addEventListener('click', () => { input.value = f.name; err.textContent = ''; input.focus(); });
-        return b;
-      }))
-      : null;
+    const choices = folderChips(list, (path) => { input.value = path; err.textContent = ''; input.focus(); });
     input.addEventListener('focus', () => input.select(), { once: true });
     return showDialog({
       title,
+      sensitive: true,
       initialFocus: '#folder-name',
-      body: [h('label', { class: 'field' }, h('span', null, label), input), choices, err],
+      body: [
+        h('label', { class: 'field' }, h('span', null, label), input),
+        h('p', { class: 'muted' }, `Separate levels with / (up to ${store.LIMITS.folderDepth} levels, ${store.LIMITS.folderPath} characters total). A new path is created when you use it.`),
+        choices,
+        err,
+      ],
       actions: [{ label: 'Cancel', value: null }, { label: submit, submit: true, className: 'btn-primary' }],
       onSubmit: () => {
-        const name = store.cleanFolder(input.value);
-        if (!name) { err.textContent = FOLDER_NAME_MSG; input.focus(); return undefined; }
-        if (checkLimit && !folders.some((f) => f.name === name) && folders.length >= store.LIMITS.folders) {
+        const path = folders.cleanPath(input.value);
+        if (!path) { err.textContent = FOLDER_PATH_MSG; input.focus(); return undefined; }
+        const after = S.notes.map((n) => (n.id === noteId ? { folder: path } : n));
+        if (folders.countFolders(after) > store.LIMITS.folders) {
           err.textContent = FOLDER_LIMIT_MSG;
           input.focus();
           return undefined;
         }
-        return name;
+        return path;
       },
     });
   }
@@ -3224,9 +3424,52 @@
   async function moveToFolder() {
     const note = active();
     if (!note) return;
-    const name = await folderNameDialog({ title: 'Move to folder', label: 'Folder name', initial: note.folder, submit: 'Move', checkLimit: true });
-    if (!name || !noteById(note.id)) return;
-    if (setNoteFolder(note, name)) toast(`Moved to ${name}.`);
+    const path = await folderPathDialog({ title: 'Move to folder', label: 'Folder path', initial: note.folder, submit: 'Move', noteId: note.id });
+    if (!path || appLocked() || !noteById(note.id)) return;
+    const after = S.notes.map((n) => (n.id === note.id ? { folder: path } : n));
+    if (folders.countFolders(after) > store.LIMITS.folders) { toast(FOLDER_LIMIT_MSG, 'error'); return; }
+    if (setNoteFolder(note, path)) toast(`Moved to ${path}.`);
+  }
+
+  async function newSubfolderHere() {
+    const note = active();
+    if (!note || !note.folder) return;
+    const parent = note.folder;
+    if (folders.depthOf(parent) >= store.LIMITS.folderDepth) {
+      toast(`Folders can be nested at most ${store.LIMITS.folderDepth} levels deep.`, 'error');
+      return;
+    }
+    const input = h('input', { type: 'text', id: 'subfolder-name', maxlength: store.LIMITS.folderName, autocomplete: 'off' });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const path = await showDialog({
+      title: 'New subfolder',
+      sensitive: true,
+      initialFocus: '#subfolder-name',
+      body: [
+        h('p', { class: 'muted' }, `Creates a new note inside "${parent}/…" so the subfolder appears in the tree.`),
+        h('label', { class: 'field' }, h('span', null, 'Subfolder name'), input),
+        err,
+      ],
+      actions: [{ label: 'Cancel', value: null }, { label: 'Create subfolder', submit: true, className: 'btn-primary' }],
+      onSubmit: () => {
+        const joined = folders.joinPath(parent, input.value);
+        if (!joined.ok) {
+          err.textContent = joined.reason === 'invalid' ? FOLDER_SEG_MSG : folderReasonMsg(joined.reason);
+          input.focus();
+          return undefined;
+        }
+        const cap = folders.canAddFolder(S.notes, joined.path);
+        if (!cap.ok) {
+          err.textContent = folderReasonMsg(cap.reason);
+          input.focus();
+          return undefined;
+        }
+        return joined.path;
+      },
+    });
+    if (!path || appLocked()) return;
+    if (!folders.canAddFolder(S.notes, path).ok) { toast(FOLDER_LIMIT_MSG, 'error'); return; }
+    if (addNote('', 0, path)) toast(`Created note in ${path}.`);
   }
 
   function removeFromFolder() {
@@ -3236,24 +3479,159 @@
     if (setNoteFolder(note, '')) toast(`Removed from ${old}.`);
   }
 
-  async function renameFolder() {
-    const note = active();
-    if (!note || !note.folder) return;
-    const old = note.folder;
-    const name = await folderNameDialog({ title: 'Rename folder', label: 'Folder name', initial: old, submit: 'Rename', checkLimit: false });
-    if (!name || name === old) return;
-    const merging = S.notes.some((n) => n.folder === name);
-    if (merging && !(await confirmDialog(`Merge into "${name}"?`, `Every note in "${old}" moves into "${name}".`, 'Merge folders'))) return;
-    const wasClosed = S.settings.collapsedFolders.includes(old);
-    for (const n of S.notes) if (n.folder === old) n.folder = name;
-    if (wasClosed && !merging) S.settings.collapsedFolders = [...S.settings.collapsedFolders, name];
+  function applyFolderPlan(plan) {
+    const byId = new Map(plan.updates.map((u) => [u.id, u.folder]));
+    for (const n of S.notes) {
+      if (byId.has(n.id)) n.folder = byId.get(n.id);
+    }
+    S.settings.collapsedFolders = plan.collapsed;
+    const open = active();
+    if (open && byId.has(open.id)) expandFolder(open.folder);
     pruneCollapsed();
     persistNow();
     renderList();
-    toast(`Renamed to ${name}.`);
   }
 
-  // Drag a note row onto a folder header (or onto the loose notes) to move it. The id lives here, never in dataTransfer text.
+  async function renameFolder() {
+    const list = folders.folderList(S.notes);
+    if (!list.length) return;
+    const note = active();
+    const initialFolder = note && note.folder && list.some((f) => f.name === note.folder) ? note.folder : list[0].name;
+    const picker = h('select', { id: 'folder-rename-pick' }, list.map((f) => h('option', { value: f.name }, f.name)));
+    picker.value = initialFolder;
+    const input = h('input', {
+      type: 'text', id: 'folder-rename-name', maxlength: store.LIMITS.folderName,
+      autocomplete: 'off', value: folders.leafName(initialFolder),
+    });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    picker.addEventListener('change', () => {
+      input.value = folders.leafName(picker.value);
+      err.textContent = '';
+    });
+    input.addEventListener('focus', () => input.select(), { once: true });
+    const picked = await showDialog({
+      title: 'Rename folder',
+      sensitive: true,
+      initialFocus: '#folder-rename-name',
+      body: [
+        h('label', { class: 'field' }, h('span', null, 'Folder'), picker),
+        h('label', { class: 'field' }, h('span', null, 'New name'), input),
+        h('p', { class: 'muted' }, 'Subfolders and notes inside this folder follow it.'),
+        err,
+      ],
+      actions: [{ label: 'Cancel', value: null }, { label: 'Rename', submit: true, className: 'btn-primary' }],
+      onSubmit: () => {
+        const plan = folders.planRename(S.notes, S.settings.collapsedFolders, picker.value, input.value);
+        if (!plan.ok) {
+          err.textContent = plan.reason === 'invalid' ? FOLDER_SEG_MSG : folderReasonMsg(plan.reason);
+          input.focus();
+          return undefined;
+        }
+        return { fromPath: picker.value, newName: folders.cleanSegment(input.value) };
+      },
+    });
+    if (!picked || appLocked()) return;
+    let plan = folders.planRename(S.notes, S.settings.collapsedFolders, picked.fromPath, picked.newName);
+    if (!plan.ok || plan.unchanged) {
+      if (!plan.ok) toast(plan.reason === 'invalid' ? FOLDER_SEG_MSG : folderReasonMsg(plan.reason), 'error');
+      return;
+    }
+    if (plan.merging) {
+      const ok = await confirmDialog(
+        `Merge into "${plan.targetPath}"?`,
+        `Every note and subfolder in "${plan.fromPath}" moves into "${plan.targetPath}".`,
+        'Merge folders',
+        false,
+        { sensitive: true },
+      );
+      if (!ok || appLocked()) return;
+      plan = folders.planRename(S.notes, S.settings.collapsedFolders, picked.fromPath, picked.newName);
+      if (!plan.ok || plan.unchanged) return;
+    }
+    applyFolderPlan(plan);
+    toast(plan.merging ? `Merged into ${plan.targetPath}.` : `Renamed to ${plan.targetPath}.`);
+  }
+
+  async function moveFolder() {
+    const list = folders.folderList(S.notes);
+    if (!list.length) return;
+    const note = active();
+    const initialFolder = note && note.folder && list.some((f) => f.name === note.folder) ? note.folder : list[0].name;
+    const picker = h('select', { id: 'folder-move-pick' }, list.map((f) => h('option', { value: f.name }, f.name)));
+    picker.value = initialFolder;
+    const dest = h('input', {
+      type: 'text', id: 'folder-move-dest', maxlength: store.LIMITS.folderPath,
+      autocomplete: 'off', placeholder: 'Leave empty for top level', value: folders.parentOf(initialFolder),
+    });
+    const choicesBox = h('div', { class: 'folder-choices', role: 'group', 'aria-label': 'Destination folders' });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+
+    const refreshChoices = () => {
+      const src = picker.value;
+      const topBtn = h('button', { type: 'button', class: 'chip' }, 'Top level');
+      topBtn.addEventListener('click', () => { dest.value = ''; err.textContent = ''; dest.focus(); });
+      const items = [topBtn];
+      for (const f of list) {
+        if (folders.isUnder(f.name, src)) continue;
+        const b = h('button', { type: 'button', class: 'chip' }, f.name);
+        b.addEventListener('click', () => { dest.value = f.name; err.textContent = ''; dest.focus(); });
+        items.push(b);
+      }
+      choicesBox.replaceChildren(...items);
+    };
+    refreshChoices();
+    picker.addEventListener('change', () => {
+      dest.value = folders.parentOf(picker.value);
+      err.textContent = '';
+      refreshChoices();
+    });
+    dest.addEventListener('focus', () => dest.select(), { once: true });
+
+    const picked = await showDialog({
+      title: 'Move folder',
+      sensitive: true,
+      initialFocus: '#folder-move-dest',
+      body: [
+        h('label', { class: 'field' }, h('span', null, 'Folder to move'), picker),
+        h('label', { class: 'field' }, h('span', null, 'Move into (empty for top level)'), dest),
+        choicesBox,
+        err,
+      ],
+      actions: [{ label: 'Cancel', value: null }, { label: 'Move folder', submit: true, className: 'btn-primary' }],
+      onSubmit: () => {
+        const plan = folders.planMove(S.notes, S.settings.collapsedFolders, picker.value, dest.value);
+        if (!plan.ok) {
+          err.textContent = folderReasonMsg(plan.reason);
+          dest.focus();
+          return undefined;
+        }
+        return { fromPath: picker.value, dest: dest.value };
+      },
+    });
+    if (!picked || appLocked()) return;
+    let plan = folders.planMove(S.notes, S.settings.collapsedFolders, picked.fromPath, picked.dest);
+    if (!plan.ok || plan.unchanged) {
+      if (!plan.ok) toast(folderReasonMsg(plan.reason), 'error');
+      return;
+    }
+    if (plan.merging) {
+      const ok = await confirmDialog(
+        `Merge into "${plan.targetPath}"?`,
+        `Every note and subfolder in "${plan.fromPath}" moves into "${plan.targetPath}".`,
+        'Merge folders',
+        false,
+        { sensitive: true },
+      );
+      if (!ok || appLocked()) return;
+      plan = folders.planMove(S.notes, S.settings.collapsedFolders, picked.fromPath, picked.dest);
+      if (!plan.ok || plan.unchanged) return;
+    }
+    applyFolderPlan(plan);
+    toast(plan.merging ? `Merged into ${plan.targetPath}.` : `Moved to ${plan.targetPath}.`);
+  }
+
+  // Drag a note row onto a folder row (or below the tree) to move it. Folders themselves are not dragged.
+  // The id lives here, never in dataTransfer text.
   let dragId = null;
 
   function clearDropMarks() {
@@ -3261,16 +3639,29 @@
     for (const el of els.noteList.querySelectorAll('.drop-target')) el.classList.remove('drop-target');
   }
 
-  function dropGroup(e) {
-    const li = e.target instanceof Element ? e.target.closest('li[data-group]') : null;
-    return li && els.noteList.contains(li) ? li : null;
+  function dropTarget(e) {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t || !els.noteList.contains(t)) return { group: '', markEl: null };
+    const head = t.closest('.folder-head');
+    if (head && els.noteList.contains(head)) return { group: head.dataset.folder || '', markEl: head };
+    const row = t.closest('.note-row');
+    if (row && els.noteList.contains(row)) {
+      const g = row.dataset.group || '';
+      return { group: g, markEl: g ? row : null };
+    }
+    const fli = t.closest('.folder-li');
+    if (fli && els.noteList.contains(fli)) {
+      const hEl = fli.querySelector(':scope > .folder-head');
+      return { group: fli.dataset.folder || '', markEl: hEl || null };
+    }
+    return { group: '', markEl: null };
   }
 
   function wireFolderDrag() {
     const list = els.noteList;
     list.addEventListener('dragstart', (e) => {
       const row = e.target instanceof Element ? e.target.closest('.note-row') : null;
-      if (!row || isFlatList() || !e.dataTransfer) { dragId = null; return; }
+      if (!row || !list.contains(row) || isFlatList() || !e.dataTransfer) { dragId = null; return; }
       dragId = row.dataset.id;
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('application/x-cyberpad-note', '1'); // a marker only (some browsers need data to start a drag)
@@ -3280,8 +3671,8 @@
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
       clearDropMarks();
-      const li = dropGroup(e);
-      if (li && li.dataset.group) li.classList.add('drop-target');
+      const target = dropTarget(e);
+      if (target.group && target.markEl) target.markEl.classList.add('drop-target');
       else list.classList.add('drop-loose');
     });
     list.addEventListener('dragleave', (e) => { if (!e.relatedTarget || !list.contains(e.relatedTarget)) clearDropMarks(); });
@@ -3292,12 +3683,11 @@
       dragId = null;
       clearDropMarks();
       if (isFlatList()) return;
-      const li = dropGroup(e);
-      const group = li ? li.dataset.group : '';
+      const { group } = dropTarget(e);
       const note = noteById(id);
       if (!note) return;
-      // Only an existing folder or no folder is a target, so no name is typed or created here.
-      if (group && !store.folderList(S.notes).some((f) => f.name === group)) return;
+      // Only an existing folder (any level) or top level is a target, so no path is created here.
+      if (group && !folders.allFolderPaths(S.notes).has(group)) return;
       const old = note.folder;
       if (setNoteFolder(note, group)) toast(group ? `Moved to ${group}.` : `Removed from ${old}.`);
     });
@@ -4420,8 +4810,8 @@
       if (platform.isDesktop) forgetFileState(note.id);
       notes.push('Its file is now linked to another note.');
     }
-    // The 101st distinct folder is not allowed: the note returns with no folder.
-    if (note.folder && !S.notes.some((n) => n.folder === note.folder) && store.folderList(S.notes).length >= store.LIMITS.folders) {
+    // Past LIMITS.folders (counting every level) is not allowed: the note returns with no folder.
+    if (note.folder && !folders.canAddFolder(S.notes, note.folder).ok) {
       note.folder = '';
       notes.push(`It is back without its folder, because you already have ${store.LIMITS.folders} folders.`);
     }
@@ -4438,8 +4828,11 @@
     renderTags();
     persistNow();
     if (fromList) {
-      const row = [...els.noteList.querySelectorAll('.note-item')].find((b) => b.dataset.id === note.id);
-      if (row) row.focus();
+      if (!isFlatList()) focusTreeKey({ kind: 'note', id: note.id });
+      else {
+        const row = [...els.noteList.querySelectorAll('.note-item')].find((b) => b.dataset.id === note.id);
+        if (row) row.focus();
+      }
     }
     if (notes.length) toast(`Note restored. ${notes.join(' ')}`);
     return true;
@@ -4513,10 +4906,18 @@
     p.timer = setTimeout(finalizePendingDelete, UNDO_MS);
     if (!binned) warnNotWritten();
     if (fromList) { // focus moves to the neighbouring row: the next one, else the previous one, else New note
-      const rows = [...els.noteList.querySelectorAll('.note-item')];
-      const pick = [rowIds[at + 1], rowIds[at - 1]].filter((id) => id && id !== note.id)
-        .map((id) => rows.find((b) => b.dataset.id === id)).find(Boolean);
-      (pick || els.btnNew).focus();
+      if (!isFlatList()) {
+        const nextId = [rowIds[at + 1], rowIds[at - 1]].find((id) => id && id !== note.id && treeRows.some((r) => r.kind === 'note' && r.id === id));
+        if (nextId) focusTreeKey({ kind: 'note', id: nextId });
+        else if (note.folder && focusTreeKey({ kind: 'folder', path: note.folder })) { /* parent kept focus */ }
+        else if (treeRows.length) setRovingFocus(treeRows[0], { focus: true });
+        else els.btnNew.focus();
+      } else {
+        const rows = [...els.noteList.querySelectorAll('.note-item')];
+        const pick = [rowIds[at + 1], rowIds[at - 1]].filter((id) => id && id !== note.id)
+          .map((id) => rows.find((b) => b.dataset.id === id)).find(Boolean);
+        (pick || els.btnNew).focus();
+      }
     }
   }
 
@@ -4594,8 +4995,8 @@
     }
     if (noteById(note.id)) note.id = store.newId(); // a note with this id came in meanwhile (an import)
     const said = [];
-    // The 101st distinct folder is not allowed: the note returns with no folder.
-    if (note.folder && !S.notes.some((n) => n.folder === note.folder) && store.folderList(S.notes).length >= store.LIMITS.folders) {
+    // Past LIMITS.folders (counting every level) is not allowed: the note returns with no folder.
+    if (note.folder && !folders.canAddFolder(S.notes, note.folder).ok) {
       note.folder = '';
       said.push(`It is back without its folder, because you already have ${store.LIMITS.folders} folders.`);
     }
@@ -5814,9 +6215,11 @@
       C('Note', 'Go to heading', () => setTimeout(() => openPalette('@'), 0), '@', editable && !isScript(note)),
       C('Note', 'Script mode: choose a language…', chooseLanguage, null, editable),
       C('Note', 'Back to a Markdown note', () => setNoteLang(active(), '', true), null, editable && isScript(note)),
-      C('Note', 'Move to folder…', moveToFolder, null, !!note),
-      C('Note', 'Remove from folder', removeFromFolder, null, !!(note && note.folder)),
-      C('Note', 'Rename folder…', renameFolder, null, !!(note && note.folder)),
+      C('Note', 'Move to folder…', () => moveToFolder(), null, !!note),
+      C('Note', 'New subfolder here…', () => newSubfolderHere(), null, !!(note && note.folder) && folders.depthOf(note.folder) < store.LIMITS.folderDepth),
+      C('Note', 'Rename folder…', () => renameFolder(), null, folders.allFolderPaths(S.notes).size > 0),
+      C('Note', 'Move folder…', () => moveFolder(), null, folders.allFolderPaths(S.notes).size > 0),
+      C('Note', 'Remove from folder', () => removeFromFolder(), null, !!(note && note.folder)),
       C('Note', 'Undo delete', () => undoDelete(), null, !!S.pendingDelete),
       C('Note', 'Delete note', () => deleteNote(), null, !!note),
       C('Note', S.trash.length ? `Open the bin… (${S.trash.length})` : 'Open the bin…', () => openBin(), null, S.trash.length > 0),
@@ -6661,7 +7064,12 @@
 
   async function newChallengeDialog() {
     const open = active();
-    const event = h('input', { type: 'text', id: 'ctf-event', maxlength: store.LIMITS.folderName, autocomplete: 'off', value: open ? open.folder : '' });
+    const list = folders.folderList(S.notes);
+    const event = h('input', {
+      type: 'text', id: 'ctf-event', maxlength: store.LIMITS.folderPath,
+      autocomplete: 'off', placeholder: 'e.g. ExampleCTF/Web', value: open ? open.folder : '',
+    });
+    const choices = folderChips(list, (path) => { event.value = path; err.textContent = ''; event.focus(); });
     const name = h('input', { type: 'text', id: 'ctf-name', maxlength: 120, autocomplete: 'off' });
     const category = h('select', { id: 'ctf-category' }, ctf.CATEGORIES.map((c) => h('option', { value: c }, c)));
     const points = h('input', { type: 'number', id: 'ctf-points', autocomplete: 'off', value: '100' });
@@ -6673,9 +7081,11 @@
     const err = h('p', { class: 'form-error', role: 'alert' });
     const pending = showDialog({
       title: 'New CTF challenge',
+      sensitive: true,
       initialFocus: '#ctf-event',
       body: [
-        h('label', { class: 'field' }, h('span', null, 'Event'), event),
+        h('label', { class: 'field' }, h('span', null, 'Event (folder path)'), event),
+        choices,
         h('label', { class: 'field' }, h('span', null, 'Challenge name'), name),
         h('label', { class: 'field' }, h('span', null, 'Category'), category),
         h('label', { class: 'field' }, h('span', null, 'Points'), points),
@@ -6683,10 +7093,10 @@
       ],
       actions: [{ label: 'Cancel', value: null }, { label: 'Create challenge', submit: true, className: 'btn-primary' }],
       onSubmit: () => {
-        const folder = store.cleanFolder(event.value);
-        const folders = store.folderList(S.notes);
-        if (!folder) { err.textContent = FOLDER_NAME_MSG; event.focus(); return undefined; }
-        if (!folders.some((f) => f.name === folder) && folders.length >= store.LIMITS.folders) { err.textContent = FOLDER_LIMIT_MSG; event.focus(); return undefined; }
+        const folder = folders.cleanPath(event.value);
+        if (!folder) { err.textContent = FOLDER_PATH_MSG; event.focus(); return undefined; }
+        const cap = folders.canAddFolder(S.notes, folder);
+        if (!cap.ok) { err.textContent = folderReasonMsg(cap.reason); event.focus(); return undefined; }
         const title = name.value.trim();
         if (!title) { err.textContent = 'Enter a challenge name.'; name.focus(); return undefined; }
         const raw = points.value.trim();
@@ -6699,7 +7109,7 @@
     // The page checks the numbers itself and shows its own messages; the browser's built-in bubble would replace them.
     if (points.form) points.form.noValidate = true;
     const res = await pending;
-    if (!res) return;
+    if (!res || appLocked()) return;
     const created = addNote(ctf.challengeTemplate({ name: res.title, event: res.folder, category: res.cat, points: res.pts }), undefined, res.folder);
     if (created) toast(`Challenge note created in ${res.folder}.`);
   }
@@ -6711,7 +7121,7 @@
     if (!open || !open.folder) return;
     const folder = open.folder;
     // An encrypted note, locked or not, is passed as a bare marker: its title, text and language are never read.
-    const inFolder = sortedNotes().filter((n) => n.folder === folder);
+    const inFolder = sortedNotes().filter((n) => folders.matchesFolder(n.folder, folder, true));
     // The images the copied text shows come along, from the plain notes only (an encrypted note is never read
     // here), each from the note whose text mentions it (reportPlan).
     const plan = reportPlan(inFolder.filter((n) => !n.cipher));
@@ -6735,11 +7145,11 @@
   const PENTEST_CHANGED_MSG = 'The notes changed while the dialog was open. Nothing was created. Build the report again.';
 
   /**
-   * The Markdown notes of a folder, in list order, as pentest.buildReport takes them. A locked encrypted note is a
-   * bare marker: its title and text are never read. Script notes are not sources.
+   * The Markdown notes of a folder (and optionally its subfolders), in list order, as pentest.buildReport takes them.
+   * A locked encrypted note is a bare marker: its title and text are never read. Script notes are not sources.
    */
-  function pentestSources(folder, plan = null) {
-    return sortedNotes().filter((n) => n.folder === folder && !isScript(n)).map((n) => {
+  function pentestSources(folder, plan = null, includeSubfolders = true) {
+    return sortedNotes().filter((n) => folders.matchesFolder(n.folder, folder, includeSubfolders) && !isScript(n)).map((n) => {
       if (isLocked(n)) return { locked: true };
       const body = plan ? plan.body(n) : bodyOf(n); // with a plan: the text with the image ids the report uses
       if (typeof body !== 'string') return { locked: true }; // unlocked but without its text: treated as locked
@@ -6748,8 +7158,8 @@
   }
 
   /** Numbers only: the report text built for counting never leaves this function. */
-  function pentestCounts(folder, lang) {
-    const rep = pentest.buildReport({ details: { engagement: 'Preview' }, lang, now: new Date(), notes: pentestSources(folder) });
+  function pentestCounts(folder, lang, includeSubfolders = true) {
+    const rep = pentest.buildReport({ details: { engagement: 'Preview' }, lang, now: new Date(), notes: pentestSources(folder, null, includeSubfolders) });
     return { findings: rep.findings, notes: rep.notes, locked: rep.skippedLocked, leftOut: rep.leftOut, notRead: rep.notRead, fromEncrypted: rep.fromEncrypted, failed: !!rep.error };
   }
 
@@ -6773,22 +7183,41 @@
       toast(`You have reached ${store.LIMITS.notes} notes. Delete some to make room.`, 'error');
       return;
     }
-    // Ids only: the encrypted notes of the folder that are unlocked now. If one locks before the report is built, nothing is created.
-    const watched = S.notes.filter((n) => n.folder === folder && !isScript(n) && n.cipher && !isLocked(n)).map((n) => n.id);
-    const lockedSince = () => watched.some((id) => isLocked(noteById(id)));
+    // Ids and folders only: the encrypted notes of the folder and its subfolders that are unlocked now.
+    const watched = S.notes
+      .filter((n) => folders.matchesFolder(n.folder, folder, true) && !isScript(n) && n.cipher && !isLocked(n))
+      .map((n) => ({ id: n.id, folder: n.folder }));
+    const lockedSince = (inc = true) => watched.some((w) => folders.matchesFolder(w.folder, folder, inc) && isLocked(noteById(w.id)));
     const startLang = pentest.LANGS.includes(S.settings.reportLanguage) ? S.settings.reportLanguage : 'en';
-    const counts = pentestCounts(folder, startLang);
-    const forced = counts.fromEncrypted;
+    let counts = pentestCounts(folder, startLang, true);
+    let forced = counts.fromEncrypted;
 
+    const infoText = (c) => {
+      let s;
+      if (c.failed) s = 'The findings could not be counted.';
+      else if (!c.findings) s = 'No findings in this folder. Write one with /finding in a Markdown note first.';
+      else s = `${plural(c.findings, 'finding')} in ${plural(c.notes, 'note')}.`;
+      if (c.locked > 0) s += ` ${plural(c.locked, 'locked note')} will be left out.`;
+      if (c.leftOut > 0) s += ` ${plural(c.leftOut, 'finding')} will not fit in the report.`;
+      if (c.notRead > 0) s += ` ${plural(c.notRead, 'note')} will not be read: the folder holds too much text for one report.`;
+      return s;
+    };
+
+    const suggestedEngagement = folder.length <= pentest.LIMITS.text ? folder : folders.leafName(folder);
     const client = h('input', { type: 'text', id: 'pt-client', maxlength: pentest.LIMITS.text, autocomplete: 'off' });
-    const engagement = h('input', { type: 'text', id: 'pt-engagement', maxlength: pentest.LIMITS.text, autocomplete: 'off', value: folder });
+    const engagement = h('input', { type: 'text', id: 'pt-engagement', maxlength: pentest.LIMITS.text, autocomplete: 'off', value: suggestedEngagement });
     const tester = h('input', { type: 'text', id: 'pt-tester', maxlength: pentest.LIMITS.text, autocomplete: 'off' });
     const from = h('input', { type: 'date', id: 'pt-from', autocomplete: 'off' });
     const to = h('input', { type: 'date', id: 'pt-to', autocomplete: 'off' });
     const scope = h('textarea', { id: 'pt-scope', maxlength: pentest.LIMITS.scope, autocomplete: 'off' });
     const lang = h('select', { id: 'pt-lang' }, [['en', 'English'], ['it', 'Italian']].map(([value, label]) => h('option', { value }, label)));
     lang.value = startLang;
+    const includeSubs = h('input', { type: 'checkbox', id: 'pt-subfolders', checked: true });
     const encrypt = h('input', { type: 'checkbox', id: 'pt-encrypt', checked: forced, disabled: forced });
+    const encryptText = h('span', null, forced
+      ? 'Encrypt the report (always on: it holds findings from encrypted notes)'
+      : 'Encrypt the report');
+    const infoEl = h('p', { role: 'status' }, infoText(counts));
     const err = h('p', { class: 'form-error', role: 'alert' });
     const labels = {
       client: h('label', { class: 'field' }, h('span', null, 'Client (optional)'), client),
@@ -6809,24 +7238,32 @@
       return undefined;
     };
 
-    let info;
-    if (counts.failed) info = 'The findings could not be counted.';
-    else if (!counts.findings) info = 'No findings in this folder. Write one with /finding in a Markdown note first.';
-    else info = `${plural(counts.findings, 'finding')} in ${plural(counts.notes, 'note')}.`;
-    if (counts.locked > 0) info += ` ${plural(counts.locked, 'locked note')} will be left out.`;
-    if (counts.leftOut > 0) info += ` ${plural(counts.leftOut, 'finding')} will not fit in the report.`;
-    if (counts.notRead > 0) info += ` ${plural(counts.notRead, 'note')} will not be read: the folder holds too much text for one report.`;
+    let userEncrypt = false;
+    encrypt.addEventListener('change', () => { if (!forced) userEncrypt = encrypt.checked === true; });
+    const refreshScope = () => {
+      counts = pentestCounts(folder, lang.value, includeSubs.checked === true);
+      forced = counts.fromEncrypted;
+      infoEl.textContent = infoText(counts);
+      encrypt.disabled = forced;
+      encrypt.checked = forced || userEncrypt;
+      encryptText.textContent = forced
+        ? 'Encrypt the report (always on: it holds findings from encrypted notes)'
+        : 'Encrypt the report';
+      const create = engagement.form ? engagement.form.querySelector('button[type="submit"]') : null;
+      if (create) create.disabled = !counts.findings;
+      if (counts.findings && err.textContent === 'There are no findings to put in a report.') err.textContent = '';
+    };
+    includeSubs.addEventListener('change', refreshScope);
 
     const pending = showDialog({
       title: 'Build pentest report',
       sensitive: true, // it counts findings of unlocked encrypted notes and holds client details: any lock closes and empties it
       initialFocus: '#pt-client',
       body: [
-        h('p', { role: 'status' }, info),
+        infoEl,
+        h('label', { class: 'check' }, includeSubs, 'Include subfolders'),
         labels.client, labels.engagement, labels.tester, labels.from, labels.to, labels.scope, labels.lang,
-        h('label', { class: 'check' }, encrypt, forced
-          ? 'Encrypt the report (always on: it holds findings from encrypted notes)'
-          : 'Encrypt the report'),
+        h('label', { class: 'check' }, encrypt, encryptText),
         err,
       ],
       actions: [{ label: 'Cancel', value: null }, { label: 'Create report', submit: true, className: 'btn-primary' }],
@@ -6840,7 +7277,7 @@
           from: from.value, to: to.value, scope: scope.value, lang: lang.value,
         });
         if (!res.ok) return refuse(res.field, res.message);
-        return { details: res.details, encrypt: forced || encrypt.checked === true };
+        return { details: res.details, encrypt: forced || encrypt.checked === true, includeSubfolders: includeSubs.checked === true };
       },
     });
     // The page checks the fields itself and shows its own messages; the browser's built-in bubble would replace them.
@@ -6851,17 +7288,17 @@
     }
     const res = await pending;
     if (!res) {
-      if (lockedSince()) toast(PENTEST_LOCKED_MSG, 'error');
+      if (lockedSince(includeSubs.checked === true)) toast(PENTEST_LOCKED_MSG, 'error');
       return;
     }
-    if (lockedSince()) { toast(PENTEST_LOCKED_MSG, 'error'); return; }
+    if (lockedSince(res.includeSubfolders)) { toast(PENTEST_LOCKED_MSG, 'error'); return; }
     // Only the language is remembered. Client, tester and scope stay in local variables until they are in the report.
     if (S.settings.reportLanguage !== res.details.lang) {
       S.settings.reportLanguage = res.details.lang;
       saveSettings();
     }
-    const build = (plan) => pentest.buildReport({ details: res.details, lang: res.details.lang, now: new Date(), notes: pentestSources(folder, plan) });
-    const folderNotes = () => S.notes.filter((n) => n.folder === folder && !isScript(n));
+    const build = (plan) => pentest.buildReport({ details: res.details, lang: res.details.lang, now: new Date(), notes: pentestSources(folder, plan, res.includeSubfolders) });
+    const folderNotes = () => S.notes.filter((n) => folders.matchesFolder(n.folder, folder, res.includeSubfolders) && !isScript(n));
 
     if (!res.encrypt) {
       // A plain report takes images from plain notes only: nothing of an encrypted note reaches it, text or picture.
@@ -6893,7 +7330,7 @@
       sensitive: true, // any lock closes it: the notes it would read are locking
       plain: () => {
         if (over) return null;
-        if (lockedSince()) { stale = true; return null; }
+        if (lockedSince(res.includeSubfolders)) { stale = true; return null; }
         // The report is encrypted, so it may take images from the unlocked encrypted notes as well as the plain ones.
         const plan = reportPlan(folderNotes().filter((n) => !isLocked(n)));
         const rep = build(plan);
@@ -6911,7 +7348,7 @@
     over = true;
     const imagesLeft = picks.left;
     picks = { kept: [], left: 0 };
-    if (stale || (!ok && lockedSince())) { sealed = null; toast(PENTEST_LOCKED_MSG, 'error'); return; }
+    if (stale || (!ok && lockedSince(res.includeSubfolders))) { sealed = null; toast(PENTEST_LOCKED_MSG, 'error'); return; }
     if (failed) { toast(failed, 'error'); return; }
     if (changed) { toast(PENTEST_CHANGED_MSG, 'error'); return; }
     if (!ok || !sealed || !made) { sealed = null; return; }
@@ -9655,13 +10092,20 @@
       if (b) openNote(b.dataset.open);
     });
 
+    els.noteList.addEventListener('focusin', (e) => {
+      if (isFlatList() || !treeRows.length) return;
+      const item = e.target instanceof Element ? e.target.closest('[role="treeitem"]') : null;
+      if (!item || !els.noteList.contains(item)) return;
+      const row = treeRows.find((r) => r.el === item);
+      if (row) setRovingFocus(row, { focus: false });
+    });
     els.noteList.addEventListener('click', (e) => {
       const t = e.target instanceof Element ? e.target : null;
       if (!t) return;
       const del = t.closest('.note-del');
       if (del) { const n = noteById(del.dataset.id); if (n) deleteNote(n); return; }
       const head = t.closest('.folder-head');
-      if (head) { toggleFolder(head.dataset.folder); return; }
+      if (head) { toggleFolder(head.dataset.folder, { focus: true }); return; }
       const b = t.closest('.note-item');
       if (b) openNote(b.dataset.id);
     });
@@ -9671,7 +10115,23 @@
         undoDelete(undefined, { fromList: true });
         return;
       }
-      if (e.key !== 'Delete' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (!isFlatList() && treeRows.length) {
+        const item = e.target instanceof Element ? e.target.closest('[role="treeitem"]') : null;
+        if (!item || !els.noteList.contains(item)) return;
+        const idx = treeRows.findIndex((r) => r.el === item);
+        const act = folders.treeKeyAction(treeRows, idx, e.key);
+        if (!act) return;
+        e.preventDefault();
+        if (act.type === 'focus') setRovingFocus(treeRows[act.index], { focus: true });
+        else if (act.type === 'expand') setFolderOpen(act.path, true, { focus: true });
+        else if (act.type === 'collapse') setFolderOpen(act.path, false, { focus: true });
+        else if (act.type === 'toggle') toggleFolder(act.path, { focus: true });
+        else if (act.type === 'open') openNote(act.id);
+        else if (act.type === 'delete') { const n = noteById(act.id); if (n) deleteNote(n); }
+        return;
+      }
+      if (e.key !== 'Delete') return;
       const b = e.target instanceof Element ? e.target.closest('.note-item') : null;
       const n = b ? noteById(b.dataset.id) : null;
       if (n) { e.preventDefault(); deleteNote(n); }

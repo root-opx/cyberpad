@@ -6,15 +6,15 @@
 (function (root, factory) {
   'use strict';
   const deps = typeof module === 'object' && module.exports
-    ? { images: require('./images.js'), templates: require('./templates.js'), theme: require('./theme.js') }
-    : { images: root.NP.images, templates: root.NP.templates, theme: root.NP.theme };
+    ? { images: require('./images.js'), templates: require('./templates.js'), theme: require('./theme.js'), folders: require('./folders.js') }
+    : { images: root.NP.images, templates: root.NP.templates, theme: root.NP.theme, folders: root.NP.folders };
   const mod = factory(deps);
   if (typeof module === 'object' && module.exports) module.exports = mod;
   else (root.NP = root.NP || {}).store = mod;
 })(typeof self !== 'undefined' ? self : this, function (deps) {
   'use strict';
 
-  const { images, templates: tpl, theme: themeCore } = deps;
+  const { images, templates: tpl, theme: themeCore, folders } = deps;
 
   const STORAGE_KEY = 'cyberpad.v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['neonpad.v1']); // migrated on first load
@@ -29,8 +29,10 @@
     historyIntervalMs: 60000,
     importBytes: 2 * 1024 * 1024,
     backupBytes: 50 * 1024 * 1024,
-    folderName: 40,
-    folders: 100,
+    folderName: folders.LIMITS.segment,
+    folderDepth: folders.LIMITS.depth,
+    folderPath: folders.LIMITS.path,
+    folders: folders.LIMITS.folders,
     vaultChars: 64 * 1024 * 1024, // the stored text of a vault envelope (the desktop's own limit for notes.json)
     trash: 200,                             // notes in the bin
     trashMs: 30 * 24 * 60 * 60 * 1000,      // how long a note stays in the bin, at least
@@ -218,10 +220,6 @@
   // eslint-disable-next-line no-control-regex
   const BAD_FILE_NAME_RE = /[\u0000-\u001f\u007f/\\]/;
 
-  // eslint-disable-next-line no-control-regex
-  const BAD_FOLDER_RE = /[\p{Cc}/\\]/u; // every control character, C0 and C1
-  const BLANK_LOOKING_RE = /[ㅤᅟᅠﾠ⠀]/g; // draw nothing, but are letters or symbols
-
   class StoreError extends Error {}
 
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -265,13 +263,9 @@
     return { linkId: f.linkId, name: f.name, format: f.format };
   }
 
-  /** A folder name: trimmed, inner whitespace collapsed to one space; '' when anything is wrong with it. */
+  /** A folder path (1 to 5 segments joined by '/'): each segment trimmed and tidied; '' when anything is wrong. */
   function cleanFolder(value) {
-    if (typeof value !== 'string' || value.length > LIMITS.folderName * 8 || BAD_FOLDER_RE.test(value)) return '';
-    const name = value.trim().replace(/\s+/g, ' ');
-    if (name.length > LIMITS.folderName) return '';
-    if (/\p{Cf}/u.test(name)) return ''; // zero-width and direction-control characters can disguise a name
-    return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name.replace(BLANK_LOOKING_RE, '')) ? name : ''; // a name of invisible characters is no name
+    return folders.cleanPath(value);
   }
 
   /** A language id from LANGS, else ''. Allow-list lookup: '__proto__' and the like never match. */
@@ -353,7 +347,7 @@
       updated,
       history: cipher ? [] : validateHistory(n.history),
       file: validateFile(n.file, cipher !== null),
-      folder: cleanFolder(n.folder),
+      folder: folders.isValidPath(n.folder) ? n.folder : '',
       lang: cleanLang(n.lang),
     };
     if (imgs.length) note.images = imgs; // a note without images has no such field, as before images existed
@@ -367,7 +361,7 @@
     if (!Array.isArray(list)) return [];
     const seen = new Set();
     const links = new Set();
-    const folders = new Set();
+    const folderSet = new Set();
     const out = [];
     for (const raw of list.slice(0, LIMITS.notes)) {
       const n = validateNote(raw, now, stats);
@@ -378,10 +372,11 @@
         if (links.has(n.file.linkId)) n.file = null;
         else links.add(n.file.linkId);
       }
-      // At most LIMITS.folders distinct folder names; a note with a further name goes to the top level.
-      if (n.folder && !folders.has(n.folder)) {
-        if (folders.size >= LIMITS.folders) n.folder = '';
-        else folders.add(n.folder);
+      // At most LIMITS.folders distinct folders counting every level; a note that would push past the limit goes to the top level.
+      if (n.folder) {
+        const added = folders.ancestors(n.folder).filter((p) => !folderSet.has(p));
+        if (folderSet.size + added.length > LIMITS.folders) n.folder = '';
+        else for (const p of added) folderSet.add(p);
       }
       out.push(n);
     }
@@ -611,7 +606,7 @@
     if (!Array.isArray(v)) return [];
     const out = new Set();
     for (const x of v.slice(0, LIMITS.folders * 4)) {
-      if (typeof x === 'string' && cleanFolder(x) === x) out.add(x);
+      if (typeof x === 'string' && folders.isValidPath(x)) out.add(x);
       if (out.size >= LIMITS.folders) break;
     }
     return [...out];
@@ -993,27 +988,27 @@
     return cipher;
   }
 
-  /** The folders in use with their note counts: sorted by name (case-insensitive), ties by plain order. */
+  /** The folders in use (all levels) with note counts including subfolders: sorted segment-by-segment, ignoring case. */
   function folderList(notes) {
-    const counts = new Map();
-    for (const n of notes) {
-      if (n && typeof n.folder === 'string' && n.folder) counts.set(n.folder, (counts.get(n.folder) || 0) + 1);
-    }
-    return [...counts].map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return folders.folderList(notes);
   }
 
   /** Merge imported notes, giving fresh ids to any that collide. */
   function mergeNotes(existing, incoming) {
     const ids = new Set(existing.map((n) => n.id));
     const room = Math.max(0, LIMITS.notes - existing.length);
-    // Folders in use, existing notes first: an imported note may not bring the total past LIMITS.folders.
-    const folders = new Set(existing.map((n) => n.folder).filter(Boolean));
+    // Folders in use (counting every level), existing notes first: an imported note may not bring the total past LIMITS.folders.
+    const folderSet = folders.allFolderPaths(existing);
     const added = incoming.slice(0, room).map((raw) => {
       const n = { ...raw, file: null }; // an imported note is never linked to a file
-      if (n.folder && !folders.has(n.folder)) {
-        if (folders.size >= LIMITS.folders) n.folder = '';
-        else folders.add(n.folder);
+      if (n.folder) {
+        if (!folders.isValidPath(n.folder)) {
+          n.folder = '';
+        } else {
+          const extra = folders.ancestors(n.folder).filter((p) => !folderSet.has(p));
+          if (folderSet.size + extra.length > LIMITS.folders) n.folder = '';
+          else for (const p of extra) folderSet.add(p);
+        }
       }
       if (!ids.has(n.id)) { ids.add(n.id); return n; }
       const copy = { ...n, id: newId() };
