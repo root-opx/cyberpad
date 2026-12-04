@@ -13,6 +13,8 @@
   const themeCore = window.NP.theme;
   const folders = window.NP.folders;
   const nav = window.NP.nav;
+  const diff = window.NP.diff;
+  const diffview = window.NP.diffview;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -6439,6 +6441,7 @@
       C('View', refOpen() ? 'Open another note beside…' : 'Open a note beside…', () => openRefPicker(), 'Alt O', S.notes.length > 1),
       C('View', 'Swap the editor and the reference note', () => swapRef(), null, refOpen() && ref.id !== S.activeId),
       C('View', 'Close the reference note', () => closeRef({ focus: true }), null, refOpen()),
+      C('View', 'Compare two notes…', () => compareNotesDialog(), null, editable && S.notes.some((n) => n.id !== note.id && isEditable(n))),
       C('View', 'Go back to previous note', () => goBack(), 'Alt ←', navHistory.canBack(noteExists)),
       C('View', 'Go forward to next note', () => goForward(), 'Alt →', navHistory.canForward(noteExists)),
       C('View', 'Show or hide note list', toggleSidebar, 'Ctrl B'),
@@ -6542,8 +6545,9 @@
       // Choosing a note for something else (the reference pane): the same rows and the same matching, notes only,
       // without the open one. A locked note is listed as "Encrypted note", as everywhere.
       const others = noteItems(pick.run).filter((n) => n.id !== S.activeId);
-      if (!q) return others.slice(0, 60);
-      return others
+      const list = typeof pick.filter === 'function' ? others.filter((n) => pick.filter(n.id)) : others;
+      if (!q) return list.slice(0, 60);
+      return list
         .map((i) => ({ ...i, score: T.paletteScore(q, i) }))
         .filter((i) => i.score > 0)
         .sort((a, b) => b.score - a.score)
@@ -8805,36 +8809,165 @@
     if (!isEditable(note)) return;
     if (note.cipher) { toast('Version history is off for encrypted notes, so no plaintext copies are kept.'); return; }
     if (!note.history.length) { toast('No earlier versions yet. A version is kept at most once a minute while you write.'); return; }
+    const gen = M.gen;
+    const lgen = lockGen;
     const items = [...note.history].reverse();
     let selected = 0;
-    const view = h('pre', { class: 'history-view', tabindex: 0 });
-    const list = h('ul', { class: 'history-list' });
-    const select = (i) => {
-      selected = i;
-      view.textContent = items[i].body;
-      list.querySelectorAll('button').forEach((b, j) => b.setAttribute('aria-current', String(j === i)));
+
+    const restoreSelected = () => {
+      note.history = store.addSnapshot(note.history, note.body, Date.now(), true);
+      replaceRange(0, els.editor.value.length, items[selected].body, 0);
+      persistNow();
+      toast('Version restored. The text it replaced is in the history too.');
     };
-    items.forEach((snap, i) => {
-      const st = T.stats(snap.body);
-      const b = h('button', { type: 'button' }, new Date(snap.t).toLocaleString(), h('span', { class: 'meta' }, `${st.words} words, ${T.relativeTime(snap.t)}`));
-      b.addEventListener('click', () => select(i));
-      list.append(h('li', null, b));
-    });
-    select(0);
-    const res = await showDialog({
-      title: `Earlier versions of "${titleOf(note)}"`,
-      className: 'wide',
-      body: [h('div', { class: 'history' }, list, view)],
+
+    while (true) {
+      if (gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || note.cipher) return;
+      const view = h('pre', { class: 'history-view', tabindex: 0 });
+      const list = h('ul', { class: 'history-list' });
+      const select = (i) => {
+        selected = i;
+        view.textContent = items[i].body;
+        list.querySelectorAll('.history-pick').forEach((b, j) => b.setAttribute('aria-current', String(j === i)));
+      };
+      items.forEach((snap, i) => {
+        const st = T.stats(snap.body);
+        const pick = h('button', { type: 'button', class: 'history-pick' }, new Date(snap.t).toLocaleString(), h('span', { class: 'meta' }, `${st.words} words, ${T.relativeTime(snap.t)}`));
+        pick.addEventListener('click', () => select(i));
+        const cmp = h('button', { type: 'button', class: 'chip history-compare', title: 'Compare this version with the current note' }, 'Compare');
+        cmp.addEventListener('click', () => {
+          select(i);
+          const trigger = els.modal.querySelector('.history-compare-action');
+          if (trigger) trigger.click();
+        });
+        list.append(h('li', { class: 'history-item' }, pick, cmp));
+      });
+      select(selected);
+
+      const res = await showDialog({
+        title: `Earlier versions of "${titleOf(note)}"`,
+        className: 'wide',
+        sensitive: true,
+        body: [h('div', { class: 'history' }, list, view)],
+        actions: [
+          { label: 'Close', value: null },
+          { label: 'Compare', value: 'compare', className: 'btn history-compare-action' },
+          { label: 'Restore this version', value: 'restore', className: 'btn-primary' },
+        ],
+      });
+      if (gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || note.cipher) return;
+      if (res === 'restore') { restoreSelected(); return; }
+      if (res !== 'compare') return;
+
+      const snap = items[selected];
+      const currentBody = bodyOf(note);
+      if (typeof currentBody !== 'string') return;
+      const stamp = new Date(snap.t).toLocaleString();
+      const diffEl = diffview.buildDiffView(diff.diffLines(snap.body, currentBody), {
+        leftLabel: `Version from ${stamp}`,
+        rightLabel: 'Current',
+      });
+      const diffRes = await showDialog({
+        title: `Compare version of "${titleOf(note)}"`,
+        className: 'wide diff-modal',
+        sensitive: true,
+        body: [diffEl],
+        actions: [
+          { label: 'Back', value: 'back' },
+          { label: 'Close', value: null },
+          { label: 'Restore this version', value: 'restore', className: 'btn-primary' },
+        ],
+      });
+      if (gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || note.cipher) return;
+      if (diffRes === 'restore') { restoreSelected(); return; }
+      if (diffRes !== 'back') return;
+    }
+  }
+
+  /** Picks another readable (non-locked) note and opens a sensitive diff modal against the active note. */
+  function compareNotesDialog() {
+    if (appLocked()) return;
+    const note = active();
+    if (!isEditable(note) || typeof bodyOf(note) !== 'string') return;
+    const readableIds = S.notes.filter((n) => isEditable(n) && typeof bodyOf(n) === 'string').map((n) => n.id);
+    const pickable = RP.pickable(readableIds, note.id);
+    if (!pickable.length) { toast('There is no other readable note to compare with.'); return; }
+    const gen = M.gen;
+    const lgen = lockGen;
+    const leftId = note.id;
+    setTimeout(() => {
+      if (appLocked() || gen !== M.gen || lgen !== lockGen) return;
+      const cur = noteById(leftId);
+      if (!isEditable(cur) || typeof bodyOf(cur) !== 'string') return;
+      openPalette('', {
+        placeholder: 'Compare with which note?',
+        filter: (id) => {
+          const n = noteById(id);
+          return id !== leftId && isEditable(n) && typeof bodyOf(n) === 'string';
+        },
+        run: (otherId) => openNotesDiff(leftId, otherId),
+      });
+    }, 0);
+  }
+
+  async function openNotesDiff(leftId, rightId) {
+    if (appLocked() || !leftId || !rightId || leftId === rightId) return;
+    const gen = M.gen;
+    const lgen = lockGen;
+    let curLeft = leftId;
+    let curRight = rightId;
+    const host = h('div', { class: 'diff-host' });
+
+    const loadPair = () => {
+      if (appLocked() || gen !== M.gen || lgen !== lockGen) return null;
+      const lNote = noteById(curLeft);
+      const rNote = noteById(curRight);
+      if (!isEditable(lNote) || !isEditable(rNote)) return null;
+      const lBody = bodyOf(lNote);
+      const rBody = bodyOf(rNote);
+      if (typeof lBody !== 'string' || typeof rBody !== 'string') return null;
+      return { lNote, rNote, lBody, rBody };
+    };
+
+    const initial = loadPair();
+    if (!initial) return;
+
+    if (initial.lNote.cipher || initial.rNote.cipher) {
+      host.addEventListener('copy', () => { noteSensitiveCopy(true); });
+    }
+
+    const render = (focusSwap = false) => {
+      const pair = loadPair();
+      if (!pair) return;
+      const result = diff.diffLines(pair.lBody, pair.rBody);
+      const viewEl = diffview.buildDiffView(result, {
+        leftLabel: titleOf(pair.lNote),
+        rightLabel: titleOf(pair.rNote),
+        onSwap: () => {
+          const tmp = curLeft;
+          curLeft = curRight;
+          curRight = tmp;
+          render(true);
+        },
+      });
+      host.replaceChildren(viewEl);
+      if (focusSwap) {
+        const swapBtn = viewEl.querySelector('.diff-swap');
+        if (swapBtn) swapBtn.focus();
+      }
+    };
+
+    render(false);
+    await showDialog({
+      title: 'Compare notes',
+      className: 'wide diff-modal',
+      sensitive: true,
+      body: [host],
       actions: [
-        { label: 'Close', value: null },
-        { label: 'Restore this version', value: 'restore', className: 'btn-primary' },
+        { label: 'Close', value: null, className: 'btn-primary' },
       ],
     });
-    if (res !== 'restore' || active() !== note) return;
-    note.history = store.addSnapshot(note.history, note.body, Date.now(), true);
-    replaceRange(0, els.editor.value.length, items[selected].body, 0);
-    persistNow();
-    toast('Version restored. The text it replaced is in the history too.');
+    if (appLocked() || gen !== M.gen || lgen !== lockGen) return;
   }
 
   /** The version where it always shows: the status bar (a button that opens About) and the unlock screen. Not state. */
@@ -9826,6 +9959,55 @@
       : 'The note now holds the file’s version. The text it replaced is in the version history.');
   }
 
+  /** Reads the linked plain-text file on disk via the existing readFile bridge and opens a sensitive diff modal. */
+  async function viewLinkedFileDiff(id, linkId) {
+    if (!platform.isDesktop || appLocked()) return;
+    const note = noteById(id);
+    if (!linkedTo(id, linkId) || !isEditable(note) || note.cipher || note.file.format === 'cpnote') return;
+    const gen = M.gen;
+    const lgen = lockGen;
+    let res;
+    try {
+      res = await platform.readFile(linkId);
+    } catch (err) {
+      console.error('file read failed', errName(err));
+      if (linkedTo(id, linkId) && !appLocked() && gen === M.gen && lgen === lockGen) {
+        toast(`The file could not be read: ${fileReason(err)}`, 'error');
+      }
+      return;
+    }
+    if (gen !== M.gen || lgen !== lockGen || appLocked() || !linkedTo(id, linkId)) return;
+    const cur = noteById(id);
+    if (!isEditable(cur) || cur.cipher || cur.file.format === 'cpnote') return;
+    if (res.missing) {
+      setFileStatus(cur.id, 'missing');
+      toast(`${cur.file.name} can’t be found on disk.`, 'error');
+      return;
+    }
+    if (typeof res.text !== 'string') return;
+    const currentBody = bodyOf(cur);
+    if (typeof currentBody !== 'string') return;
+    const viewEl = diffview.buildDiffView(diff.diffLines(currentBody, res.text), {
+      leftLabel: 'Current in CyberPad',
+      rightLabel: 'File on disk',
+    });
+    const choice = await showDialog({
+      title: `Changes in ${cur.file.name}`,
+      className: 'wide diff-modal',
+      sensitive: true,
+      body: [viewEl],
+      actions: [
+        { label: 'Close', value: null },
+        { label: "Use the file's version", value: 'use-file', className: 'btn-primary' },
+      ],
+    });
+    if (choice !== 'use-file') return;
+    if (gen !== M.gen || lgen !== lockGen || appLocked() || !linkedTo(id, linkId)) return;
+    const after = noteById(id);
+    if (!isEditable(after) || after.cipher || after.file.format === 'cpnote') return;
+    await useFileVersion(id, linkId);
+  }
+
   // ---- opening
 
   function openFileCommand() {
@@ -9937,7 +10119,8 @@
     fileUi.status.dataset.state = st.state;
     if (fileUi.name.textContent !== note.file.name) fileUi.name.textContent = note.file.name;
     if (fileUi.state.textContent !== label) fileUi.state.textContent = label;
-    const key = BAR_STATES.includes(st.state) ? [note.id, note.file.linkId, note.file.name, st.state, st.reason].join('\u0000') : null;
+    const canDiff = isEditable(note) && !note.cipher && note.file.format !== 'cpnote';
+    const key = BAR_STATES.includes(st.state) ? [note.id, note.file.linkId, note.file.name, st.state, st.reason, canDiff].join('\u0000') : null;
     if (key === fileUi.key) return;
     fileUi.key = key;
     if (!key) { fileUi.bar.hidden = true; fileUi.actions.replaceChildren(); return; }
@@ -9952,11 +10135,13 @@
     const retry = act('Retry', () => { if (linkedTo(id, linkId)) requestWrite(id, true, false); });
     if (st.state === 'changed') {
       fileUi.text.textContent = `${name} was changed outside CyberPad. Choose which version to keep.`;
-      fileUi.actions.replaceChildren(
+      const barButtons = [
         act('Keep mine', () => { if (linkedTo(id, linkId)) requestWrite(id, true, true); }),
         act("Use the file's version", () => useFileVersion(id, linkId)),
-        act('Save mine as a copy…', () => saveAsFileFor(noteById(id), { copy: true })),
-      );
+      ];
+      if (canDiff) barButtons.push(act('View diff', () => viewLinkedFileDiff(id, linkId)));
+      barButtons.push(act('Save mine as a copy…', () => saveAsFileFor(noteById(id), { copy: true })));
+      fileUi.actions.replaceChildren(...barButtons);
     } else if (st.state === 'missing') {
       fileUi.text.textContent = `${name} can’t be found. It may have been moved, renamed or deleted. The note is safe in CyberPad, and CyberPad never recreates the file. If the file comes back unchanged, saving to it resumes on its own.`;
       fileUi.actions.replaceChildren(saveAs, act('Unlink', () => { if (linkedTo(id, linkId)) unlinkActive(); }), retry);
