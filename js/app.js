@@ -3375,7 +3375,7 @@
       return;
     }
     const frag = body.trim()
-      ? renderMarkdown(markdown.parse(body), renderCtx(false, note, 'preview'))
+      ? renderMarkdown(markdown.parse(body, { math: S.settings.math }), renderCtx(false, note, 'preview'))
       : h('p', { class: 'preview-empty' }, 'Nothing here yet. The preview fills in as you write.');
     els.preview.replaceChildren(frag);
     renderBacklinks(note);
@@ -3453,7 +3453,7 @@
     else if (ref.source) content = h('pre', { class: 'ref-source' }, body);
     else if (!body.trim()) content = h('p', { class: 'preview-empty' }, 'This note is empty.');
     else if (isScript(note)) content = scriptBlock(note, body);
-    else content = renderMarkdown(markdown.parse(body), renderCtx(true, note, 'ref')); // the preview's renderer, with task boxes off
+    else content = renderMarkdown(markdown.parse(body, { math: S.settings.math }), renderCtx(true, note, 'ref')); // the preview's renderer, with task boxes off
     els.refBody.replaceChildren(content);
     imageUrls.sweep();
     if (!sameNote) els.refScroll.scrollTop = 0;
@@ -4879,7 +4879,7 @@
     if (S.settings.arrows && !isScript(note) && !programmaticInsert && e && e.inputType === 'insertText' && !e.isComposing
       && typeof e.data === 'string' && e.data.length === 1
       && els.editor.selectionStart === els.editor.selectionEnd) {
-      const r = T.arrowReplacement(value, els.editor.selectionStart, e.data);
+      const r = T.arrowReplacement(value, els.editor.selectionStart, e.data, S.settings.math);
       if (r) {
         const original = value.slice(r.start, r.end);
         replaceRange(r.start, r.end, r.insert);
@@ -5847,6 +5847,7 @@
       C('Settings', S.settings.ruler ? 'Hide the ruler' : 'Show the ruler', () => toggleRuler()),
       C('Settings', `Reset the split divider (now ${S.settings.splitRatio} / ${100 - S.settings.splitRatio})`, () => resetSplitRatio(), null, S.settings.splitRatio !== store.SPLIT_RATIO_DEFAULT),
       C('Settings', S.settings.syntaxColors ? 'Turn off syntax colouring' : 'Turn on syntax colouring', toggleSyntaxColors),
+      C('Settings', S.settings.math ? 'Turn off math formulas' : 'Turn on math formulas', () => toggleMath()),
       C('Settings', S.settings.boot ? 'Skip the boot screen on start' : 'Show the boot screen on start', toggleBoot),
       C('Settings', S.settings.selectionToolbar ? 'Turn off the selection toolbar' : 'Turn on the selection toolbar', toggleSelectionToolbar),
       C('View', 'Keyboard shortcuts', showShortcuts, 'F1'),
@@ -5856,6 +5857,7 @@
       C('Insert', 'Insert time', () => insertText(T.hm(new Date())), '/time', editable),
       C('Insert', 'Insert table', () => insertText(T.expandSlash('table', {}).text), '/table', editable),
       C('Insert', 'Insert image…', () => insertImageCommand(), null, editable),
+      C('Insert', 'Insert formula', () => insertSlash('math'), '/math', markdownEditable),
       C('Insert', 'Templates…', () => templatesDialog()),
       ...S.templates.map((t) => C('Templates', `Template: ${t.name}`, () => insertTemplate(t.name), SLASH_NAMES.includes(t.name) ? null : `/${t.name}`, editable)),
       C('Templates', 'Insert pentest finding', () => insertSlash('finding'), '/finding', editable),
@@ -8033,6 +8035,15 @@
     S.settings.arrows = !S.settings.arrows;
     saveSettings();
     toast(S.settings.arrows ? 'Arrow replacement on.' : 'Arrow replacement off.');
+  }
+
+  /** Formulas on or off. Off: `$...$` and `$$` blocks are shown as they are written, as before formulas existed. */
+  function toggleMath() {
+    S.settings.math = !S.settings.math;
+    saveSettings();
+    ref.shown = null; // the same text is drawn differently now: the reference pane must not keep its drawing
+    renderPreview();
+    toast(S.settings.math ? 'Math formulas on.' : 'Math formulas off.');
   }
 
   function toggleBoot() {

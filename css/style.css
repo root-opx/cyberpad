@@ -1893,6 +1893,27 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 .image-frame .note-img { width: auto; max-height: 68vh; margin: 0 auto; object-fit: contain; }
 .image-alt { margin: 0.6rem 0 0; font-size: var(--fs-s); color: var(--dim); overflow-wrap: anywhere; }
 
+/* ---------- formulas (MathML made by js/ui/mathml.js) ---------- */
+/* No font is added: the browser's own math font is used. The formula takes the text colour. */
+.preview .math-inline { white-space: nowrap; }
+.preview .math-block {
+  display: block;
+  margin: 0 0 1.2em;
+  padding: 0.35em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+.preview .math-block:focus-visible { outline: 2px solid var(--cool); outline-offset: 1px; }
+.preview .math-block math { font-size: 1.15em; }
+/* Chromium does not read columnalign: the cells are aligned from the attribute here. */
+.preview mtd[columnalign="left"] { text-align: left; }
+.preview mtd[columnalign="right"] { text-align: right; }
+.preview mtd[columnalign="center"] { text-align: center; }
+/* A formula that could not be read: its source, marked, with the reason as its tooltip. */
+.preview .math-error { border-bottom: 1px dashed var(--warn); cursor: help; }
+.preview pre.math-error { border-left-color: var(--warn); border-bottom: 1px dashed var(--warn); }
+
 /* ---------- subnet calculator ---------- */
 .modal .net-input { width: 100%; margin-bottom: 0.3rem; }
 .net-check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding-top: 0.6rem; border-top: 1px solid var(--line); }
@@ -1934,6 +1955,7 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   .preview { max-width: none; padding: 0; }
   .preview pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
   .table-wrap { overflow: visible; }
+  .preview .math-block { overflow: visible; break-inside: avoid; }
   .preview table { width: 100%; }
   .preview th, .preview td { overflow-wrap: anywhere; }
 

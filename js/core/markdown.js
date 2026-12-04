@@ -126,15 +126,101 @@
   const ESCAPABLE = /[\\`*_~[\]()#=!|>-]/;
   const WORDY = /[\p{L}\p{N}]/u;
 
+  // ---- formulas -----------------------------------------------------------
+  // `$...$` inside a line, and as a block a line `$$`, the formula, a line `$$` (or `$$ ... $$` alone on one
+  // line, or a fenced block with the language `math`). The node holds the source only: { type: 'math', display,
+  // source }. The page reads the formula (js/core/mathtex.js) when it draws it.
+  // The rules lean towards NOT making a formula, so that prices and shell variables stay text:
+  //   - the opening `$` is single, is not after a letter, a digit or a backslash, and is followed by a non-space;
+  //   - the closing `$` is single, is not escaped, follows a non-space, and is not followed by a letter, a digit,
+  //     `(` or `{` (so `$5 and $10`, `$HOME:$PATH` and `$(a)$(b)` are not formulas);
+  //   - the formula ends at the first `$` after the opening one: if that one cannot close it, there is no formula;
+  //   - both are on one line, and `\$` is a literal dollar.
+  // All of it is hand-written scanning, linear in the line: the `$` signs are found in one pass, and the search
+  // through them only moves forward.
+
+  /**
+   * Every unescaped `$` on this line, in order, and for each whether it may close a formula. A formula ends at the
+   * FIRST `$` after its opening one, or it is not a formula: in `$5 and $x$` the price stays text and `$x$` is read.
+   */
+  function mathDollars(src) {
+    const at = [];
+    const closes = [];
+    const n = src.length;
+    let slashes = 0;
+    for (let k = 0; k < n; k++) {
+      const c = src[k];
+      if (c === '\\') { slashes++; continue; }
+      if (c === '`' && slashes % 2 === 0 && k + 2 < n && src[k + 1] !== '`') {
+        const end = src.indexOf('`', k + 1);
+        if (end > k + 1) { k = end; slashes = 0; continue; }
+      }
+      if (c === '$' && slashes % 2 === 0) {
+        const before = k > 0 ? src[k - 1] : ' ';
+        const after = k + 1 < n ? src[k + 1] : '';
+        const prevDollar = at.length > 0 && at[at.length - 1] === k - 1;
+        at.push(k);
+        closes.push(!prevDollar && !WS.test(before) && after !== '$' && after !== '(' && after !== '{' && !(after !== '' && WORDY.test(after)));
+      }
+      slashes = 0;
+    }
+    return { at, closes };
+  }
+
+  // A `$` before one of these is a shell variable ($#, $?, $!, $@, $*), never the start of a formula.
+  const NOT_MATH_START = '#?!@*';
+
+  /** A line that is `$$` and nothing else (white space aside). */
+  function isMathFence(line) {
+    const n = line.length;
+    let i = 0;
+    while (i < n && WS.test(line[i])) i++;
+    if (line[i] !== '$' || line[i + 1] !== '$') return false;
+    i += 2;
+    while (i < n && WS.test(line[i])) i++;
+    return i === n;
+  }
+
+  /** `$$ formula $$` alone on a line: the formula, or null. */
+  function mathOneLine(line) {
+    const t = line.trim();
+    const n = t.length;
+    if (n < 5 || t[0] !== '$' || t[1] !== '$' || t[n - 1] !== '$' || t[n - 2] !== '$') return null;
+    if (t[2] === '$' || t[n - 3] === '$' || t[n - 3] === '\\') return null;
+    const inner = t.slice(2, -2);
+    if (inner.includes('$$')) return null;
+    const source = inner.trim();
+    return source || null;
+  }
+
+  /**
+   * The line that closes the `$$` block opened on line `i`, or -1. `state.noClose` remembers that these lines hold
+   * no closing line from some point on: no later search can find one either, so the work stays linear.
+   */
+  function mathBlockEnd(lines, i, state) {
+    if (state.noClose) return -1;
+    for (let j = i + 1; j < lines.length; j++) if (isMathFence(lines[j])) return j;
+    state.noClose = true;
+    return -1;
+  }
+
+  function startsMath(lines, i, state) {
+    if (!state.on || !lines[i].includes('$$')) return false;
+    if (isMathFence(lines[i])) return mathBlockEnd(lines, i, state) >= 0;
+    return mathOneLine(lines[i]) !== null;
+  }
+
   // noLinks is set inside a link's label: nested anchors are invalid HTML, so
   // no wiki links, tags, autolinks or references are produced there.
-  function parseInline(src, depth, noLinks = false) {
+  function parseInline(src, depth, noLinks = false, math = false) {
     if (src.length > MAX_INLINE_LINE || depth > MAX_INLINE_DEPTH) return [{ type: 'text', value: src }];
     const out = [];
     let buf = '';
     let i = 0;
     const flush = () => { if (buf) { out.push({ type: 'text', value: buf }); buf = ''; } };
     const push = (node, len) => { flush(); out.push(node); i += len; };
+    let dollars = null; // the `$` signs of this line: found once, at the first one that may open a formula
+    let dollar = 0;
 
     while (i < src.length) {
       const ch = src[i];
@@ -146,8 +232,31 @@
         i += 2;
         continue;
       }
+      if (math && ch === '\\' && src[i + 1] === '$') {
+        buf += '$';
+        i += 2;
+        continue;
+      }
       if (ch === '`' && (m = matchAt(INLINE.code, src, i))) {
         push({ type: 'code', value: m[1] }, m[0].length);
+        continue;
+      }
+      if (math && ch === '$') {
+        let run = i + 1;
+        while (run < src.length && src[run] === '$') run++;
+        const after = run < src.length ? src[run] : '';
+        if (run === i + 1 && after && !WS.test(after) && !NOT_MATH_START.includes(after) && !WORDY.test(prev)) {
+          if (dollars === null) dollars = mathDollars(src);
+          while (dollar < dollars.at.length && dollars.at[dollar] <= i) dollar++;
+          const end = dollar < dollars.at.length ? dollars.at[dollar] : -1;
+          if (end >= i + 2 && dollars.closes[dollar]) {
+            push({ type: 'math', display: false, source: src.slice(i + 1, end) }, end + 1 - i);
+            continue;
+          }
+        }
+        // Not a formula: the dollar signs are text, and a run of them is passed in one step.
+        buf += src.slice(i, run);
+        i = run;
         continue;
       }
       if (!noLinks && ch === '[' && src[i + 1] === '[' && (m = matchAt(INLINE.wiki, src, i))) {
@@ -167,32 +276,32 @@
       if (!noLinks && ch === '[' && (m = matchAt(INLINE.link, src, i))) {
         const href = safeUrl(m[2]);
         if (href) {
-          push({ type: 'link', href, children: parseInline(m[1], depth + 1, true) }, m[0].length);
+          push({ type: 'link', href, children: parseInline(m[1], depth + 1, true, math) }, m[0].length);
           continue;
         }
       }
       if (ch === '*' && src[i + 1] === '*' && (m = matchAt(INLINE.strong, src, i))) {
-        push({ type: 'strong', children: parseInline(m[1], depth + 1, noLinks) }, m[0].length);
+        push({ type: 'strong', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
         continue;
       }
       if (ch === '_' && src[i + 1] === '_' && !WORDY.test(prev) && (m = matchAt(INLINE.strongU, src, i))) {
-        push({ type: 'strong', children: parseInline(m[1], depth + 1, noLinks) }, m[0].length);
+        push({ type: 'strong', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
         continue;
       }
       if (ch === '~' && src[i + 1] === '~' && (m = matchAt(INLINE.del, src, i))) {
-        push({ type: 'del', children: parseInline(m[1], depth + 1, noLinks) }, m[0].length);
+        push({ type: 'del', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
         continue;
       }
       if (ch === '=' && src[i + 1] === '=' && (m = matchAt(INLINE.mark, src, i))) {
-        push({ type: 'mark', children: parseInline(m[1], depth + 1, noLinks) }, m[0].length);
+        push({ type: 'mark', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
         continue;
       }
       if (ch === '*' && (m = matchAt(INLINE.em, src, i))) {
-        push({ type: 'em', children: parseInline(m[1], depth + 1, noLinks) }, m[0].length);
+        push({ type: 'em', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
         continue;
       }
       if (ch === '_' && !WORDY.test(prev) && (m = matchAt(INLINE.emU, src, i))) {
-        push({ type: 'em', children: parseInline(m[1], depth + 1, noLinks) }, m[0].length);
+        push({ type: 'em', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
         continue;
       }
       if (!noLinks && ch === '#' && (prev === '' || /[\s(]/.test(prev)) && (m = matchAt(INLINE.tag, src, i)) && isTagName(m[1])) {
@@ -229,15 +338,18 @@
     return out;
   }
 
-  function inline(text) {
-    return parseInline(text, 0);
+  const mathOn = (opts) => !(opts && opts.math === false);
+
+  /** `opts.math === false`: no formulas, a `$` is text as it always was. */
+  function inline(text, opts) {
+    return parseInline(text, 0, false, mathOn(opts));
   }
 
-  function inlineLines(lines) {
+  function inlineLines(lines, math) {
     const out = [];
     lines.forEach((line, idx) => {
       if (idx > 0) out.push({ type: 'br' });
-      out.push(...inline(line.trim()));
+      out.push(...parseInline(line.trim(), 0, false, math));
     });
     return out;
   }
@@ -253,14 +365,16 @@
     return lines[i].includes('|') && i + 1 < lines.length && lines[i + 1].includes('-') && RE.tableSep.test(lines[i + 1]);
   }
 
-  function startsBlock(lines, i) {
+  function startsBlock(lines, i, state) {
     const line = lines[i];
     return RE.fence.test(line) || matchHeading(line) !== null || RE.hr.test(line) || RE.quote.test(line)
-      || RE.ul.test(line) || RE.ol.test(line) || isTableStart(lines, i);
+      || RE.ul.test(line) || RE.ol.test(line) || isTableStart(lines, i) || startsMath(lines, i, state);
   }
 
-  function parseBlocks(lines, offset, depth) {
+  function parseBlocks(lines, offset, depth, math) {
     const blocks = [];
+    const state = { on: math, noClose: false };
+    const inl = (text) => parseInline(text, 0, false, math);
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
@@ -279,13 +393,33 @@
           body.push(lines[i]);
           i++;
         }
-        blocks.push({ type: 'code', lang: m[2] || '', text: body.join('\n'), line: offset + start });
+        if (math && m[2] === 'math') blocks.push({ type: 'math', display: true, source: body.join('\n') });
+        else blocks.push({ type: 'code', lang: m[2] || '', text: body.join('\n'), line: offset + start });
         i++; // skip closing fence (or move past the end)
         continue;
       }
 
+      // A `$$` block needs its closing line: without one the `$$` is text and nothing after it is swallowed.
+      if (math && line.includes('$$')) {
+        if (isMathFence(line)) {
+          const end = mathBlockEnd(lines, i, state);
+          if (end >= 0) {
+            blocks.push({ type: 'math', display: true, source: lines.slice(i + 1, end).join('\n') });
+            i = end + 1;
+            continue;
+          }
+        } else {
+          const source = mathOneLine(line);
+          if (source !== null) {
+            blocks.push({ type: 'math', display: true, source });
+            i++;
+            continue;
+          }
+        }
+      }
+
       if ((m = matchHeading(line))) {
-        blocks.push({ type: 'heading', level: m[1].length, children: inline(m[2]), line: offset + i });
+        blocks.push({ type: 'heading', level: m[1].length, children: inl(m[2]), line: offset + i });
         i++;
         continue;
       }
@@ -301,7 +435,7 @@
         const inner = [];
         while (i < lines.length && (m = RE.quote.exec(lines[i]))) { inner.push(m[1]); i++; }
         const children = depth < MAX_QUOTE_DEPTH
-          ? parseBlocks(inner, offset + start, depth + 1)
+          ? parseBlocks(inner, offset + start, depth + 1, math)
           : [{ type: 'paragraph', children: [{ type: 'text', value: inner.join('\n') }] }];
         blocks.push({ type: 'quote', children });
         continue;
@@ -318,7 +452,7 @@
             indent,
             task: m[3] ? m[4].toLowerCase() === 'x' : null,
             line: offset + i,
-            children: inline(m[5]),
+            children: inl(m[5]),
           });
           i++;
         }
@@ -336,24 +470,25 @@
         i += 2;
         const rows = [];
         while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-          rows.push(splitRow(lines[i]).map(inline));
+          rows.push(splitRow(lines[i]).map(inl));
           i++;
         }
-        blocks.push({ type: 'table', header: header.map(inline), aligns, rows });
+        blocks.push({ type: 'table', header: header.map(inl), aligns, rows });
         continue;
       }
 
       const para = [line];
       i++;
-      while (i < lines.length && lines[i].trim() && !startsBlock(lines, i)) { para.push(lines[i]); i++; }
-      blocks.push({ type: 'paragraph', children: inlineLines(para) });
+      while (i < lines.length && lines[i].trim() && !startsBlock(lines, i, state)) { para.push(lines[i]); i++; }
+      blocks.push({ type: 'paragraph', children: inlineLines(para, math) });
     }
     return blocks;
   }
 
-  function parse(src) {
+  /** `opts.math === false`: no formula nodes at all (the "Turn off math formulas" setting). */
+  function parse(src, opts) {
     const lines = String(src == null ? '' : src).replace(/\r\n?/g, '\n').split('\n');
-    return parseBlocks(lines, 0, 0);
+    return parseBlocks(lines, 0, 0, mathOn(opts));
   }
 
   return { parse, parseInline: inline, safeUrl, isTagName, refUrl };

@@ -590,6 +590,16 @@ test('new settings: syntaxColors and selectionToolbar are booleans defaulting to
   }
 });
 
+test('the math setting is a boolean defaulting to true; anything else is refused, not repaired', () => {
+  assert.equal(store.DEFAULT_SETTINGS.math, true);
+  assert.equal(store.validateState({ v: 1, settings: {} }).settings.math, true);
+  assert.equal(store.validateState({ v: 1, settings: { math: false } }).settings.math, false);
+  assert.equal(store.validateState({ v: 1, settings: { math: true } }).settings.math, true);
+  for (const bad of ['false', 0, 1, null, 'off', [], {}]) {
+    assert.equal(store.validateState({ v: 1, settings: { math: bad } }).settings.math, true, JSON.stringify(bad));
+  }
+});
+
 const DEFAULT_FLAGS = ['flag', 'ctf', 'HTB', 'picoCTF', 'THM', 'DUCTF'];
 const flags = (v) => store.validateState({ v: 1, settings: { flagPrefixes: v } }).settings.flagPrefixes;
 

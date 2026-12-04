@@ -145,7 +145,7 @@ test('nothing renders into the pane while the app is locked or locking, and a lo
 
 test('the pane is drawn by the existing renderer with task boxes off, and has no HTML path of its own', () => {
   const draw = slice(paneCode, 'function renderRef() {', '/** Shows a note in the pane');
-  assert.match(draw, /else content = renderMarkdown\(markdown\.parse\(body\), renderCtx\(true, note, 'ref'\)\);/);
+  assert.match(draw, /else content = renderMarkdown\(markdown\.parse\(body, \{ math: S\.settings\.math \}\), renderCtx\(true, note, 'ref'\)\);/);
   assert.match(draw, /else if \(isScript\(note\)\) content = scriptBlock\(note, body\);/);
   assert.match(draw, /else if \(ref\.source\) content = h\('pre', \{ class: 'ref-source' \}, body\);/, 'Source is one text node');
   assert.equal(app.split('renderMarkdown(').length - 1, 2, 'the preview and the pane, nothing else');

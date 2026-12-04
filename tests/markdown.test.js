@@ -342,3 +342,156 @@ test('the image form is bounded: adversarial brackets and long lines take linear
   const long = `${'x'.repeat(5000)} ![a](cyberpad-image:${IMG})`;
   assert.deepEqual(parseInline(long), [{ type: 'text', value: long }]);
 });
+
+// ------------------------------------------------------------ math formulas
+
+const mathNodes = (nodes) => nodes.filter((n) => n.type === 'math');
+
+test('math: inline $...$ produces math nodes and shields inner markup', () => {
+  assert.deepEqual(parseInline('see $x^2$ here'), [
+    { type: 'text', value: 'see ' },
+    { type: 'math', display: false, source: 'x^2' },
+    { type: 'text', value: ' here' },
+  ]);
+  assert.deepEqual(mathNodes(parseInline('$x$, $y$, and $z$.')).map((n) => n.source), ['x', 'y', 'z']);
+  assert.deepEqual(mathNodes(parseInline('($x$) Is $x = 1$? Look: $x = 2$!')).map((n) => n.source), ['x', 'x = 1', 'x = 2']);
+  assert.deepEqual(mathNodes(parseInline('$1 + 2 = 3$ and $-1$')).map((n) => n.source), ['1 + 2 = 3', '-1']);
+  // Underscores, asterisks, marks, strikethrough, links and tags inside a formula stay part of the formula.
+  for (const src of ['a_1 + b_2', 'a * b * c', 'a == b', 'a ~~ b', '\\#1', '[0, 1]']) {
+    assert.deepEqual(parseInline(`$${src}$`), [{ type: 'math', display: false, source: src }], src);
+  }
+  // Escaped dollar signs inside and outside formulas, and an escaped backslash before a formula.
+  assert.deepEqual(parseInline('$\\$5$ and $\\$$'), [
+    { type: 'math', display: false, source: '\\$5' },
+    { type: 'text', value: ' and ' },
+    { type: 'math', display: false, source: '\\$' },
+  ]);
+  assert.deepEqual(parseInline('\\$5 and $x$'), [
+    { type: 'text', value: '$5 and ' },
+    { type: 'math', display: false, source: 'x' },
+  ]);
+  assert.deepEqual(parseInline('\\\\$x$'), [
+    { type: 'text', value: '\\' },
+    { type: 'math', display: false, source: 'x' },
+  ]);
+  // Works inside emphasis, links, headings, lists, block quotes and table cells.
+  assert.equal(parseInline('**$x$**')[0].children[0].type, 'math');
+  assert.equal(parseInline('[$x$](https://example.com)')[0].children[0].type, 'math');
+  assert.equal(parse('# $x$')[0].children[0].type, 'math');
+  assert.equal(parse('- $x$')[0].items[0].children[0].type, 'math');
+  assert.equal(parse('> $x$')[0].children[0].children[0].type, 'math');
+  assert.equal(parse('| h |\n| --- |\n| $x$ |')[0].rows[0][0][0].type, 'math');
+});
+
+test('math: prices, shell variables, spaces and multiline spans stay literal text', () => {
+  const plain = [
+    '$5 and $10',
+    '$100',
+    'from $5.00 to $10.00.',
+    '$5-$10',
+    '($5)($10)',
+    '$HOME and $PATH',
+    '$HOME:$PATH',
+    '$HOME/$USER',
+    '$1 and $2',
+    '$1,$2',
+    '$(cmd1) $(cmd2)',
+    '$(a)$(b)',
+    '${FOO} ${BAR}',
+    '${FOO}${BAR}',
+    '$? and $# and $! and $@ and $*',
+    'foo$bar$',
+    '$x$y',
+    '$x$2',
+    '$ x$',
+    '$x $',
+    '$ x $',
+    '$ $',
+    '$$',
+    'a $$ b',
+    '\\$x\\$',
+  ];
+  for (const src of plain) {
+    const nodes = parseInline(src);
+    assert.equal(mathNodes(nodes).length, 0, src);
+    assert.equal(textOf(nodes), src.replace(/\\\$/g, '$'), src);
+  }
+  // A price before a real formula leaves the price alone and reads the formula.
+  assert.deepEqual(parseInline('$5 and $x$'), [
+    { type: 'text', value: '$5 and ' },
+    { type: 'math', display: false, source: 'x' },
+  ]);
+  // Inline formulas do not cross a line break.
+  const multi = parse('$a\nb$')[0].children;
+  assert.equal(mathNodes(multi).length, 0);
+  assert.deepEqual(multi.map((n) => n.type), ['text', 'br', 'text']);
+});
+
+test('math: nothing is a formula inside inline code or fenced code blocks', () => {
+  assert.deepEqual(parseInline('`$x$`'), [{ type: 'code', value: '$x$' }]);
+  assert.deepEqual(parseInline('$5 and `$`'), [
+    { type: 'text', value: '$5 and ' },
+    { type: 'code', value: '$' },
+  ]);
+  assert.deepEqual(parseInline('$a and `x$` and $b$'), [
+    { type: 'text', value: '$a and ' },
+    { type: 'code', value: 'x$' },
+    { type: 'text', value: ' and ' },
+    { type: 'math', display: false, source: 'b' },
+  ]);
+  assert.deepEqual(parseInline('`$` and $x$'), [
+    { type: 'code', value: '$' },
+    { type: 'text', value: ' and ' },
+    { type: 'math', display: false, source: 'x' },
+  ]);
+  const code = parse('```\n$x$\n$$\nx^2\n$$\n```');
+  assert.equal(code.length, 1);
+  assert.equal(code[0].type, 'code');
+});
+
+test('math: $$ blocks, one-line $$ ... $$ and fenced math blocks', () => {
+  assert.deepEqual(parse('$$\nE = mc^2\n$$'), [{ type: 'math', display: true, source: 'E = mc^2' }]);
+  assert.deepEqual(parse('  $$  \n\\frac{a}{b}\n  $$  '), [{ type: 'math', display: true, source: '\\frac{a}{b}' }]);
+  assert.deepEqual(parse('$$ E = mc^2 $$'), [{ type: 'math', display: true, source: 'E = mc^2' }]);
+  assert.deepEqual(parse('$$x$$'), [{ type: 'math', display: true, source: 'x' }]);
+  assert.deepEqual(parse('```math\n\\sum_{i=1}^n i\n```'), [{ type: 'math', display: true, source: '\\sum_{i=1}^n i' }]);
+  assert.deepEqual(parse('~~~math\nx^2\n~~~'), [{ type: 'math', display: true, source: 'x^2' }]);
+  // Paragraph immediately followed by a $$ block splits cleanly.
+  const split = parse('Intro\n$$\nx^2\n$$');
+  assert.deepEqual(split.map((b) => b.type), ['paragraph', 'math']);
+  // Inside a block quote.
+  const quoted = parse('> $$\n> x^2\n> $$');
+  assert.equal(quoted[0].type, 'quote');
+  assert.deepEqual(quoted[0].children, [{ type: 'math', display: true, source: 'x^2' }]);
+  // Unclosed $$ stays text and swallows nothing after it.
+  const unclosed = parse('$$\nx^2\n\n# Heading');
+  assert.deepEqual(unclosed.map((b) => b.type), ['paragraph', 'heading']);
+  // Malformed one-line $$ stays paragraph text.
+  for (const src of ['$$$$', '$$  $$', '$$$x$$$', '$$a$$ and $$b$$', '$$x\\$$']) {
+    const ast = parse(src);
+    assert.equal(ast[0].type, 'paragraph', src);
+  }
+});
+
+test('math: { math: false } turns off every formula form', () => {
+  assert.deepEqual(parseInline('$x^2$', { math: false }), [{ type: 'text', value: '$x^2$' }]);
+  assert.deepEqual(parseInline('\\$5', { math: false }), [{ type: 'text', value: '\\$5' }]);
+  assert.equal(parse('$$\nx^2\n$$', { math: false })[0].type, 'paragraph');
+  assert.equal(parse('$$ x^2 $$', { math: false })[0].type, 'paragraph');
+  assert.deepEqual(parse('```math\nx^2\n```', { math: false }), [{ type: 'code', lang: 'math', text: 'x^2', line: 0 }]);
+});
+
+test('math: hostile dollar lines and unclosed $$ blocks stay linear time', () => {
+  const lines = ['$'.repeat(5000), '$a '.repeat(1200), 'a$b '.repeat(1000), `${'$$ '.repeat(1200)}x`, '`$'.repeat(2400)];
+  for (const src of lines) {
+    const t0 = process.hrtime.bigint();
+    parseInline(src);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 1000, `${src.slice(0, 12)}... took ${ms} ms`);
+  }
+  const many = `${'$$\na\n'.repeat(2000)}end`;
+  const t0 = process.hrtime.bigint();
+  parse(many);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 1000, `many $$ took ${ms} ms`);
+});
