@@ -501,3 +501,244 @@ test('math: hostile dollar lines and unclosed $$ blocks stay linear time', () =>
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert.ok(ms < 1000, `many $$ took ${ms} ms`);
 });
+
+// ------------------------------------------------------------ callouts
+
+test('callouts: all 5 allow-listed kinds parse case-insensitively with nested blocks', () => {
+  const kinds = [
+    ['[!NOTE]', 'note'],
+    ['[!tip]', 'tip'],
+    ['[!ImPoRtAnT]', 'important'],
+    ['[!WARNING]', 'warning'],
+    ['[!caution]', 'caution'],
+  ];
+  for (const [marker, kind] of kinds) {
+    const ast = parse(`> ${marker}\n> Hello **world**\n>\n> - item 1\n> - item 2\n> \`\`\`js\n> x()\n> \`\`\``);
+    assert.equal(ast.length, 1, marker);
+    assert.equal(ast[0].type, 'callout', marker);
+    assert.equal(ast[0].kind, kind, marker);
+    assert.deepEqual(ast[0].children.map((b) => b.type), ['paragraph', 'list', 'code'], marker);
+  }
+  // Empty body callout still parses cleanly.
+  assert.deepEqual(parse('> [!NOTE]'), [{ type: 'callout', kind: 'note', children: [] }]);
+  // Task list inside a callout keeps accurate source line number.
+  const withTask = parse('intro\n\n> [!TIP]\n> - [ ] check this');
+  assert.equal(withTask[1].type, 'callout');
+  assert.equal(withTask[1].children[0].items[0].line, 3);
+});
+
+test('callouts: unknown kinds and trailing text stay regular blockquotes; nesting respects MAX_QUOTE_DEPTH', () => {
+  for (const src of ['> [!FOO]\n> text', '> [!NOTE] extra\n> text', '> prefix [!NOTE]\n> text', '> [!__proto__]\n> text']) {
+    const ast = parse(src);
+    assert.equal(ast[0].type, 'quote', src);
+  }
+  // Deeply nested callouts are bounded by MAX_QUOTE_DEPTH.
+  const nested = Array.from({ length: 20 }, (_, i) => `${'> '.repeat(i + 1)}[!NOTE]`).join('\n') + '\n' + '> '.repeat(20) + 'deep';
+  const ast = parse(nested);
+  let depth = 0;
+  let node = ast[0];
+  while (node && (node.type === 'callout' || node.type === 'quote')) {
+    depth++;
+    node = node.children[0];
+  }
+  assert.ok(depth <= 9, `depth was ${depth}`);
+});
+
+test('callouts: /callout quick insert expands to a Note callout block', () => {
+  const T = require('../js/core/texttools.js');
+  const ex = T.expandSlash('callout', { now: new Date() });
+  assert.deepEqual(ex, { text: '> [!NOTE]\n> ', caret: 12, block: true });
+});
+
+// ------------------------------------------------------------ footnotes
+
+test('footnotes: single, repeated, and multi-line indented definitions resolve in reference order', () => {
+  const src = [
+    'First[^b], second[^a], and first again[^b].',
+    '',
+    '- [ ] task after refs',
+    '',
+    '[^a]: Alpha note.',
+    '[^b]: First paragraph.',
+    '',
+    '  Second paragraph of b.',
+    '  - list inside b',
+    '[^unused]: Never referenced.',
+  ].join('\n');
+
+  const ast = parse(src);
+  assert.deepEqual(ast.map((b) => b.type), ['paragraph', 'list', 'footnotes']);
+  // Source line of task list item is preserved even with footnote definitions.
+  assert.equal(ast[1].items[0].line, 2);
+
+  // Inline refs are numbered in order of first appearance (b -> 1, a -> 2, b -> 1 refIndex 2).
+  const refs = ast[0].children.filter((n) => n.type === 'fnref');
+  assert.deepEqual(refs, [
+    { type: 'fnref', num: 1, refIndex: 1 },
+    { type: 'fnref', num: 2, refIndex: 1 },
+    { type: 'fnref', num: 1, refIndex: 2 },
+  ]);
+
+  // Footnotes section lists only referenced definitions in order 1..N; unreferenced defs omitted.
+  const fnBlock = ast[2];
+  assert.equal(fnBlock.items.length, 2);
+  assert.equal(fnBlock.items[0].num, 1);
+  assert.equal(fnBlock.items[0].refCount, 2);
+  assert.deepEqual(fnBlock.items[0].children.map((b) => b.type), ['paragraph', 'paragraph', 'list']);
+  assert.equal(fnBlock.items[1].num, 2);
+  assert.equal(fnBlock.items[1].refCount, 1);
+  assert.equal(textOf(fnBlock.items[1].children[0].children), 'Alpha note.');
+});
+
+test('footnotes: undefined refs, code/math/links, and definitions inside code or math stay literal', () => {
+  const src = [
+    'Missing[^nope] and `[^a]` and $x[^a]$ and [^a](https://example.com) and \\[^a].',
+    '',
+    '```',
+    '[^inCode]: ignored',
+    '```',
+    '',
+    '$$',
+    '[^inMath]: ignored',
+    '$$',
+    '',
+    'Use[^inCode] and[^inMath] and valid[^a].',
+    '',
+    '[^a]: First wins.',
+    '[^a]: Second ignored.',
+  ].join('\n');
+
+  const ast = parse(src);
+  const fnBlock = ast.find((b) => b.type === 'footnotes');
+  assert.ok(fnBlock);
+  assert.equal(fnBlock.items.length, 1);
+  assert.equal(textOf(fnBlock.items[0].children[0].children), 'First wins.');
+  // Neither [^inCode], [^inMath], [^nope], code/math, escaped, nor link produced a fnref.
+  const allRefs = JSON.stringify(ast).match(/"type":"fnref"/g) || [];
+  assert.equal(allRefs.length, 1);
+  // [^a](https://example.com) stays an ordinary link.
+  assert.ok(ast[0].children.some((n) => n.type === 'link' && n.href === 'https://example.com/'));
+});
+
+test('footnotes: prototype-polluting labels, 200-def cap, recursion safety, and linear time on hostile inputs', () => {
+  // Undefined prototype names do NOT resolve.
+  const undefProto = parse('Test [^__proto__] [^constructor] [^toString]');
+  assert.ok(!JSON.stringify(undefProto).includes('"fnref"'));
+
+  // Defined prototype names work safely without touching Object.prototype.
+  const defProto = parse('A[^__proto__] B[^constructor]\n\n[^__proto__]: proto body\n[^constructor]: ctor body');
+  const fnProto = defProto.find((b) => b.type === 'footnotes');
+  assert.equal(fnProto.items.length, 2);
+  assert.equal(({}).polluted, undefined);
+
+  // Footnote-in-footnote does not recurse or loop infinitely.
+  const rec = parse('Start[^a]\n\n[^a]: Points to [^b]\n[^b]: Points to [^a]');
+  const fnRec = rec.find((b) => b.type === 'footnotes');
+  assert.equal(fnRec.items.length, 1);
+  assert.equal(textOf(fnRec.items[0].children[0].children), 'Points to [^b]');
+
+  // 200-definition cap: 201st definition is not accepted.
+  const defs = [];
+  const refs = [];
+  for (let i = 1; i <= 205; i++) {
+    refs.push(`r${i}[^f${i}]`);
+    defs.push(`[^f${i}]: body ${i}`);
+  }
+  const capped = parse(`${refs.join(' ')}\n\n${defs.join('\n')}`);
+  const fnCap = capped.find((b) => b.type === 'footnotes');
+  assert.equal(fnCap.items.length, 200);
+
+  // Hostile input: many blank lines after a definition and many [^...] tokens stay linear time.
+  const hostile = `[^a]: start\n${'\n'.repeat(20000)}end\n${'[^a] '.repeat(900)}`;
+  const t0 = process.hrtime.bigint();
+  parse(hostile);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  assert.ok(ms < 500, `hostile footnotes took ${ms} ms`);
+});
+
+// ------------------------------------------------------------ render.js DOM tests
+
+test('render.js renders callouts and surface-scoped footnotes safely with zero innerHTML or inline style', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const root = path.join(__dirname, '..');
+  const domSrc = fs.readFileSync(path.join(root, 'js', 'ui', 'dom.js'), 'utf8');
+  const renderSrc = fs.readFileSync(path.join(root, 'js', 'ui', 'render.js'), 'utf8');
+
+  class MockNode {
+    constructor() { this.children = []; }
+    appendChild(c) { this.children.push(c); return c; }
+    append(...items) {
+      for (const it of items) {
+        if (it == null || it === false) continue;
+        this.children.push(typeof it === 'string' ? new MockText(it) : it);
+      }
+    }
+  }
+  class MockText extends MockNode {
+    constructor(text) { super(); this.textContent = String(text); }
+  }
+  class MockElement extends MockNode {
+    constructor(tag) {
+      super();
+      this.tagName = tag.toUpperCase();
+      this.attrs = Object.create(null);
+      this.style = Object.create(null);
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+  }
+
+  const document = {
+    createElement: (tag) => new MockElement(tag),
+    createTextNode: (t) => new MockText(t),
+    createDocumentFragment: () => new MockNode(),
+  };
+  const sandbox = { self: null, document, Node: MockNode };
+  sandbox.self = sandbox;
+  vm.runInNewContext(domSrc, sandbox);
+  vm.runInNewContext(renderSrc, sandbox);
+  const renderMarkdown = sandbox.NP.renderMarkdown;
+
+  const ast = parse('> [!WARNING]\n> Watch out[^sec] and again[^sec].\n\n[^sec]: Details with <script>alert(1)</script>');
+  const ctxPreview = { readOnly: false, surface: 'preview', noteExists: () => false };
+  const ctxRef = { readOnly: true, surface: 'ref', noteExists: () => false };
+
+  const previewFrag = renderMarkdown(ast, ctxPreview);
+  const refFrag = renderMarkdown(ast, ctxRef);
+
+  const walk = (node, fn) => {
+    fn(node);
+    for (const c of node.children) walk(c, fn);
+  };
+  const collectIds = (frag) => {
+    const ids = [];
+    walk(frag, (n) => { if (n.attrs && n.attrs.id) ids.push(n.attrs.id); });
+    return ids;
+  };
+  const collectAttrs = (frag) => {
+    const list = [];
+    walk(frag, (n) => { if (n.attrs) list.push(...Object.keys(n.attrs)); });
+    return list;
+  };
+
+  // Callout rendered as <aside class="callout callout-warning"><p class="callout-title">Warning</p>...
+  const aside = previewFrag.children[0];
+  assert.equal(aside.tagName, 'ASIDE');
+  assert.equal(aside.attrs.class, 'callout callout-warning');
+  assert.equal(aside.children[0].tagName, 'P');
+  assert.equal(aside.children[0].attrs.class, 'callout-title');
+  assert.equal(aside.children[0].children[0].textContent, 'Warning');
+
+  // Surface-scoped numeric IDs never include user labels and never collide across surfaces.
+  const previewIds = collectIds(previewFrag);
+  const refIds = collectIds(refFrag);
+  assert.deepEqual(previewIds, ['fnref-preview-1', 'fnref-preview-1-2', 'fn-preview-1']);
+  assert.deepEqual(refIds, ['fnref-ref-1', 'fnref-ref-1-2', 'fn-ref-1']);
+  assert.ok(previewIds.every((id) => !id.includes('sec') && !refIds.includes(id)));
+
+  // Zero inline style attributes anywhere on rendered callout or footnote nodes.
+  assert.ok(!collectAttrs(previewFrag).includes('style'));
+  assert.ok(!collectAttrs(refFrag).includes('style'));
+  assert.doesNotMatch(renderSrc, /\.innerHTML|\.outerHTML|insertAdjacentHTML|setAttribute\('style'/);
+});

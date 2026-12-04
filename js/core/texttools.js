@@ -456,6 +456,7 @@
     { name: 'h2', desc: 'Section heading', expand: () => '## ' },
     { name: 'h3', desc: 'Small heading', expand: () => '### ' },
     { name: 'quote', desc: 'Quote block', expand: () => '> ' },
+    { name: 'callout', desc: 'Callout block', expand: () => ({ text: '> [!NOTE]\n> ', caret: 12, block: true }) },
     { name: 'code', desc: 'Code block', expand: () => ({ text: '```\n\n```', caret: 4 }) },
     { name: 'math', desc: 'Formula block', expand: () => ({ text: '$$\n\n$$', caret: 3, block: true }) },
     { name: 'table', desc: 'Two-column table', expand: () => {

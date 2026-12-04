@@ -15,11 +15,23 @@
   const MAX_INLINE_DEPTH = 6;
   const MAX_QUOTE_DEPTH = 8;
   const MAX_TABLE_COLUMNS = 50;
+  const MAX_FOOTNOTES = 200;
+
+  const CALLOUT_KINDS = Object.freeze({
+    note: 'Note',
+    tip: 'Tip',
+    important: 'Important',
+    warning: 'Warning',
+    caution: 'Caution',
+  });
 
   const RE = {
     fence: /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]{0,30})\s*$/,
     hr: /^\s{0,3}([-*_])(\s*\1){2,}\s*$/,
     quote: /^\s{0,3}>\s?(.*)$/,
+    callout: /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i,
+    fnDef: /^\[\^([A-Za-z0-9_-]{1,40})\]:[ \t]*(.*)$/,
+    fnCont: /^(?:\t| {2})/,
     ul: /^(\s*)([-*+])\s+(\[([ xX])\](?:\s+|$))?(.*)$/,
     ol: /^(\s*)(\d{1,9})[.)]\s+(\[([ xX])\](?:\s+|$))?(.*)$/,
     tableSep: /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/,
@@ -105,6 +117,7 @@
   const INLINE = {
     code: /`([^`\n]+)`/y,
     wiki: /\[\[([^[\]\n|]{1,200})(?:\|([^[\]\n]{1,200}))?\]\]/y,
+    fnref: /\[\^([A-Za-z0-9_-]{1,40})\](?!\()/y,
     link: /\[([^\]\n]{1,500})\]\(([^()\s]{1,2000})\)/y,
     // The one image form: a picture stored with the note, by its id (see where it is used).
     image: /!\[([^[\]\n]{0,200})\]\(cyberpad-image:([0-9a-f]{32})\)/y,
@@ -212,8 +225,8 @@
   }
 
   // noLinks is set inside a link's label: nested anchors are invalid HTML, so
-  // no wiki links, tags, autolinks or references are produced there.
-  function parseInline(src, depth, noLinks = false, math = false) {
+  // no wiki links, tags, autolinks, footnotes or references are produced there.
+  function parseInline(src, depth, noLinks = false, math = false, fnState = null) {
     if (src.length > MAX_INLINE_LINE || depth > MAX_INLINE_DEPTH) return [{ type: 'text', value: src }];
     const out = [];
     let buf = '';
@@ -268,6 +281,20 @@
           continue;
         }
       }
+      if (!noLinks && fnState && ch === '[' && src[i + 1] === '^' && (m = matchAt(INLINE.fnref, src, i))) {
+        const label = m[1];
+        if (fnState.defs.has(label)) {
+          let entry = fnState.used.get(label);
+          if (!entry) {
+            entry = { label, num: fnState.order.length + 1, count: 0 };
+            fnState.used.set(label, entry);
+            fnState.order.push(entry);
+          }
+          entry.count += 1;
+          push({ type: 'fnref', num: entry.num, refIndex: entry.count }, m[0].length);
+          continue;
+        }
+      }
       // An image is only ever `![description](cyberpad-image:<32 lower-case hex digits>)`: the id of a picture stored
       // with the note. There is no address in the node, so no other image syntax (http, https, data:, blob:, file:
       // or anything else) can become a picture: it stays the text and links it was before images existed.
@@ -278,32 +305,32 @@
       if (!noLinks && ch === '[' && (m = matchAt(INLINE.link, src, i))) {
         const href = safeUrl(m[2]);
         if (href) {
-          push({ type: 'link', href, children: parseInline(m[1], depth + 1, true, math) }, m[0].length);
+          push({ type: 'link', href, children: parseInline(m[1], depth + 1, true, math, fnState) }, m[0].length);
           continue;
         }
       }
       if (ch === '*' && src[i + 1] === '*' && (m = matchAt(INLINE.strong, src, i))) {
-        push({ type: 'strong', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
+        push({ type: 'strong', children: parseInline(m[1], depth + 1, noLinks, math, fnState) }, m[0].length);
         continue;
       }
       if (ch === '_' && src[i + 1] === '_' && !WORDY.test(prev) && (m = matchAt(INLINE.strongU, src, i))) {
-        push({ type: 'strong', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
+        push({ type: 'strong', children: parseInline(m[1], depth + 1, noLinks, math, fnState) }, m[0].length);
         continue;
       }
       if (ch === '~' && src[i + 1] === '~' && (m = matchAt(INLINE.del, src, i))) {
-        push({ type: 'del', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
+        push({ type: 'del', children: parseInline(m[1], depth + 1, noLinks, math, fnState) }, m[0].length);
         continue;
       }
       if (ch === '=' && src[i + 1] === '=' && (m = matchAt(INLINE.mark, src, i))) {
-        push({ type: 'mark', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
+        push({ type: 'mark', children: parseInline(m[1], depth + 1, noLinks, math, fnState) }, m[0].length);
         continue;
       }
       if (ch === '*' && (m = matchAt(INLINE.em, src, i))) {
-        push({ type: 'em', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
+        push({ type: 'em', children: parseInline(m[1], depth + 1, noLinks, math, fnState) }, m[0].length);
         continue;
       }
       if (ch === '_' && !WORDY.test(prev) && (m = matchAt(INLINE.emU, src, i))) {
-        push({ type: 'em', children: parseInline(m[1], depth + 1, noLinks, math) }, m[0].length);
+        push({ type: 'em', children: parseInline(m[1], depth + 1, noLinks, math, fnState) }, m[0].length);
         continue;
       }
       if (!noLinks && ch === '#' && (prev === '' || /[\s(]/.test(prev)) && (m = matchAt(INLINE.tag, src, i)) && isTagName(m[1])) {
@@ -347,13 +374,88 @@
     return parseInline(text, 0, false, mathOn(opts));
   }
 
-  function inlineLines(lines, math) {
+  function inlineLines(lines, math, fnState) {
     const out = [];
     lines.forEach((line, idx) => {
       if (idx > 0) out.push({ type: 'br' });
-      out.push(...parseInline(line.trim(), 0, false, math));
+      out.push(...parseInline(line.trim(), 0, false, math, fnState));
     });
     return out;
+  }
+
+  /**
+   * Top-level pass that collects `[^label]: ...` footnote definitions while skipping fenced
+   * code blocks and `$$` math blocks. Consumed definition lines are replaced with `''` so
+   * source line indices (headings, code blocks, task checkboxes) remain exact.
+   */
+  function extractFootnoteDefs(lines, math) {
+    const defs = new Map();
+    const bodyLines = lines.slice();
+    const mathState = { on: math, noClose: false };
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+      let m;
+
+      if ((m = RE.fence.exec(line))) {
+        const fenceChar = m[1][0];
+        const fenceLen = m[1].length;
+        i++;
+        while (i < lines.length) {
+          const t = lines[i].trim();
+          if (t.length >= fenceLen && t[0] === fenceChar && t === fenceChar.repeat(t.length)) break;
+          i++;
+        }
+        i++;
+        continue;
+      }
+
+      if (math && line.includes('$$') && isMathFence(line)) {
+        const end = mathBlockEnd(lines, i, mathState);
+        if (end >= 0) {
+          i = end + 1;
+          continue;
+        }
+      }
+
+      if ((m = RE.fnDef.exec(line))) {
+        const label = m[1];
+        const first = m[2];
+        const accepted = defs.has(label) || defs.size < MAX_FOOTNOTES;
+        if (!accepted) { i++; continue; }
+
+        const defLines = [first];
+        let j = i + 1;
+        while (j < lines.length) {
+          if (RE.fnCont.test(lines[j])) {
+            defLines.push(lines[j].replace(/^(?:\t| {2,4})/, ''));
+            j++;
+            continue;
+          }
+          if (!lines[j].trim()) {
+            let k = j + 1;
+            while (k < lines.length && !lines[k].trim()) k++;
+            if (k < lines.length && RE.fnCont.test(lines[k])) {
+              for (let b = j; b < k; b++) defLines.push('');
+              j = k;
+              continue;
+            }
+            break;
+          }
+          break;
+        }
+
+        if (!defs.has(label)) defs.set(label, defLines);
+        for (let p = i; p < j; p++) bodyLines[p] = '';
+        i = j;
+        continue;
+      }
+
+      i++;
+    }
+
+    return { bodyLines, defs };
   }
 
   function splitRow(line) {
@@ -373,10 +475,10 @@
       || RE.ul.test(line) || RE.ol.test(line) || isTableStart(lines, i) || startsMath(lines, i, state);
   }
 
-  function parseBlocks(lines, offset, depth, math) {
+  function parseBlocks(lines, offset, depth, math, fnState = null) {
     const blocks = [];
     const state = { on: math, noClose: false };
-    const inl = (text) => parseInline(text, 0, false, math);
+    const inl = (text) => parseInline(text, 0, false, math, fnState);
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
@@ -436,8 +538,18 @@
         const start = i;
         const inner = [];
         while (i < lines.length && (m = RE.quote.exec(lines[i]))) { inner.push(m[1]); i++; }
+        const cm = inner.length > 0 ? RE.callout.exec(inner[0].trim()) : null;
+        if (cm) {
+          const kind = cm[1].toLowerCase();
+          const rest = inner.slice(1);
+          const children = depth < MAX_QUOTE_DEPTH
+            ? parseBlocks(rest, offset + start + 1, depth + 1, math, fnState)
+            : [{ type: 'paragraph', children: [{ type: 'text', value: rest.join('\n') }] }];
+          blocks.push({ type: 'callout', kind, children });
+          continue;
+        }
         const children = depth < MAX_QUOTE_DEPTH
-          ? parseBlocks(inner, offset + start, depth + 1, math)
+          ? parseBlocks(inner, offset + start, depth + 1, math, fnState)
           : [{ type: 'paragraph', children: [{ type: 'text', value: inner.join('\n') }] }];
         blocks.push({ type: 'quote', children });
         continue;
@@ -482,16 +594,30 @@
       const para = [line];
       i++;
       while (i < lines.length && lines[i].trim() && !startsBlock(lines, i, state)) { para.push(lines[i]); i++; }
-      blocks.push({ type: 'paragraph', children: inlineLines(para, math) });
+      blocks.push({ type: 'paragraph', children: inlineLines(para, math, fnState) });
     }
     return blocks;
   }
 
   /** `opts.math === false`: no formula nodes at all (the "Turn off math formulas" setting). */
   function parse(src, opts) {
-    const lines = String(src == null ? '' : src).replace(/\r\n?/g, '\n').split('\n');
-    return parseBlocks(lines, 0, 0, mathOn(opts));
+    const raw = String(src == null ? '' : src).replace(/\r\n?/g, '\n');
+    const lines = raw.split('\n');
+    const math = mathOn(opts);
+    if (!raw.includes('[^')) return parseBlocks(lines, 0, 0, math, null);
+    const { bodyLines, defs } = extractFootnoteDefs(lines, math);
+    const fnState = defs.size > 0 ? { defs, used: new Map(), order: [] } : null;
+    const blocks = parseBlocks(bodyLines, 0, 0, math, fnState);
+    if (fnState && fnState.order.length > 0) {
+      const items = fnState.order.map((entry) => ({
+        num: entry.num,
+        refCount: entry.count,
+        children: parseBlocks(fnState.defs.get(entry.label), 0, 0, math, null),
+      }));
+      blocks.push({ type: 'footnotes', items });
+    }
+    return blocks;
   }
 
-  return { parse, parseInline: inline, safeUrl, isTagName, refUrl };
+  return { parse, parseInline: inline, safeUrl, isTagName, refUrl, CALLOUT_KINDS, MAX_FOOTNOTES };
 });

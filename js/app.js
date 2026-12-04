@@ -13,6 +13,7 @@
   const themeCore = window.NP.theme;
   const folders = window.NP.folders;
   const nav = window.NP.nav;
+  const tables = window.NP.tables;
   const diff = window.NP.diff;
   const diffview = window.NP.diffview;
   const { PlatformError } = window.NP.platformFactory;
@@ -3752,6 +3753,13 @@
       h('code', null, body));
   }
 
+  /** Scrolls to a footnote or back-link inside its own surface without changing the URL fragment. */
+  function jumpFootnote(container, targetId) {
+    if (!container || typeof targetId !== 'string' || !/^fn(?:ref)?-(?:preview|ref)-\d+(?:-\d+)?$/.test(targetId)) return;
+    const el = document.getElementById(targetId);
+    if (el && container.contains(el)) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   /**
    * The renderer's context: which [[links]] exist (locked notes have no title to match), whether task boxes can be
    * ticked, and the pictures of the note being drawn (`slot` names the place that shows them, for the registry of
@@ -3762,6 +3770,7 @@
     let drawn = 0;
     return {
       readOnly,
+      surface: slot === 'ref' ? 'ref' : 'preview',
       image: (id) => (note && slot && drawn++ < 2 * IM.LIMITS.perNote ? imageSource(note, id, slot) : null),
       noteExists: (target) => {
         if (!titles) titles = new Set(S.notes.filter((n) => !isLocked(n)).map((n) => titleOf(n).toLowerCase()));
@@ -3996,6 +4005,8 @@
       }
       const tag = t.closest('a[data-tag]');
       if (tag) { e.preventDefault(); setTag(tag.dataset.tag); return; }
+      const fn = t.closest('a[data-fn-target]');
+      if (fn) { e.preventDefault(); jumpFootnote(els.refBody, fn.dataset.fnTarget); return; }
       const copy = t.closest('button[data-copy]');
       if (copy) {
         const note = noteById(ref.id);
@@ -6660,6 +6671,11 @@
       C('Format', 'Link', () => formatAction('link'), null, markdownEditable),
       C('Format', 'Quote', () => formatAction('quote'), null, markdownEditable),
       C('Format', 'Bulleted list', () => formatAction('list'), null, markdownEditable),
+      C('Format', 'Format table', () => runTableEdit('formatAt'), null, markdownEditable),
+      C('Format', 'Table: add row below', () => runTableEdit('addRowBelow'), null, markdownEditable),
+      C('Format', 'Table: delete row', () => runTableEdit('deleteRow'), null, markdownEditable),
+      C('Format', 'Table: add column right', () => runTableEdit('addColumnRight'), null, markdownEditable),
+      C('Format', 'Table: delete column', () => runTableEdit('deleteColumn'), null, markdownEditable),
       C('View', 'Layout: Write only', () => setView('edit'), null, S.settings.view !== 'edit' && !refOpen()),
       C('View', 'Layout: Split', () => setView('split'), null, S.settings.view !== 'split' && !refOpen()),
       C('View', 'Layout: Read only', () => setView('preview'), null, S.settings.view !== 'preview' && !refOpen()),
@@ -6690,6 +6706,8 @@
       C('Insert', 'Insert date', () => insertText(T.ymd(new Date())), '/date', editable),
       C('Insert', 'Insert time', () => insertText(T.hm(new Date())), '/time', editable),
       C('Insert', 'Insert table', () => insertText(T.expandSlash('table', {}).text), '/table', editable),
+      C('Insert', 'Convert selection to table (CSV/TSV)', () => convertSelectionToTable(), null, markdownEditable && els.editor.selectionStart !== els.editor.selectionEnd),
+      C('Insert', 'Insert table from CSV/TSV…', () => insertTableFromDelimitedDialog(), null, markdownEditable),
       C('Insert', 'Insert image…', () => insertImageCommand(), null, editable),
       C('Insert', 'Insert redacted image…', () => insertRedactedImageCommand(), null, markdownEditable),
       C('Insert', 'Insert formula', () => insertSlash('math'), '/math', markdownEditable),
@@ -6993,6 +7011,126 @@
     const ns = T.numberStats(selectedText());
     if (!ns) { toast('Select some text that contains numbers.'); return; }
     toast(`${ns.count} numbers: sum ${calc.format(ns.sum)}, average ${calc.format(ns.avg)}, min ${calc.format(ns.min)}, max ${calc.format(ns.max)}.`);
+  }
+
+  // ----------------------------------------------------------- table tools
+
+  function runTableEdit(op) {
+    const note = active();
+    if (appLocked() || !isEditable(note) || isScript(note) || els.editor.hidden) return;
+    if (paneLayout().view === 'preview') {
+      toast('Switch to Write or Split layout to edit a table.');
+      return;
+    }
+    const ed = els.editor;
+    const value = ed.value;
+    const pos = ed.selectionStart;
+    if (!tables.findTableAt(value, pos)) {
+      toast('Place the cursor inside a Markdown table first.');
+      return;
+    }
+    const res = tables[op](value, pos);
+    if (!res) {
+      if (op === 'deleteRow') toast('Cannot delete the header or separator row.');
+      else if (op === 'deleteColumn') toast('Cannot delete the last remaining column.');
+      else if (op === 'addColumnRight') toast(`Tables can have at most ${tables.LIMITS.maxCols} columns.`);
+      else if (op === 'addRowBelow') toast(`Tables can have at most ${tables.LIMITS.maxRows.toLocaleString()} rows.`);
+      else toast('Could not edit this table.');
+      return;
+    }
+    const nextLen = value.length - (res.end - res.start) + res.text.length;
+    if (nextLen > store.LIMITS.body) {
+      toast('That change would exceed the note size limit.', 'error');
+      return;
+    }
+    replaceRange(res.start, res.end, res.text, res.caret);
+  }
+
+  function convertSelectionToTable() {
+    const note = active();
+    if (appLocked() || !isEditable(note) || isScript(note) || els.editor.hidden) return;
+    if (paneLayout().view === 'preview') {
+      toast('Switch to Write or Split layout to convert text to a table.');
+      return;
+    }
+    const ed = els.editor;
+    const start = ed.selectionStart;
+    const end = ed.selectionEnd;
+    if (start === end) {
+      toast('Select CSV or TSV lines first.');
+      return;
+    }
+    const res = tables.fromDelimited(ed.value.slice(start, end));
+    if (!res.ok) {
+      toast(res.error, 'error');
+      return;
+    }
+    const nextLen = ed.value.length - (end - start) + res.text.length;
+    if (nextLen > store.LIMITS.body) {
+      toast('That table would exceed the note size limit.', 'error');
+      return;
+    }
+    replaceRange(start, end, res.text, start, start + res.text.length);
+    toast(`Converted to a ${res.cols}×${res.rows} table.`);
+  }
+
+  async function insertTableFromDelimitedDialog() {
+    const note = active();
+    if (appLocked() || !isEditable(note) || isScript(note)) return;
+    if (paneLayout().view === 'preview') {
+      toast('Switch to Write or Split layout to insert a table.');
+      return;
+    }
+    const gen = M.gen;
+    const lgen = lockGen;
+    const input = h('textarea', {
+      id: 'csv-input',
+      class: 'csv-input',
+      placeholder: 'Paste comma-separated (CSV) or tab-separated (TSV) rows…',
+      maxlength: String(tables.LIMITS.maxInput),
+    });
+    const delimSel = h('select', { id: 'csv-delim' },
+      h('option', { value: 'auto' }, 'Auto-detect (CSV or TSV)'),
+      h('option', { value: ',' }, 'Comma (CSV)'),
+      h('option', { value: '\t' }, 'Tab (TSV)'),
+    );
+    const errEl = h('p', { class: 'form-error', role: 'alert' });
+    const clearError = () => { errEl.textContent = ''; };
+    input.addEventListener('input', clearError);
+    delimSel.addEventListener('change', clearError);
+
+    const converted = await showDialog({
+      title: 'Insert table from CSV/TSV',
+      className: 'csv-dialog',
+      sensitive: true,
+      initialFocus: '#csv-input',
+      body: [
+        h('label', { class: 'field' }, h('span', null, 'Delimiter'), delimSel),
+        h('label', { class: 'field' }, h('span', null, 'CSV or TSV text'), input),
+        errEl,
+      ],
+      actions: [
+        { label: 'Cancel', value: null },
+        { label: 'Insert table', submit: true, className: 'btn-primary' },
+      ],
+      onSubmit: () => {
+        const opts = delimSel.value === 'auto' ? {} : { delimiter: delimSel.value };
+        const r = tables.fromDelimited(input.value, opts);
+        if (!r.ok) { errEl.textContent = r.error; input.focus(); return undefined; }
+        return r;
+      },
+    });
+    input.value = '';
+    if (!converted) return;
+    if (gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || isScript(note)) return;
+    const ed = els.editor;
+    const p = templates.place(ed.value, { text: converted.text, caret: converted.text.length, block: true }, ed.selectionStart, ed.selectionEnd);
+    if (p.length > store.LIMITS.body) {
+      toast('That table would exceed the note size limit.', 'error');
+      return;
+    }
+    replaceRange(p.start, p.end, p.text, p.caret);
+    toast(`Inserted a ${converted.cols}×${converted.rows} table.`);
   }
 
   // -------------------------------------------------------- security tools
@@ -10714,6 +10852,8 @@
       if (wiki) { e.preventDefault(); openOrCreateByTitle(wiki.dataset.wiki); return; }
       const tag = e.target.closest('a[data-tag]');
       if (tag) { e.preventDefault(); setTag(tag.dataset.tag); return; }
+      const fn = e.target.closest('a[data-fn-target]');
+      if (fn) { e.preventDefault(); jumpFootnote(els.preview, fn.dataset.fnTarget); return; }
       const copy = e.target.closest('button[data-copy]');
       if (copy) { copyText(copy.parentElement.querySelector('code').textContent); return; }
       const sev = e.target.closest('button[data-cvss]');
