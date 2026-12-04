@@ -140,31 +140,32 @@
   // through them only moves forward.
 
   /**
-   * Every unescaped `$` on this line, in order, and for each whether it may close a formula. A formula ends at the
-   * FIRST `$` after its opening one, or it is not a formula: in `$5 and $x$` the price stays text and `$x$` is read.
+   * Every unescaped `$` on this line, in order, whether it may close a formula, and how many backticks stood before
+   * it. A formula ends at the FIRST `$` after its opening one, and never crosses a backtick (so code spans stay
+   * intact and never desync with `$...$`).
    */
   function mathDollars(src) {
     const at = [];
     const closes = [];
+    const ticks = [];
     const n = src.length;
     let slashes = 0;
+    let tickCount = 0;
     for (let k = 0; k < n; k++) {
       const c = src[k];
       if (c === '\\') { slashes++; continue; }
-      if (c === '`' && slashes % 2 === 0 && k + 2 < n && src[k + 1] !== '`') {
-        const end = src.indexOf('`', k + 1);
-        if (end > k + 1) { k = end; slashes = 0; continue; }
-      }
+      if (c === '`') { tickCount++; slashes = 0; continue; }
       if (c === '$' && slashes % 2 === 0) {
         const before = k > 0 ? src[k - 1] : ' ';
         const after = k + 1 < n ? src[k + 1] : '';
         const prevDollar = at.length > 0 && at[at.length - 1] === k - 1;
         at.push(k);
         closes.push(!prevDollar && !WS.test(before) && after !== '$' && after !== '(' && after !== '{' && !(after !== '' && WORDY.test(after)));
+        ticks.push(tickCount);
       }
       slashes = 0;
     }
-    return { at, closes };
+    return { at, closes, ticks };
   }
 
   // A `$` before one of these is a shell variable ($#, $?, $!, $@, $*), never the start of a formula.
@@ -249,7 +250,8 @@
           if (dollars === null) dollars = mathDollars(src);
           while (dollar < dollars.at.length && dollars.at[dollar] <= i) dollar++;
           const end = dollar < dollars.at.length ? dollars.at[dollar] : -1;
-          if (end >= i + 2 && dollars.closes[dollar]) {
+          const openTicks = dollar > 0 && dollars.at[dollar - 1] === i ? dollars.ticks[dollar - 1] : -1;
+          if (end >= i + 2 && dollars.closes[dollar] && dollars.ticks[dollar] === openTicks) {
             push({ type: 'math', display: false, source: src.slice(i + 1, end) }, end + 1 - i);
             continue;
           }

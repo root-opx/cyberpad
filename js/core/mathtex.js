@@ -145,11 +145,32 @@
   const isAsciiLetter = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
   const isDigit = (c) => c >= '0' && c <= '9';
   const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
-  /** Control characters and the characters that reorder text are not part of any formula. */
+  /** Control, format (\p{Cf}), line/paragraph separator, surrogate and noncharacter code points are not part of any formula. */
   function forbiddenCode(cp) {
-    return cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff)
-      || cp === 0x200e || cp === 0x200f || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) || cp === 0xfeff
-      || cp === 0xfffe || cp === 0xffff;
+    return cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp === 0xad
+      || (cp >= 0x0600 && cp <= 0x0605) || cp === 0x061c || cp === 0x06dd || cp === 0x070f
+      || cp === 0x0890 || cp === 0x0891 || cp === 0x08e2 || cp === 0x180e
+      || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f)
+      || (cp >= 0xd800 && cp <= 0xdfff) || (cp >= 0xfdd0 && cp <= 0xfdef) || cp === 0xfeff
+      || (cp >= 0xfff9 && cp <= 0xfffb) || (cp & 0xfffe) === 0xfffe
+      || cp === 0x110bd || cp === 0x110cd || (cp >= 0x13430 && cp <= 0x1343f)
+      || (cp >= 0x1bca0 && cp <= 0x1bca3) || (cp >= 0x1d173 && cp <= 0x1d17a)
+      || cp === 0xe0001 || (cp >= 0xe0020 && cp <= 0xe007f);
+  }
+
+  /** Strips forbidden code points and truncates to at most 40 UTF-16 code units without splitting a surrogate pair. */
+  function cleanWhat(value) {
+    const str = String(value == null ? '' : value);
+    let out = '';
+    for (let i = 0; i < str.length; ) {
+      const cp = str.codePointAt(i);
+      const len = cp > 0xffff ? 2 : 1;
+      i += len;
+      if (forbiddenCode(cp)) continue;
+      if (out.length + len > 40) break;
+      out += len === 2 ? str.slice(i - 2, i) : str[i - 1];
+    }
+    return out;
   }
 
   // Letters and digits in another alphabet are other characters (the Mathematical Alphanumeric Symbols block),
@@ -199,7 +220,7 @@
     }
 
     fail(message, at, what) {
-      throw new Fail(message, at, String(what == null ? '' : what).slice(0, 40));
+      throw new Fail(message, at, cleanWhat(what));
     }
 
     step(at) {
@@ -350,9 +371,20 @@
         if (c === '}') break;
         if (c === '{') this.fail(`Braces cannot be nested inside ${forWhat}`, i, '{');
         if (c === '\\') {
-          const d = i + 1 < this.n ? s[i + 1] : '';
+          if (i + 1 >= this.n) this.fail('A backslash with nothing after it', i, '\\');
+          const d = s[i + 1];
           if (d === '{' || d === '}' || d === '\\' || d === ' ' || own(ESCAPED_CHARS, d)) { out += d === '\\' ? '\\' : d; i += 2; }
-          else this.fail(`Commands do not work inside ${forWhat}`, i, s.slice(i, i + 12));
+          else {
+            const cp = s.codePointAt(i + 1);
+            if (forbiddenCode(cp)) this.fail('A character that cannot be in a formula', i + 1, '');
+            let j = i + 1;
+            if (isAsciiLetter(d)) {
+              while (j < this.n && isAsciiLetter(s[j])) j++;
+            } else {
+              j += cp > 0xffff ? 2 : 1;
+            }
+            this.fail(`Commands do not work inside ${forWhat}`, i, s.slice(i, j));
+          }
         } else {
           const cp = s.codePointAt(i);
           if (c === '\n' || c === '\r' || c === '\t') out += ' ';

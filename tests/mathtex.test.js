@@ -156,6 +156,13 @@ test('the accessible label is the formula as typed, as an attribute value on <ma
   assert.deepEqual(el.attrs, { display: 'inline', 'aria-label': src });
   assert.equal(mathml.render(parse('x').tree, { doc: fakeDocument(), label: 'y'.repeat(5000) }).attrs['aria-label'].length, 2000);
   assert.deepEqual(mathml.render(parse('x').tree, { doc: fakeDocument(), label: 7 }).attrs, { display: 'inline' });
+  // Direct render() callers: control/BiDi/format/surrogate chars are stripped and truncation never splits a surrogate pair.
+  const emojiEdge = mathml.render(parse('x').tree, { doc: fakeDocument(), label: `${'a'.repeat(1999)}😀` }).attrs['aria-label'];
+  assert.equal(emojiEdge.length, 1999);
+  assert.equal(emojiEdge, 'a'.repeat(1999));
+  const cleaned = mathml.render(parse('x').tree, { doc: fakeDocument(), label: 'x\u0000\u202ey\u200bz\u061c\ud800\n1' }).attrs['aria-label'];
+  assert.equal(cleaned, 'xyz 1');
+  assert.deepEqual(mathml.render(parse('x').tree, { doc: fakeDocument(), label: '\u0000\u202e\ud800' }).attrs, { display: 'inline' });
 });
 
 test('every entry of every table is read and drawn', () => {
@@ -281,9 +288,28 @@ test('what is malformed is refused whole, with the place and the reason', () => 
   fails(raw`\text x`, /needs braces/);
   fails(raw`\operatorname{}`, /needs a name/);
   fails(`\\operatorname{${'a'.repeat(41)}}`, /Too long/);
-  for (const bad of ['\u0000', 'a\u0007b', '\u001b[31m', 'a\u202eb', 'a\u2066b', '\ud800', 'x\udc00y', '\ufeffx', '\\\u0001', raw`\text{` + '\u0000}']) {
-    fails(bad, /A character that cannot be in a formula/);
+  for (const bad of ['\u0000', 'a\u0007b', '\u001b[31m', 'a\u202eb', 'a\u2066b', '\ud800', 'x\udc00y', '\ufeffx', '\\\u0001', raw`\text{` + '\u0000}',
+    'a\u061cb', 'a\u200bb', 'a\u2028b', 'a\u2029b', 'a\ufdd0b', 'a\u{1fffe}b', 'a\u00adb', 'a\u2060b', '\\text{a\u061cb}', '\\text{\\\u202eEVIL}']) {
+    const r = fails(bad, /A character that cannot be in a formula/);
+    assert.equal(r.what, '');
   }
+  // r.what never leaks forbidden characters or lone surrogates.
+  const checkCleanWhat = (s) => {
+    for (let i = 0; i < s.length; ) {
+      const cp = s.codePointAt(i);
+      assert.ok(!(cp >= 0xd800 && cp <= 0xdfff), `lone surrogate in ${JSON.stringify(s)}`);
+      assert.ok(cp >= 0x20 && !(cp >= 0x7f && cp <= 0x9f), `control char in ${JSON.stringify(s)}`);
+      assert.ok(!/^\p{Cf}$/u.test(String.fromCodePoint(cp)), `format char in ${JSON.stringify(s)}`);
+      i += cp > 0xffff ? 2 : 1;
+    }
+  };
+  const leaked = fails(raw`\text{\a` + '\u202eEVIL\u0000}', /Commands do not work inside \\text/);
+  assert.equal(leaked.what, raw`\a`);
+  checkCleanWhat(leaked.what);
+  const emojiLong = fails(`\\begin{${'😀'.repeat(20)}}\\end{}`, /Too long/);
+  checkCleanWhat(emojiLong.what);
+  const emojiEnv = fails(`\\begin{${'😀'.repeat(10)}}\\end{}`, /environment is not supported/);
+  checkCleanWhat(emojiEnv.what);
 });
 
 test('limits: 2,000 characters, 20 levels, 30 by 30', () => {
@@ -307,6 +333,11 @@ test('limits: 2,000 characters, 20 levels, 30 by 30', () => {
   fails(`x^${raw`\frac1`.repeat(20)}2`, /Nested more than 20 levels deep/);
   fails(`${raw`\sqrt`.repeat(21)} x`, /Nested more than 20 levels deep/);
   fails(`${raw`\hat`.repeat(21)} x`, /Nested more than 20 levels deep/);
+  // A 20-level valid formula whose tree expands deeply (script + fenced + row + frac per level) still renders cleanly.
+  const deepBinom = `${raw`\binom{1}{`.repeat(20)}x${`}'`.repeat(20)}`;
+  const deepRes = parse(deepBinom);
+  assert.equal(deepRes.ok, true);
+  assertAllowed(mathml.render(deepRes.tree, { doc: fakeDocument(), display: true }), '20 nested binom with primes');
   const matrix = (rows, cols) => `\\begin{matrix}${Array.from({ length: rows }, () => Array.from({ length: cols }, () => 'a').join('&')).join('\\\\')}\\end{matrix}`;
   const ok = parse(matrix(30, 30));
   assert.equal(ok.ok, true);
@@ -381,7 +412,7 @@ test('fuzz: 20,000 strings of LaTeX-like pieces never throw, stay fast, and draw
     '\\', '$', '%', '#', '"', '`', '@', '\u0000', '\ud800', '\u202e', 'é', 'λ', '∑', '→', '😀', '<script>', '<math>', 'javascript:', 'href=', 'style='];
   const allowedTypes = new Set(mathtex.NODE_TYPES);
   const checkTree = (n, depth, where) => {
-    assert.ok(depth <= 64, where);
+    assert.ok(depth <= 128, where);
     if (Array.isArray(n)) { for (const c of n) checkTree(c, depth + 1, where); return; }
     if (!n || typeof n !== 'object') return;
     assert.ok(allowedTypes.has(n.type), `${where}: node type ${n.type}`);
@@ -453,6 +484,8 @@ test('the drawing code refuses a tree it did not expect: no element, attribute o
   assert.throws(() => mathml.render(row(deep), { doc, display: true }), /too deep/);
   const wide = row(...Array.from({ length: 60000 }, () => ({ type: 'num', text: '1' })));
   assert.throws(() => mathml.render(wide, { doc, display: true }), /too large/);
+  const emptyRows = row({ type: 'table', rows: Array.from({ length: 100000 }, () => []), align: [] });
+  assert.throws(() => mathml.render(emptyRows, { doc, display: true }), /too large/);
   // Text is text, whatever it says.
   const el = mathml.render(row({ type: 'ident', text: '<img src=x onerror=alert(1)>' }), { doc, display: true });
   assert.deepEqual(el.children[0].children, [{ text: '<img src=x onerror=alert(1)>' }]);
@@ -506,7 +539,7 @@ test('static: no markup strings, one way to make an element and one to set an at
   assert.equal((code(ui).match(/createElementNS\(/g) || []).length, 1);
   assert.match(code(ui), /if \(!ELEMENTS\.includes\(name\)\) throw new Error\(`MathML element not allowed: \$\{name\}`\);\s*return doc\.createElementNS\(NS, name\);/);
   assert.doesNotMatch(code(ui), /createElement\(/);
-  assert.deepEqual(code(ui).match(/\w+\.setAttribute\([^)]*\)/g), ['el.setAttribute(name, value)', "math.setAttribute('aria-label', label.length > MAX_LABEL ? label.slice(0, MAX_LABEL)"]);
+  assert.deepEqual(code(ui).match(/\w+\.setAttribute\([^)]*\)/g), ['el.setAttribute(name, value)', "math.setAttribute('aria-label', clean)"]);
   assert.doesNotMatch(code(ui), /setAttributeNS|\.style\b|className|classList|\.href|\.src\b|NP\.dom/);
   // The page: the fallback's reason is a property, the 500 limit is there, and the setting reaches the parser as an option.
   assert.match(render, /el\.title = reason;/);

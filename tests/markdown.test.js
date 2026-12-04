@@ -444,6 +444,12 @@ test('math: nothing is a formula inside inline code or fenced code blocks', () =
     { type: 'text', value: ' and ' },
     { type: 'math', display: false, source: 'x' },
   ]);
+  // Inline math never crosses a backtick, preventing desync with inline code spans.
+  for (const src of ['$a`$ and `x$`', '$a` and `x$`']) {
+    const nodes = parseInline(src);
+    assert.equal(mathNodes(nodes).length, 0, src);
+    assert.ok(nodes.some((n) => n.type === 'code'), src);
+  }
   const code = parse('```\n$x$\n$$\nx^2\n$$\n```');
   assert.equal(code.length, 1);
   assert.equal(code[0].type, 'code');
