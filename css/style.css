@@ -1940,6 +1940,56 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
 .image-frame .note-img { width: auto; max-height: 68vh; margin: 0 auto; object-fit: contain; }
 .image-alt { margin: 0.6rem 0 0; font-size: var(--fs-s); color: var(--dim); overflow-wrap: anywhere; }
 
+/* ---------- screenshot redaction (js/ui/redact.js) ---------- */
+.modal.redact-modal { width: min(64rem, calc(100vw - 2rem)); }
+.redact-view { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; }
+.redact-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.65rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.redact-group { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.redact-mode[aria-pressed="true"] {
+  border-color: var(--cool);
+  color: var(--cool);
+  background: color-mix(in srgb, var(--cool) 14%, transparent);
+}
+.redact-count {
+  font-size: var(--fs-xs);
+  font-family: var(--mono);
+  color: var(--dim);
+  white-space: nowrap;
+}
+.redact-hint { margin: 0; font-size: var(--fs-s); color: var(--dim); }
+.redact-stage {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow: auto;
+  max-height: 65vh;
+}
+.redact-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 62vh;
+  width: auto;
+  height: auto;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  border: 1px solid var(--line);
+}
+
 /* ---------- formulas (MathML made by js/ui/mathml.js) ---------- */
 /* No font is added: the browser's own math font is used. The formula takes the text colour. */
 .preview .math-inline { white-space: nowrap; }

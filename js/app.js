@@ -4006,7 +4006,7 @@
       }
       const sev = t.closest('button[data-cvss]');
       // Read-only: from the pane the calculator can only be looked at and copied from. It never writes into the
-      // note in the editor, which is another note. (The larger view of an image has no write action at all.)
+      // note in the editor, which is another note. (In showImageDialog, Redact… is only enabled from the preview, never from the pane.)
       if (sev) { cvssDialog(sev.dataset.cvss, { readOnly: true, copyFrom: refCopySource() }); return; }
       const pic = t.closest('button[data-image]');
       if (pic) showImageDialog(noteById(ref.id), pic.dataset.image, pic);
@@ -4211,17 +4211,32 @@
    */
   async function reencodeImage(bytes, info) {
     if (typeof createImageBitmap !== 'function') return { ok: false, reason: 'unsupported' };
+    let decoded = null;
     let bitmap = null;
     try {
       try {
-        bitmap = await createImageBitmap(new Blob([bytes], { type: info.mime }));
+        decoded = await createImageBitmap(new Blob([bytes], { type: info.mime }));
       } catch (err) {
         console.error('image decode failed', errName(err));
         return { ok: false, reason: 'decode' };
       }
+      bitmap = decoded;
       if (!IM.decodedMatches(info, bitmap.width, bitmap.height)) return { ok: false, reason: 'mismatch' };
       const size = IM.targetSize(bitmap.width, bitmap.height);
       if (!size) return { ok: false, reason: 'dimensions' };
+      if (typeof info.transform === 'function') {
+        const scaled = scaleToCanvas(decoded, size);
+        if (typeof decoded.close === 'function') decoded.close();
+        decoded = null;
+        if (!scaled) return { ok: false, reason: 'unsupported' };
+        try {
+          bitmap = await info.transform(scaled);
+        } finally {
+          scaled.width = 0;
+          scaled.height = 0;
+        }
+        if (!bitmap) return { ok: false, reason: 'cancelled' };
+      }
       const first = await encodeBitmap(bitmap, size, info.mime);
       if (first.ok || first.reason !== 'too-big' || info.mime !== 'image/png') return first;
       const second = await encodeBitmap(bitmap, size, 'image/jpeg');
@@ -4230,8 +4245,19 @@
       console.error('image prepare failed', errName(err));
       return { ok: false, reason: 'encode' };
     } finally {
-      if (bitmap && typeof bitmap.close === 'function') bitmap.close();
+      if (bitmap && bitmap !== decoded) { bitmap.width = 0; bitmap.height = 0; }
+      if (decoded && typeof decoded.close === 'function') decoded.close();
     }
+  }
+
+  function scaleToCanvas(bitmap, size) {
+    const canvas = h('canvas');
+    canvas.width = size.w;
+    canvas.height = size.h;
+    const pen = canvas.getContext('2d');
+    if (!pen) { canvas.width = 0; canvas.height = 0; return null; }
+    pen.drawImage(bitmap, 0, 0, size.w, size.h);
+    return canvas;
   }
 
   /** One encoding of a decoded picture at `size` as `mime` (from the allow-list), checked: see reencodeImage. */
@@ -4371,7 +4397,8 @@
    * with the note's key; only then are the entry and its reference added, in one step. A refusal says why and
    * changes nothing. Resolves whether the image was added.
    */
-  async function addImageFile(file, alt = 'image') {
+  async function addImageFile(file, alt = 'image', opts = null) {
+    const redact = Boolean(opts && opts.redact);
     const refuse = (reason) => { toast(IM.reasonText(reason), 'error'); return false; };
     if (appLocked()) return false;
     const note = active();
@@ -4384,9 +4411,10 @@
     const early = IM.addProblem({ count: imagesOf(note).length, used: imageBytesUsed(), size: 1 });
     if (early) return refuse(early);
     const gen = M.gen;
+    const lgen = lockGen;
     const key = note.cipher ? S.keys.get(note.id) : null;
     // The page was cleared, or the note was left, locked, re-keyed or turned into a script while this waited: nothing is added.
-    const stale = () => gen !== M.gen || appLocked() || active() !== note || !isEditable(note) || isScript(note)
+    const stale = () => gen !== M.gen || lgen !== lockGen || appLocked() || active() !== note || !isEditable(note) || isScript(note)
       || (note.cipher ? S.keys.get(note.id) : null) !== key;
     imageBusy = true;
     try {
@@ -4394,9 +4422,10 @@
       if (stale()) return false;
       const info = IM.inspect(bytes);
       if (!info.ok) return refuse(info.reason);
+      if (redact) info.transform = (scaled) => redactImageDialog(scaled, 'Redact image', { allowEmpty: true });
       const made = await reencodeImage(bytes, info);
       if (stale()) return false;
-      if (!made.ok) return refuse(made.reason);
+      if (!made.ok) return made.reason === 'cancelled' ? false : refuse(made.reason);
       // The same validation a stored image gets on load, and the full check of its bytes.
       const entry = IM.validateEntry({ id: IM.newId(), mime: made.mime, w: made.w, h: made.h, data: IM.toBase64(made.bytes) });
       if (!entry || !IM.entryBytes(entry)) return refuse('encode');
@@ -4426,12 +4455,18 @@
       }
       markChanged();
       replaceRange(place.start, place.end, place.text); // its input event saves (or seals) and redraws, as typing does
+      const addedId = entry.id;
+      const redactAction = redact ? null : [{ label: 'Redact…', fn: () => { redactExistingImage(note, addedId); } }];
       if (first && platform.isDesktop && note.file) {
         toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.');
+      } else if (redact) {
+        toast(made.asJpeg
+          ? `Redacted image added as JPEG (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
+          : `Redacted image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`);
       } else {
         toast(made.asJpeg
           ? `Image added as JPEG (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
-          : `Image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`);
+          : `Image added (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}).`, 'info', redactAction);
       }
       return true;
     } catch (err) {
@@ -4456,6 +4491,152 @@
       if (file) addImageFile(file);
     }, { once: true });
     input.click();
+  }
+
+  /** Insert redacted image…: picks a file and opens the redaction modal before anything is added to the note. */
+  function insertRedactedImageCommand() {
+    if (appLocked()) return;
+    const problem = imageTargetProblem(active());
+    if (problem) { toast(problem, 'error'); return; }
+    const input = h('input', { type: 'file', hidden: true });
+    input.accept = 'image/png,image/jpeg';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (file) addImageFile(file, 'image', { redact: true });
+    }, { once: true });
+    input.click();
+  }
+
+  /**
+   * Interactive redaction modal (`sensitive: true`): lets the user draw blackout or pixelate boxes on `bitmap`,
+   * supports Ctrl+Z inside the modal, and always disposes all canvas/pixel buffers in `finally`.
+   * Resolves a fresh redacted `<canvas>` on Apply, or `null` on Cancel, Esc, lock, or no changes when required.
+   */
+  async function redactImageDialog(bitmap, title = 'Redact image', opts = {}) {
+    if (appLocked() || !bitmap || !window.NP || !window.NP.redactui) return null;
+    const gen = M.gen;
+    const lgen = lockGen;
+    const allowEmpty = Boolean(opts && opts.allowEmpty);
+    let ui = null;
+    try {
+      ui = window.NP.redactui.buildRedactor(bitmap);
+    } catch (err) {
+      console.error('image redact init failed', errName(err));
+      return null;
+    }
+    const onKeyDown = (e) => {
+      if (appLocked() || !els.modal.open) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        ui.undo();
+      }
+    };
+    els.modal.addEventListener('keydown', onKeyDown);
+    try {
+      const res = await showDialog({
+        title,
+        className: 'wide redact-modal',
+        sensitive: true,
+        body: [ui.el],
+        actions: [
+          { label: 'Cancel', value: null },
+          { label: 'Apply redaction', value: 'apply', className: 'btn-primary' },
+        ],
+        initialFocus: '.redact-mode',
+      });
+      if (res !== 'apply' || appLocked() || gen !== M.gen || lgen !== lockGen) return null;
+      if (!allowEmpty && !ui.hasChanges()) {
+        toast('No redactions were drawn.');
+        return null;
+      }
+      return ui.renderFinalCanvas();
+    } finally {
+      els.modal.removeEventListener('keydown', onKeyDown);
+      ui.dispose();
+    }
+  }
+
+  /**
+   * Redacts an existing stored image of an editable Markdown note in place: decodes via the standard verified path,
+   * opens the sensitive redaction modal, re-encodes under the 2 MB / 20 MB limits (accounting for replacing the old
+   * entry), re-seals under the note's key when encrypted, revokes stale blob URLs, redraws, and persists.
+   */
+  async function redactExistingImage(note, id) {
+    const refuse = (reason) => { toast(IM.reasonText(reason), 'error'); return false; };
+    if (appLocked()) return false;
+    if (!note || noteById(note.id) !== note || active() !== note || !isEditable(note) || isScript(note)) return false;
+    if (imageBusy) { toast('Another image is still being added. Try again in a moment.'); return false; }
+    const entry = imageEntry(note, id);
+    const bytes = entry ? IM.entryBytes(entry) : null;
+    if (!entry || !bytes) { toast('That image is not available to redact.', 'error'); return false; }
+    const info = IM.inspect(bytes);
+    if (!info.ok) return refuse(info.reason);
+    const gen = M.gen;
+    const lgen = lockGen;
+    const key = note.cipher ? S.keys.get(note.id) : null;
+    const stale = () => gen !== M.gen || lgen !== lockGen || appLocked() || noteById(note.id) !== note
+      || active() !== note || !isEditable(note) || isScript(note)
+      || (note.cipher ? S.keys.get(note.id) : null) !== key
+      || !imagesOf(note).some((e) => e && e.id === id);
+    imageBusy = true;
+    try {
+      const req = { ...info, transform: (scaled) => redactImageDialog(scaled, 'Redact image', { allowEmpty: false }) };
+      const made = await reencodeImage(bytes, req);
+      if (stale()) return false;
+      if (!made.ok) return made.reason === 'cancelled' ? false : refuse(made.reason);
+      const fresh = IM.validateEntry({ id, mime: made.mime, w: made.w, h: made.h, data: IM.toBase64(made.bytes) });
+      if (!fresh || !IM.entryBytes(fresh)) return refuse('encode');
+      const checkBudget = () => {
+        const list = imagesOf(note);
+        const idx = list.findIndex((e) => e && e.id === id);
+        if (idx < 0) return { idx: -1, problem: 'decode' };
+        const oldSize = IM.entryBytesCount(list[idx]);
+        const usedWithout = Math.max(0, imageBytesUsed() - oldSize);
+        return {
+          idx,
+          list,
+          problem: IM.addProblem({ count: Math.max(0, list.length - 1), used: usedWithout, size: made.bytes.length }),
+        };
+      };
+      const pre = checkBudget();
+      if (pre.idx < 0) return false;
+      if (pre.problem) return refuse(pre.problem);
+      let sealed = null;
+      if (key) {
+        try {
+          [sealed] = await sealImages(key, [fresh]);
+        } catch (err) {
+          console.error('image seal failed', errName(err));
+          return refuse('seal');
+        }
+        if (stale()) return false;
+      }
+      const post = checkBudget();
+      if (post.idx < 0) return false;
+      if (post.problem) return refuse(post.problem);
+      const next = [...post.list];
+      if (sealed) {
+        next[post.idx] = sealed;
+        const open = S.imgPlain.get(note.id);
+        if (open) open.set(id, fresh);
+      } else {
+        next[post.idx] = fresh;
+      }
+      note.images = next;
+      note.updated = Date.now();
+      imageUrls.releaseNote(note.id);
+      if (ref.id === note.id) ref.shown = null;
+      renderPreview();
+      persistNow();
+      toast(made.asJpeg ? 'Image redacted (saved as JPEG).' : 'Image redacted.');
+      return true;
+    } catch (err) {
+      console.error('image redact failed', errName(err));
+      return refuse('encode');
+    } finally {
+      imageBusy = false;
+    }
   }
 
   const DROP_MAX = 20; // files taken from one drop, as for an import
@@ -4500,12 +4681,16 @@
   let imageDialogSeq = 0;
   async function showImageDialog(note, id, from) {
     if (!note || appLocked()) return;
+    const gen = M.gen;
+    const lgen = lockGen;
     const slot = `dialog:${++imageDialogSeq}`;
     const shown = from && typeof from.querySelector === 'function' ? from.querySelector('img') : null;
     const alt = shown && typeof shown.alt === 'string' ? shown.alt.slice(0, IM.LIMITS.alt) : '';
     const src = imageSource(note, id, slot);
     const img = src ? imageElement(src.src, alt, src.w, src.h) : null;
     if (!img) { imageUrls.end(slot); return; }
+    const fromPreview = Boolean(from && els.preview && els.preview.contains(from));
+    const canRedact = fromPreview && note === active() && isEditable(note) && !isScript(note) && !appLocked();
     const res = await showDialog({
       title: 'Image',
       className: 'wide image-view',
@@ -4515,6 +4700,7 @@
         h('p', { class: 'image-alt' }, alt ? `${alt} (${src.w} × ${src.h})` : `No description (${src.w} × ${src.h})`),
       ],
       actions: [
+        ...(canRedact ? [{ label: 'Redact…', value: 'redact' }] : []),
         ...(alt ? [{ label: 'Copy description', value: 'copy' }] : []),
         { label: 'Close', value: null, className: 'btn-primary' },
       ],
@@ -4522,6 +4708,10 @@
     });
     imageUrls.end(slot);
     imageUrls.sweep();
+    if (res === 'redact' && canRedact && !appLocked() && gen === M.gen && lgen === lockGen && active() === note && isEditable(note) && !isScript(note)) {
+      await redactExistingImage(note, id);
+      return;
+    }
     // From an encrypted note the clipboard is cleared afterwards; from a plain one (also in the reference pane, with an encrypted note in the editor) it is not.
     if (res === 'copy' && !appLocked()) copyText(alt, note.cipher ? true : NOT_FROM_NOTE);
   }
@@ -6466,6 +6656,7 @@
       C('Insert', 'Insert time', () => insertText(T.hm(new Date())), '/time', editable),
       C('Insert', 'Insert table', () => insertText(T.expandSlash('table', {}).text), '/table', editable),
       C('Insert', 'Insert image…', () => insertImageCommand(), null, editable),
+      C('Insert', 'Insert redacted image…', () => insertRedactedImageCommand(), null, markdownEditable),
       C('Insert', 'Insert formula', () => insertSlash('math'), '/math', markdownEditable),
       C('Insert', 'Templates…', () => templatesDialog()),
       ...S.templates.map((t) => C('Templates', `Template: ${t.name}`, () => insertTemplate(t.name), SLASH_NAMES.includes(t.name) ? null : `/${t.name}`, editable)),
