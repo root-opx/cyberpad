@@ -803,7 +803,8 @@
     }
     const n = store.createNote('');
     n.cipher = sealed.cipher;
-    n.folder = store.cleanFolder(folder);
+    const clean = store.cleanFolder(folder);
+    n.folder = clean && folders.canAddFolder(S.notes, clean).ok ? clean : '';
     S.notes.push(n);
     S.keys.set(n.id, sealed.keyInfo);
     S.plain.set(n.id, sealed.plain);
@@ -3065,8 +3066,8 @@
         'data-id': n.id,
         'data-group': n.folder,
       },
-      h('div', { class: 'note-item', 'data-id': n.id, 'aria-current': String(active) }, content),
-      h('button', { type: 'button', class: 'note-del', tabindex: '-1', 'data-id': n.id, 'aria-label': `Delete ${m.title}` }, '×'));
+      h('div', { class: 'note-item', 'data-id': n.id }, content),
+      h('button', { type: 'button', class: 'note-del', tabindex: '-1', 'aria-hidden': 'true', 'data-id': n.id, title: `Delete ${m.title}` }, '×'));
     } else {
       li = h('li', { class: 'note-row', 'data-id': n.id },
         h('button', {
@@ -3089,8 +3090,10 @@
     const list = visibleNotes();
     const q = S.query.trim();
     const flat = isFlatList();
+    const hadFocus = !flat && els.noteList.contains(document.activeElement);
     const frag = document.createDocumentFragment();
     treeRows = [];
+    let focusTarget = null;
     if (!list.length) {
       els.noteList.removeAttribute('role');
       els.noteList.removeAttribute('aria-label');
@@ -3229,6 +3232,7 @@
         if (pick && pick.el) {
           pick.el.setAttribute('tabindex', '0');
           treeFocusKey = pick.kind === 'folder' ? { kind: 'folder', path: pick.path } : { kind: 'note', id: pick.id };
+          focusTarget = pick.el;
         }
       }
     }
@@ -3238,6 +3242,7 @@
         : `${omitted} more notes not shown. Search to find them.`));
     }
     els.noteList.replaceChildren(frag);
+    if (hadFocus && !appLocked() && focusTarget) focusTarget.focus({ preventScroll: true });
     els.filterRow.hidden = !S.tag;
     els.filterLabel.textContent = S.tag ? `Tagged #${S.tag}` : '';
   }
@@ -3313,7 +3318,7 @@
 
   const FOLDER_SEG_MSG = `Folder names are 1 to ${store.LIMITS.folderName} characters, without / or \\, line breaks or invisible characters.`;
   const FOLDER_PATH_MSG = `Enter 1 to ${store.LIMITS.folderDepth} folder names separated by / (each 1 to ${store.LIMITS.folderName} characters, ${store.LIMITS.folderPath} total, without \\, line breaks or invisible characters).`;
-  const FOLDER_LIMIT_MSG = `You already have ${store.LIMITS.folders} folders across all levels. Use an existing folder.`;
+  const FOLDER_LIMIT_MSG = `That would exceed the limit of ${store.LIMITS.folders} folders across all levels.`;
 
   function folderReasonMsg(reason) {
     switch (reason) {
@@ -3469,6 +3474,7 @@
     });
     if (!path || appLocked()) return;
     if (!folders.canAddFolder(S.notes, path).ok) { toast(FOLDER_LIMIT_MSG, 'error'); return; }
+    S.tag = null; // clear any active tag filter so the new subfolder appears in the tree
     if (addNote('', 0, path)) toast(`Created note in ${path}.`);
   }
 
@@ -3640,7 +3646,7 @@
   }
 
   function dropTarget(e) {
-    const t = e.target instanceof Element ? e.target : null;
+    const t = e.target instanceof Element ? e.target : (e.target instanceof Node ? e.target.parentElement : null);
     if (!t || !els.noteList.contains(t)) return { group: '', markEl: null };
     const head = t.closest('.folder-head');
     if (head && els.noteList.contains(head)) return { group: head.dataset.folder || '', markEl: head };
@@ -4695,8 +4701,8 @@
     if (!els.findbar.hidden) computeMatches();
     runSecretScan();
     if (narrow.matches) setDrawer(false);
-    if (focus && isEditable(active())) els.editor.focus();
-    else if (isLocked(active())) els.unlockPass.focus();
+    if (focus && isEditable(active()) && paneLayout().view !== 'preview') els.editor.focus();
+    else if (focus && isLocked(active())) els.unlockPass.focus();
   }
 
   /** `pics`: image entries ({ id, mime, w, h, data }) the new plain note starts with; the caller has checked the limits. */
@@ -4706,7 +4712,8 @@
       return null;
     }
     const n = store.createNote(body);
-    n.folder = store.cleanFolder(folder);
+    const clean = store.cleanFolder(folder);
+    n.folder = clean && folders.canAddFolder(S.notes, clean).ok ? clean : '';
     n.lang = codeedit.language(lang) ? lang : '';
     if (Array.isArray(pics) && pics.length) n.images = pics;
     S.notes.push(n);
@@ -4857,6 +4864,7 @@
     const choice = await showDialog({
       title: `Delete "${titleOf(note)}"?`,
       className: 'danger',
+      sensitive: true, // may show the title of an unlocked encrypted note (even when inactive): any lock closes and empties it
       body: [
         h('p', null, `Move to bin keeps the note in the bin for about ${BIN_DAYS} days: restore it from the command palette (Open the bin…). You can also undo this for ${UNDO_MS / 1000} seconds.${link ? ' The file stays where it is; a note restored from the bin comes back without its link to it.' : ''}`),
         h('p', null, binStorageText(note)),
@@ -7110,6 +7118,8 @@
     if (points.form) points.form.noValidate = true;
     const res = await pending;
     if (!res || appLocked()) return;
+    if (!folders.canAddFolder(S.notes, res.folder).ok) { toast(FOLDER_LIMIT_MSG, 'error'); return; }
+    S.tag = null; // clear any active tag filter so the new challenge folder appears in the tree
     const created = addNote(ctf.challengeTemplate({ name: res.title, event: res.folder, category: res.cat, points: res.pts }), undefined, res.folder);
     if (created) toast(`Challenge note created in ${res.folder}.`);
   }
@@ -8700,6 +8710,8 @@
       ['Ctrl /', 'Comment or uncomment lines (script notes)'], ['Ctrl Shift D', 'Duplicate the line or selected lines'],
       ['Alt ↑ / Alt ↓', 'Move the line or selected lines'], ['Ctrl G', 'Go to line (next match while the find bar is open)'],
       ['Paste a URL on a selection', 'Make a link'], ['Alt F10', 'Format toolbar (when text is selected)'],
+      ['↑ / ↓ / ← / →', 'Move through the folder tree (Right opens, Left closes or goes to parent)'],
+      ['Home / End / Enter', 'First / last row in the folder tree; open note or toggle folder'],
       ['Delete', 'Delete the focused note in the list'], ['Ctrl Z', 'Undo the last delete (in the note list)'],
     ];
     if (platform.isDesktop) {
@@ -10117,6 +10129,7 @@
       }
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (!isFlatList() && treeRows.length) {
+        if (e.target instanceof Element && e.target.closest('button')) return;
         const item = e.target instanceof Element ? e.target.closest('[role="treeitem"]') : null;
         if (!item || !els.noteList.contains(item)) return;
         const idx = treeRows.findIndex((r) => r.el === item);
@@ -10127,8 +10140,11 @@
         else if (act.type === 'expand') setFolderOpen(act.path, true, { focus: true });
         else if (act.type === 'collapse') setFolderOpen(act.path, false, { focus: true });
         else if (act.type === 'toggle') toggleFolder(act.path, { focus: true });
-        else if (act.type === 'open') openNote(act.id);
-        else if (act.type === 'delete') { const n = noteById(act.id); if (n) deleteNote(n); }
+        else if (act.type === 'open') {
+          const readOnly = paneLayout().view === 'preview';
+          openNote(act.id, { focus: !readOnly });
+          if (readOnly) focusTreeKey({ kind: 'note', id: act.id });
+        } else if (act.type === 'delete') { const n = noteById(act.id); if (n) deleteNote(n); }
         return;
       }
       if (e.key !== 'Delete') return;

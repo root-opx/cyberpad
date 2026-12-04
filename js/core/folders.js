@@ -18,12 +18,12 @@
     folders: 100, // maximum distinct folders counting every level
   });
 
-  // Control characters (C0 & C1), format/direction marks, line/paragraph separators, lone surrogates, and backslash.
+  // Control characters (C0 & C1), format/direction marks, line/paragraph separators, lone surrogates,
+  // blank-looking/invisible characters (Hangul fillers, Braille blank, CGJ, ORC, variation selectors), and backslash.
   // eslint-disable-next-line no-control-regex
-  const BAD_PATH_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\\]/u;
+  const BAD_PATH_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\\\u034f\u115f\u1160\u2800\u3164\uffa0\ufffc\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
   // eslint-disable-next-line no-control-regex
-  const BAD_SEGMENT_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}/\\]/u;
-  const BLANK_LOOKING_RE = /[ㅤᅟᅠﾠ⠀]/g; // draw nothing, but are letters or symbols
+  const BAD_SEGMENT_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}/\\\u034f\u115f\u1160\u2800\u3164\uffa0\ufffc\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
   const VISIBLE_RE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
   /** A single folder name (one segment): trimmed, inner whitespace collapsed; '' when anything is wrong with it. */
@@ -32,7 +32,7 @@
     if (BAD_SEGMENT_RE.test(value)) return '';
     const name = value.trim().replace(/\s+/g, ' ');
     if (name.length === 0 || name.length > LIMITS.segment) return '';
-    return VISIBLE_RE.test(name.replace(BLANK_LOOKING_RE, '')) ? name : '';
+    return VISIBLE_RE.test(name) ? name : '';
   }
 
   /** A folder path (1 to 5 segments joined by '/'): each segment tidied; '' when anything is wrong with it. */
@@ -274,7 +274,7 @@
   function planMove(notes, collapsed, folderPath, targetParentPath) {
     if (!isValidPath(folderPath)) return { ok: false, reason: 'missing' };
     const rawDest = targetParentPath === undefined || targetParentPath === null ? '' : targetParentPath;
-    if (typeof rawDest !== 'string') return { ok: false, reason: 'invalid' };
+    if (typeof rawDest !== 'string' || BAD_PATH_RE.test(rawDest)) return { ok: false, reason: 'invalid' };
     const trimmed = rawDest.trim();
     const dest = trimmed === '' ? '' : cleanPath(trimmed);
     if (trimmed !== '' && !dest) return { ok: false, reason: 'invalid' };

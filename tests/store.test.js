@@ -348,10 +348,10 @@ test('collapsedFolders and arrows settings are validated', () => {
   assert.equal(store.validateSettings({ arrows: 'no' }).arrows, true);
 });
 
-test('cleanFolder rejects C1 controls and names made only of blank-looking letters', () => {
-  for (const bad of ['a\u0085b', 'ㅤ', '⠀ ㅤ', ' ᅟᅠﾠ ']) assert.equal(store.cleanFolder(bad), '');
-  assert.equal(store.cleanFolder('AㅤB'), 'AㅤB');
-  assert.equal(store.cleanFolder('⠀x'), '⠀x');
+test('cleanFolder rejects C1 controls and blank-looking or invisible characters anywhere', () => {
+  for (const bad of ['a\u0085b', 'ㅤ', '⠀ ㅤ', ' ᅟᅠﾠ ', 'AㅤB', '⠀x', 'A\u034fB', 'A\ufffcB', 'A\ufe0fB', 'A\u{e0100}B']) {
+    assert.equal(store.cleanFolder(bad), '', JSON.stringify(bad));
+  }
 });
 
 test('cleanFolder collapses a no-break space like other whitespace', () => {

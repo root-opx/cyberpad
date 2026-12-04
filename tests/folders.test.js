@@ -447,3 +447,152 @@ test('sidebar tree, drag rules, folder commands and reports are wired safely in 
   assert.ok(css.includes('.folder-group'));
   assert.ok(css.includes('border-left: 1px solid var(--line)'));
 });
+
+// ------------------------------------------------ review regression tests
+
+test('blank-looking, invisible and variation-selector characters are rejected anywhere in folder segments or paths', () => {
+  const invisible = [
+    'A\u3164B', '\u2800x', 'Acme/Web\u2800', 'Acme/\u115fWeb', 'Acme/Web\u1160', 'Acme/\uffa0Web',
+    'A\u034fB', 'Acme/Web\u034f', 'A\ufffcB', 'Acme/\ufffc',
+    'A\ufe00B', 'A\ufe0fB', 'Acme/Web\ufe0f', 'A\u{e0100}B', 'A\u{e01ef}B',
+  ];
+  for (const v of invisible) {
+    assert.equal(F.cleanPath(v), '', `cleanPath(${JSON.stringify(v)})`);
+    assert.equal(F.isValidPath(v), false, `isValidPath(${JSON.stringify(v)})`);
+    if (!v.includes('/')) {
+      assert.equal(F.cleanSegment(v), '', `cleanSegment(${JSON.stringify(v)})`);
+      assert.equal(F.isValidSegment(v), false, `isValidSegment(${JSON.stringify(v)})`);
+    }
+  }
+});
+
+test('planMove rejects control and separator-only destinations instead of treating them as top level', () => {
+  const notes = [{ id: '1', folder: 'Acme/Web' }];
+  for (const bad of ['\n', '\r\n', '\t', '\u2028', '\u2029', '\ufeff', '\u200b', ' \n ', '\u0085', '\\']) {
+    assert.deepEqual(F.planMove(notes, [], 'Acme/Web', bad), { ok: false, reason: 'invalid' }, JSON.stringify(bad));
+  }
+  // Empty string or plain spaces still mean top level.
+  assert.equal(F.planMove(notes, [], 'Acme/Web', '').targetPath, 'Web');
+  assert.equal(F.planMove(notes, [], 'Acme/Web', '   ').targetPath, 'Web');
+});
+
+test('ancestor-only folder rename and move, and merging into an already-collapsed target folder', () => {
+  // No note sits directly in Acme: only in Acme/Web/Findings.
+  const notes = [
+    { id: '1', folder: 'Acme/Web/Findings' },
+    { id: '2', folder: 'Clients/Corp' },
+    { id: '3', folder: 'Archive/Web' },
+  ];
+  const r = F.planRename(notes, ['Acme', 'Acme/Web'], 'Acme', 'OldAcme');
+  assert.equal(r.ok, true);
+  assert.equal(r.targetPath, 'OldAcme');
+  assert.deepEqual(r.updates, [{ id: '1', folder: 'OldAcme/Web/Findings' }]);
+  assert.deepEqual(r.collapsed.sort(), ['OldAcme', 'OldAcme/Web']);
+
+  // Move ancestor-only folder Acme under Clients.
+  const mv = F.planMove(notes, ['Acme'], 'Acme', 'Clients');
+  assert.equal(mv.ok, true);
+  assert.equal(mv.targetPath, 'Clients/Acme');
+  assert.deepEqual(mv.updates, [{ id: '1', folder: 'Clients/Acme/Web/Findings' }]);
+  assert.deepEqual(mv.collapsed, ['Clients/Acme']);
+
+  // Merging open Acme/Web into already-collapsed Archive/Web keeps Archive/Web collapsed.
+  const mergeCollapsed = F.planMove(notes, ['Archive/Web'], 'Acme/Web', 'Archive');
+  assert.equal(mergeCollapsed.ok, true);
+  assert.equal(mergeCollapsed.merging, true);
+  assert.equal(mergeCollapsed.targetPath, 'Archive/Web');
+  assert.deepEqual(mergeCollapsed.collapsed, ['Archive/Web'], 'already-collapsed target stays collapsed');
+});
+
+test('buildTree, folderList, planRename and planMove stay safe with prototype-polluting folder names', () => {
+  const notes = [
+    { id: '1', folder: '__proto__/constructor' },
+    { id: '2', folder: 'toString/valueOf' },
+    { id: '3', folder: 'hasOwnProperty' },
+  ];
+  const list = F.folderList(notes);
+  assert.deepEqual(list.map((f) => f.name), [
+    '__proto__', '__proto__/constructor', 'hasOwnProperty', 'toString', 'toString/valueOf',
+  ]);
+  const tree = F.buildTree(notes, ['__proto__']);
+  assert.equal(tree.folders.length, 3);
+  assert.equal(tree.folders[0].name, '__proto__');
+  assert.equal(tree.folders[0].collapsed, true);
+  assert.equal(Object.prototype.polluted, undefined);
+
+  const renamed = F.planRename(notes, ['__proto__'], '__proto__/constructor', 'prototype');
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.targetPath, '__proto__/prototype');
+
+  const moved = F.planMove(notes, ['toString'], 'toString/valueOf', '__proto__');
+  assert.equal(moved.ok, true);
+  assert.equal(moved.targetPath, '__proto__/valueOf');
+});
+
+test('store.validateTrash and store.validateSettings strictly reject invalid nested folder paths', () => {
+  const NOW = 1700000000000;
+  const base = { ...store.createNote('ok', 1000, 'a'.repeat(32)), history: [] };
+  const kept = (folder) => store.validateTrash([{ note: { ...base, folder }, deletedAt: NOW }], NOW).length;
+  assert.equal(kept('Acme/Web/Findings'), 1);
+  const over200 = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40), 'd'.repeat(40), 'e'.repeat(37)].join('/');
+  for (const bad of [' Acme/Web', 'Acme / Web', 'Acme//Web', '/Acme', 'Acme/', 'A/B/C/D/E/F', over200, 'Acme/Web\u2800', 'Acme/Web\ufe0f']) {
+    assert.equal(kept(bad), 0, `validateTrash rejects ${JSON.stringify(bad)}`);
+  }
+
+  // validateSettings validates nested collapsedFolders strictly and caps at 100.
+  const many = Array.from({ length: 120 }, (_, i) => `Root/Sub${i}`);
+  const s = store.validateSettings({
+    collapsedFolders: ['Acme/Web', 'Acme/Web', ' Acme', 'a//b', 'A/B/C/D/E/F', over200, 'A\u3164B', '', ...many],
+  });
+  assert.equal(s.collapsedFolders.length, 100);
+  assert.equal(s.collapsedFolders[0], 'Acme/Web');
+  assert.equal(s.collapsedFolders[1], 'Root/Sub0');
+});
+
+test('security and focus regressions in app.js: deleteNote sensitive, tree focus restore, nested button guard, caps and Read mode', () => {
+  const app = read('js', 'app.js');
+
+  // 1. deleteNote marks its dialog sensitive so locking closes it even for an inactive unlocked encrypted note.
+  const del = slice(app, 'async function deleteNote(note = active()) {', '// ----');
+  const delDlg = slice(del, 'showDialog({', 'body:');
+  assert.match(delDlg, /sensitive: true/, 'deleteNote dialog is sensitive');
+
+  // 2. Tree .note-del is hidden from accessibility tree and keydown ignores events from nested buttons; no redundant aria-current in tree mode.
+  const rowFn = slice(app, 'function noteRow(', 'function renderList()');
+  const treeBranch = slice(rowFn, 'if (treeMeta) {', '} else {');
+  assert.doesNotMatch(treeBranch, /aria-current/, 'no redundant aria-current inside treeitem');
+  assert.match(treeBranch, /class: 'note-del', tabindex: '-1', 'aria-hidden': 'true'/);
+  const keyHandler = slice(app, "els.noteList.addEventListener('keydown'", 'wireFolderDrag();');
+  assert.match(keyHandler, /if \(e\.target instanceof Element && e\.target\.closest\('button'\)\) return;/);
+
+  // 3. renderList preserves DOM focus on the focused treeitem across background re-renders.
+  const renderFn = slice(app, 'function renderList() {', '// ----');
+  assert.match(renderFn, /const hadFocus = !flat && els\.noteList\.contains\(document\.activeElement\);/);
+  assert.match(renderFn, /if \(hadFocus && !appLocked\(\) && focusTarget\) focusTarget\.focus\(\{ preventScroll: true \}\);/);
+
+  // 5 & 6. Cap re-check and tag filter clear in newChallengeDialog, newSubfolderHere, addNote, addSealedNote.
+  const ctfNew = slice(app, 'async function newChallengeDialog() {', '// Build CTF report');
+  assert.ok(ctfNew.indexOf('const res = await pending;') < ctfNew.indexOf('folders.canAddFolder(S.notes, res.folder)'), 're-checks cap after await');
+  assert.ok(ctfNew.includes('S.tag = null;'), 'newChallengeDialog clears tag filter');
+  const subFn = slice(app, 'async function newSubfolderHere() {', 'function removeFromFolder()');
+  assert.ok(subFn.includes('S.tag = null;'), 'newSubfolderHere clears tag filter');
+  const addFn = slice(app, 'function addNote(', 'function newNote()');
+  assert.match(addFn, /folders\.canAddFolder\(S\.notes, clean\)\.ok/);
+  const sealedFn = slice(app, 'function addSealedNote(', 'async function decryptActive()');
+  assert.match(sealedFn, /folders\.canAddFolder\(S\.notes, clean\)\.ok/);
+
+  // 7. dropTarget handles Text nodes via parentElement.
+  const dropFn = slice(app, 'function dropTarget(e) {', 'function wireFolderDrag()');
+  assert.match(dropFn, /e\.target instanceof Node \? e\.target\.parentElement : null/);
+
+  // 9. openNote guards unlockPass focus and Read mode keeps focus in tree on Enter.
+  const openFn = slice(app, 'function openNote(', 'function addNote(');
+  assert.match(openFn, /paneLayout\(\)\.view !== 'preview'/);
+  assert.match(openFn, /else if \(focus && isLocked\(active\(\)\)\) els\.unlockPass\.focus\(\);/);
+  assert.match(keyHandler, /const readOnly = paneLayout\(\)\.view === 'preview';/);
+
+  // 10. Shortcuts dialog documents tree keyboard navigation.
+  const shortcuts = slice(app, 'function showShortcuts() {', '// ----');
+  assert.ok(shortcuts.includes('Move through the folder tree'));
+  assert.ok(shortcuts.includes('First / last row in the folder tree'));
+});
