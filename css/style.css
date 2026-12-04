@@ -1366,7 +1366,7 @@ svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width:
 .slash-item[aria-selected="true"] { background: var(--raise); }
 .slash-item[aria-selected="true"] .name { color: var(--cool); }
 
-.wiki-menu { max-width: 26rem; }
+.wiki-menu { max-width: min(26rem, calc(100vw - 1rem)); }
 .wiki-menu .slash-item { align-items: baseline; }
 .wiki-menu .slash-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .wiki-menu .slash-item .folder {

@@ -48,6 +48,7 @@
   const narrow = window.matchMedia('(max-width: 760px)');
   // Absent in some environments: System then behaves as Light.
   const darkScheme = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  const IS_MAC = /\bMac\b/i.test(navigator.platform || navigator.userAgent || '');
 
   // This page's version, from the `?v=` tag on its own script address (three numbers, or null: shown as unknown).
   // It is not part of the state: it shows on the unlock screen too.
@@ -1304,6 +1305,7 @@
     S.wiki.open = false;
     S.wiki.idx = 0;
     S.wiki.trigger = null;
+    if (wikiPosRaf) { cancelAnimationFrame(wikiPosRaf); wikiPosRaf = 0; }
     navHistory.clear();
     S.pal.items = [];
     S.paletteSel = null;
@@ -1333,6 +1335,7 @@
       els.stLock, els.unlockError, els.paletteStatus, els.refTitle]) el.textContent = '';
     els.slash.hidden = true;
     els.wikiMenu.hidden = true;
+    els.editor.removeAttribute('aria-activedescendant');
     els.secretAlert.hidden = true;
     els.filterRow.hidden = true;
     els.findbar.hidden = true;
@@ -1991,6 +1994,7 @@
     if (appLocked()) return;
     hideSeltools();
     if (S.slash.open) renderSlash();
+    if (S.wiki.open) positionWiki();
     if (g.on) drawGutter(); // re-measures the wrapped lines when the editor's width or padding changed (gutterKey)
     hlRefresh();
     scheduleBracket();
@@ -2321,6 +2325,7 @@
     els.editor.hidden = locked;
     if (locked) {
       clearHl(); // before anything else: a locked note's text must not stay in the layer
+      closeWiki();
       els.editor.value = '';
       els.unlockError.textContent = '';
     } else {
@@ -3411,6 +3416,7 @@
   function setNoteLang(note, id, byHand = false) {
     if (!note || !isEditable(note) || (id !== '' && !codeedit.language(id))) return;
     closeSlash();
+    closeWiki();
     arrowMemo = null;
     note.lang = id;
     if (byHand) langByHand.add(note.id);
@@ -5394,15 +5400,15 @@
     }
 
     const wk = S.wiki;
-    if (wk.open) {
+    if (wk.open && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const n = wk.items.length;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         e.preventDefault();
         wk.idx = (wk.idx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
-        renderWiki();
+        updateWikiSelection();
         return;
       }
-      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptWiki(wk.idx); return; }
+      if (!e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); acceptWiki(wk.idx); return; }
       if (e.key === 'Escape') { e.preventDefault(); closeWiki(); return; }
     }
 
@@ -5696,7 +5702,7 @@
     const ed = els.editor;
     const focused = document.activeElement === ed || (inToolbarOk && els.seltools.contains(document.activeElement));
     return S.settings.selectionToolbar && isEditable(active()) && !ed.hidden && !selMouseDown && focused
-      && ed.selectionStart !== ed.selectionEnd && !els.modal.open && !els.palette.open && !S.slash.open;
+      && ed.selectionStart !== ed.selectionEnd && !els.modal.open && !els.palette.open && !S.slash.open && !S.wiki.open;
   }
 
   function hideSeltools() {
@@ -5858,6 +5864,43 @@
 
   // ------------------------------------------------ wiki-link autocomplete
 
+  let wikiPosRaf = 0;
+
+  function positionWiki() {
+    if (appLocked() || !S.wiki.open || !S.wiki.trigger) return;
+    const ed = els.editor;
+    const c = caret.coords(ed, S.wiki.trigger.start);
+    if (c.top + c.height < 0 || c.top > ed.clientHeight) { closeWiki(); return; }
+    const r = ed.getBoundingClientRect();
+    const box = els.wikiMenu.getBoundingClientRect();
+    let top = r.top + c.top + c.height + 4;
+    if (top + box.height > window.innerHeight - 8) top = Math.max(8, r.top + c.top - box.height - 4);
+    top = Math.max(8, top);
+    const left = Math.max(8, Math.min(r.left + c.left, window.innerWidth - box.width - 8));
+    els.wikiMenu.style.top = `${top}px`;
+    els.wikiMenu.style.left = `${left}px`;
+  }
+
+  function scheduleWikiPosition() {
+    if (wikiPosRaf) return;
+    wikiPosRaf = requestAnimationFrame(() => {
+      wikiPosRaf = 0;
+      if (S.wiki.open) positionWiki();
+    });
+  }
+
+  function updateWikiSelection() {
+    if (appLocked() || !S.wiki.open || !S.wiki.items.length) { closeWiki(); return; }
+    const wk = S.wiki;
+    const rows = els.wikiMenu.children;
+    for (let i = 0; i < rows.length; i += 1) {
+      rows[i].setAttribute('aria-selected', String(i === wk.idx));
+    }
+    els.editor.setAttribute('aria-activedescendant', `wiki-opt-${wk.idx}`);
+    const sel = rows[wk.idx];
+    if (sel) sel.scrollIntoView({ block: 'nearest' });
+  }
+
   function updateWiki() {
     if (appLocked() || S.slash.open) { closeWiki(); return; }
     const note = active();
@@ -5890,20 +5933,15 @@
     hideSeltools();
     els.wikiMenu.hidden = false;
     els.editor.setAttribute('aria-activedescendant', `wiki-opt-${wk.idx}`);
-    const c = caret.coords(els.editor, wk.trigger.start);
-    const r = els.editor.getBoundingClientRect();
-    const box = els.wikiMenu.getBoundingClientRect();
-    let top = r.top + c.top + c.height + 4;
-    if (top + box.height > window.innerHeight - 8) top = Math.max(8, r.top + c.top - box.height - 4);
-    const left = Math.min(Math.max(8, r.left + c.left), window.innerWidth - box.width - 8);
-    els.wikiMenu.style.top = `${top}px`;
-    els.wikiMenu.style.left = `${left}px`;
-    const sel = els.wikiMenu.querySelector('[aria-selected="true"]');
+    positionWiki();
+    if (!S.wiki.open) return;
+    const sel = els.wikiMenu.children[wk.idx];
     if (sel) sel.scrollIntoView({ block: 'nearest' });
   }
 
   function closeWiki() {
     const was = S.wiki.open;
+    if (wikiPosRaf) { cancelAnimationFrame(wikiPosRaf); wikiPosRaf = 0; }
     S.wiki.open = false;
     S.wiki.items = [];
     S.wiki.idx = 0;
@@ -5925,6 +5963,7 @@
     const rep = nav.wikiReplacement(trigger, item.title);
     if (!rep) return;
     const v = els.editor.value;
+    if (rep.end > v.length || v.slice(rep.start, rep.start + 2) !== '[[') return;
     if (v.length - (rep.end - rep.start) + rep.text.length > store.LIMITS.body) {
       toast('The result would be too long for one note.', 'error');
       return;
@@ -6040,6 +6079,7 @@
     }
     insertExpansion(ex, start, end);
     closeSlash();
+    if (cmd.name === 'wiki') updateWiki();
   }
 
   // ------------------------------------------------------------- templates
@@ -8971,6 +9011,8 @@
   let printFocusCleanup = null;
   let printing = false;
   function prepareForPrint() {
+    closeSlash();
+    closeWiki();
     g.hold = true; // the measuring copy of the note must not exist while printing
     clearMirror();
     clearRows();
@@ -9442,6 +9484,7 @@
       S.meta.delete(note.id);
       S.sealFailed.delete(note.id);
       if (ref.id === note.id) emptyRef(); // the note is locked again: its old text leaves the reference pane at once
+      closeWiki();
       persistNow();
       if (note.id === S.activeId) { closeSlash(); renderAll(); } else renderList();
     } else {
@@ -10183,6 +10226,9 @@
       return;
     }
     if (e.altKey && !mod && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      const activeEl = document.activeElement;
+      const tag = activeEl && activeEl.tagName ? activeEl.tagName : '';
+      if (tag === 'INPUT' || tag === 'SELECT' || (IS_MAC && tag === 'TEXTAREA')) return;
       e.preventDefault();
       if (e.key === 'ArrowLeft') goBack();
       else goForward();
@@ -10215,14 +10261,20 @@
     ed.addEventListener('input', onHlInput); // after onGutterInput: the layer reuses the gutter's line count
     ['keyup', 'mouseup', 'select', 'focus'].forEach((t) => ed.addEventListener(t, scheduleBracket));
     ['keyup', 'mouseup', 'select', 'focus'].forEach((t) => ed.addEventListener(t, onGutterCaret));
-    document.addEventListener('selectionchange', () => { if (document.activeElement === ed) { onGutterCaret(); scheduleBracket(); } });
+    document.addEventListener('selectionchange', () => {
+      if (document.activeElement === ed) {
+        onGutterCaret();
+        scheduleBracket();
+        if (S.wiki.open) updateWiki();
+      }
+    });
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (g.on) drawGutter(); hlRefresh(); }).observe(ed);
     ed.addEventListener('scroll', () => {
       scheduleGutterDraw();
       onHlScroll();
       if (performance.now() > selQuietUntil) hideSeltools();
       if (S.slash.open) renderSlash();
-      if (S.wiki.open) renderWiki();
+      if (S.wiki.open) scheduleWikiPosition();
       if (S.settings.view !== 'split') return;
       const max = ed.scrollHeight - ed.clientHeight;
       const pmax = els.previewPane.scrollHeight - els.previewPane.clientHeight;
@@ -10237,6 +10289,7 @@
     });
 
     els.wikiMenu.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !(e.target instanceof Element)) return;
       const item = e.target.closest('.slash-item');
       if (!item) return;
       e.preventDefault();

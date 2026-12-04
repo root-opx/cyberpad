@@ -25,8 +25,9 @@
     defaultHistoryMax: 100,
   });
 
-  // Forbidden characters inside a [[wiki-link]] target (matches markdown.js INLINE.wiki plus control/line chars).
-  const BAD_TITLE_CH = /[\[\]|\n\r\u2028\u2029\u0000-\u001f\u007f]/;
+  // Forbidden characters inside a [[wiki-link]] target: matches markdown.js INLINE.wiki plus C0/C1 controls,
+  // line separators, Unicode format characters (bidi overrides/isolates/invisibles), and lone surrogates.
+  const BAD_TITLE_CH = /[\[\]|\n\r\u2028\u2029\u0000-\u001f\u007f-\u009f\p{Cf}\p{Cs}]/u;
 
   function fallbackFuzzyScore(query, text) {
     const q = query.toLowerCase().trim();
@@ -61,10 +62,113 @@
     return trimmed.length > 0 && trimmed.length <= LIMITS.title;
   }
 
+  const isLineBreak = (ch) => ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+
+  /**
+   * Single-pass, zero-allocation check for whether `start` or `caret` (both on the same line)
+   * sits inside a fenced code block (matching fence char and length, handling mixed ``` / ~~~)
+   * or an open inline code span on that line.
+   */
+  function inCodeRange(text, start, caret) {
+    const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+    let fenceCh = '';
+    let fenceLen = 0;
+    let ls = 0;
+    while (ls < lineStart) {
+      const nl = text.indexOf('\n', ls);
+      const le = nl === -1 ? text.length : nl;
+      let p = ls;
+      let spaces = 0;
+      while (p < le && spaces < 3 && text[p] === ' ') { p += 1; spaces += 1; }
+      if (p + 3 <= le) {
+        const ch = text[p];
+        if (ch === '`' || ch === '~') {
+          let q = p;
+          while (q < le && text[q] === ch) q += 1;
+          const len = q - p;
+          if (len >= 3) {
+            if (fenceCh === '') {
+              // CommonMark: a backtick fence's info string cannot contain another backtick.
+              let ok = true;
+              if (ch === '`') {
+                for (let k = q; k < le; k += 1) {
+                  if (text[k] === '`') { ok = false; break; }
+                }
+              }
+              if (ok) { fenceCh = ch; fenceLen = len; }
+            } else if (ch === fenceCh && len >= fenceLen) {
+              while (q < le && (text[q] === ' ' || text[q] === '\t' || text[q] === '\r')) q += 1;
+              if (q === le) { fenceCh = ''; fenceLen = 0; }
+            }
+          }
+        }
+      }
+      ls = le + 1;
+    }
+    if (fenceCh !== '') return true;
+
+    // Inline code span check along [lineStart, caret).
+    let openTicks = 0;
+    let i = lineStart;
+    while (i < caret) {
+      if (i === start && openTicks > 0) return true;
+      const ch = text[i];
+      if (ch === '\\' && openTicks === 0 && i + 1 < caret && text[i + 1] === '`') {
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        let j = i;
+        while (j < caret && text[j] === '`') j += 1;
+        const run = j - i;
+        if (openTicks === 0) openTicks = run;
+        else if (run === openTicks) openTicks = 0;
+        if (i < start && start < j) return true;
+        i = j;
+        continue;
+      }
+      i += 1;
+    }
+    return openTicks > 0;
+  }
+
+  /**
+   * Scans forward from `caret` on the same line (bounded) to see if `caret` is inside an existing
+   * `[[target]]` or before `|alias]]`.
+   */
+  function scanForward(text, start, caret) {
+    const limit = Math.min(text.length, start + 2 + LIMITS.title + 2);
+    for (let j = caret; j < limit; j += 1) {
+      const ch = text[j];
+      if (isLineBreak(ch) || ch === '[') break;
+      if (ch === '|') {
+        const aliasLimit = Math.min(text.length, j + 1 + LIMITS.title + 2);
+        for (let k = j + 1; k < aliasLimit; k += 1) {
+          const ac = text[k];
+          if (isLineBreak(ac) || ac === '[' || ac === '|') break;
+          if (ac === ']') {
+            if (k + 1 < text.length && text[k + 1] === ']') {
+              return { end: j, hasClosing: true, keepAlias: true };
+            }
+            break;
+          }
+        }
+        break;
+      }
+      if (ch === ']') {
+        if (j + 1 < text.length && text[j + 1] === ']') {
+          return { end: j + 2, hasClosing: true, keepAlias: false };
+        }
+        break;
+      }
+    }
+    return { end: caret, hasClosing: false, keepAlias: false };
+  }
+
   /**
    * Detects an active `[[query` trigger immediately before `caret` on the same line.
    * `opts` may be a boolean (`mathEnabled`) or `{ math, inCode, inMath }`.
-   * Returns `{ start, end, query, hasClosing }` or `null`.
+   * Returns `{ start, end, query, hasClosing, keepAlias }` or `null`.
    */
   function wikiTrigger(text, caret, opts) {
     if (typeof text !== 'string' || !Number.isSafeInteger(caret) || caret < 2 || caret > text.length) return null;
@@ -83,7 +187,7 @@
     const floor = Math.max(0, caret - LIMITS.query - 2);
     for (let i = caret - 1; i >= floor; i -= 1) {
       const ch = text[i];
-      if (ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029' || ch === ']' || ch === '|') return null;
+      if (isLineBreak(ch) || ch === ']' || ch === '|') return null;
       if (ch === '[') {
         if (i === 0 || text[i - 1] !== '[') return null;
         const start = i - 1;
@@ -94,22 +198,27 @@
         while (start - 1 - slashes >= 0 && text[start - 1 - slashes] === '\\') slashes += 1;
         if (slashes % 2 === 1) return null; // escaped \[[
 
-        const inCode = inCodeOpt !== null
-          ? inCodeOpt
-          : (T && typeof T.inCodeAt === 'function' ? T.inCodeAt(text, caret) || T.inCodeAt(text, start) : false);
+        const inCode = inCodeOpt !== null ? inCodeOpt : inCodeRange(text, start, caret);
         if (inCode) return null;
 
-        const inMath = inMathOpt !== null
-          ? inMathOpt
-          : (math && T && typeof T.inMathAt === 'function' ? T.inMathAt(text, caret) || T.inMathAt(text, start) : false);
+        let inMath = false;
+        if (inMathOpt !== null) {
+          inMath = inMathOpt;
+        } else if (math && T && typeof T.inMathAt === 'function') {
+          inMath = T.inMathAt(text, caret);
+          if (!inMath && text.slice(start + 2, caret).includes('$')) {
+            inMath = T.inMathAt(text, start);
+          }
+        }
         if (inMath) return null;
 
-        const hasClosing = text.slice(caret, caret + 2) === ']]';
+        const fwd = scanForward(text, start, caret);
         return {
           start,
-          end: hasClosing ? caret + 2 : caret,
+          end: fwd.end,
           query: text.slice(start + 2, caret),
-          hasClosing,
+          hasClosing: fwd.hasClosing,
+          keepAlias: fwd.keepAlias,
         };
       }
     }
@@ -132,7 +241,7 @@
     for (let i = 0; i < entries.length; i += 1) {
       const e = entries[i];
       if (!e || typeof e !== 'object') continue;
-      if (e.locked === true) continue;
+      if (e.locked) continue;
       if (typeof e.id !== 'string' || !e.id) continue;
       if (skipId !== null && e.id === skipId) continue;
       if (!isValidWikiTitle(e.title)) continue;
@@ -154,7 +263,8 @@
 
   /**
    * Builds the editor replacement for accepting `title` at `trigger`.
-   * Absorbs trailing `]]` when `trigger.hasClosing` is true (already reflected in `trigger.end`).
+   * Absorbs trailing `]]` when `trigger.hasClosing` is true (already reflected in `trigger.end`),
+   * and preserves `|alias]]` when `trigger.keepAlias` is true.
    * Returns `{ start, end, text, caret }` or `null`.
    */
   function wikiReplacement(trigger, title) {
@@ -163,7 +273,7 @@
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) return null;
     if (!isValidWikiTitle(title)) return null;
     const clean = title.trim();
-    const text = `[[${clean}]]`;
+    const text = trigger.keepAlias === true ? `[[${clean}` : `[[${clean}]]`;
     return {
       start,
       end,
@@ -201,22 +311,25 @@
     }
 
     function canBack(existsFn) {
+      const cur = current();
       for (let i = idx - 1; i >= 0; i -= 1) {
-        if (exists(existsFn, stack[i])) return true;
+        if (stack[i] !== cur && exists(existsFn, stack[i])) return true;
       }
       return false;
     }
 
     function canForward(existsFn) {
+      const cur = current();
       for (let i = idx + 1; i < stack.length; i += 1) {
-        if (exists(existsFn, stack[i])) return true;
+        if (stack[i] !== cur && exists(existsFn, stack[i])) return true;
       }
       return false;
     }
 
     function back(existsFn) {
+      const cur = current();
       for (let i = idx - 1; i >= 0; i -= 1) {
-        if (exists(existsFn, stack[i])) {
+        if (stack[i] !== cur && exists(existsFn, stack[i])) {
           idx = i;
           return stack[idx];
         }
@@ -225,8 +338,9 @@
     }
 
     function forward(existsFn) {
+      const cur = current();
       for (let i = idx + 1; i < stack.length; i += 1) {
-        if (exists(existsFn, stack[i])) {
+        if (stack[i] !== cur && exists(existsFn, stack[i])) {
           idx = i;
           return stack[idx];
         }
