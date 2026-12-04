@@ -5,6 +5,41 @@
 
   const LINK_OK = /^(https?:|mailto:)/i;
 
+  // ---- formulas -----------------------------------------------------------
+  // A `math` node holds the LaTeX source only. Here it is read (js/core/mathtex.js) and drawn as MathML elements
+  // made by name from a fixed list (js/ui/mathml.js). A formula that cannot be read, or that comes after the
+  // first MAX_FORMULAS of a note, is shown as its source in a code style with the reason as its tooltip: never as
+  // part of a formula.
+  const MAX_FORMULAS = 500;
+  let formulas = 0; // formulas read in the drawing under way: renderMarkdown starts the count again
+
+  function mathFallback(n, reason) {
+    const el = n.display === true
+      ? h('pre', { class: 'math-error' }, h('code', null, n.source))
+      : h('code', { class: 'math-error' }, `$${n.source}$`);
+    el.title = reason; // a property: the reason is text, also when it quotes the formula
+    return el;
+  }
+
+  function mathNode(n) {
+    if (typeof n.source !== 'string') return document.createTextNode('');
+    if (formulas >= MAX_FORMULAS) return mathFallback(n, `Only the first ${MAX_FORMULAS} formulas of a note are drawn.`);
+    formulas++;
+    const r = root.NP.mathtex.parse(n.source);
+    if (!r.ok) return mathFallback(n, `Formula not drawn. ${r.error}${r.what ? `: ${r.what}` : ''}`);
+    let math;
+    try {
+      math = root.NP.mathml.render(r.tree, { display: n.display === true, label: n.source });
+    } catch (err) {
+      if (!(err instanceof Error)) throw err;
+      // The drawing code refused the tree (an element or attribute outside its lists): the source is shown.
+      return mathFallback(n, 'Formula not drawn. It could not be drawn.');
+    }
+    // A block formula scrolls sideways when it is wider than the page. The wrapper has no tabindex: Chromium
+    // makes a box that scrolls reachable with the keyboard by itself, and only when it does scroll.
+    return n.display === true ? h('div', { class: 'math-block' }, math) : h('span', { class: 'math-inline' }, math);
+  }
+
   function inlines(nodes, ctx) {
     return nodes.map((n) => inline(n, ctx));
   }
@@ -26,6 +61,7 @@
         if (!/^https:\/\/(nvd\.nist\.gov|cwe\.mitre\.org|attack\.mitre\.org)\//.test(n.href)) return h('span', null, inlines(n.children, ctx));
         return h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer', class: `ref ref-${n.kind}`, title: n.title }, inlines(n.children, ctx));
       case 'cvss': return cvssBadge(n.vector);
+      case 'math': return mathNode(n);
       case 'wiki': {
         const exists = ctx.noteExists(n.target);
         return h('a', {
@@ -98,6 +134,7 @@
       case 'heading': return h(`h${b.level}`, null, inlines(b.children, ctx));
       case 'paragraph': return h('p', null, inlines(b.children, ctx));
       case 'hr': return h('hr');
+      case 'math': return mathNode(b);
       case 'code': {
         const pre = h('pre', b.lang ? { 'data-lang': b.lang } : null,
           h('button', { type: 'button', class: 'copy-btn', 'data-copy': '' }, 'Copy'),
@@ -144,6 +181,7 @@
 
   function renderMarkdown(blocks, ctx) {
     const frag = document.createDocumentFragment();
+    formulas = 0;
     for (const b of blocks) frag.append(block(b, ctx));
     return frag;
   }

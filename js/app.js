@@ -8,6 +8,10 @@
   const ctf = window.NP.ctf;
   const pentest = window.NP.pentest;
   const master = window.NP.master;
+  const about = window.NP.about;
+  const templates = window.NP.templates;
+  const themeCore = window.NP.theme;
+  const folders = window.NP.folders;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -31,7 +35,7 @@
     gutter: $('gutter'), gutterMirror: $('gutter-mirror'), hl: $('hl'),
     ruler: $('ruler'), rulerHandle: $('ruler-handle'), rulerProbe: $('ruler-probe'),
     divider: $('divider'), panes: document.querySelector('.panes'),
-    stVault: $('st-vault'),
+    stVault: $('st-vault'), stVersion: $('st-version'), masterVersion: $('master-version'),
     masterLock: $('master-lock'), masterForm: $('master-form'), masterPass: $('master-pass'), masterField: $('master-field'),
     masterIntro: $('master-intro'), masterNotice: $('master-notice'), masterError: $('master-error'),
     masterUnlock: $('master-unlock'), masterRetry: $('master-retry'), masterHint: $('master-hint'),
@@ -44,7 +48,11 @@
   // Absent in some environments: System then behaves as Light.
   const darkScheme = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
-  const THEME_NAMES = { system: 'System', light: 'Light', dark: 'Dark', neon: 'Neon', amber: 'Amber', terminal: 'Terminal green' };
+  // This page's version, from the `?v=` tag on its own script address (three numbers, or null: shown as unknown).
+  // It is not part of the state: it shows on the unlock screen too.
+  const APP_VERSION = about.versionFromSrc(document.currentScript ? document.currentScript.getAttribute('src') : null);
+
+  const THEME_NAMES = { system: 'System', light: 'Light', dark: 'Dark', neon: 'Neon', amber: 'Amber', terminal: 'Terminal green', custom: 'Custom' };
 
   const WELCOME = [
     '# Welcome to CyberPad',
@@ -115,6 +123,7 @@
     unlockBusy: false,
     pendingDelete: null,    // the latest deleted note, kept for undo: { note, index, link, blankId, binned, timer, toastEl }
     trash: [],              // the bin: { note, deletedAt }, oldest first (store.validateTrash). Part of the saved state.
+    templates: [],          // the user's templates: { name, desc, text } (templates.validateTemplates). Part of the saved state.
     secretIgnored: new Map(), // note id -> signature of findings the user chose to ignore (memory only)
     secretFindings: [],
     tabEscape: false,
@@ -191,6 +200,11 @@
 
   const titleOf = (n) => metaOf(n).title;
 
+  /** The title of an editable note from a given body text (e.g. without a typed /name trigger). */
+  function titleFromBody(note, body) {
+    return isScript(note) ? scriptTitle(body) : T.deriveTitle(IM.titleSource(body));
+  }
+
   function sortedNotes() {
     return [...S.notes].sort((a, b) => (b.pinned - a.pinned) || (b.updated - a.updated));
   }
@@ -248,7 +262,7 @@
   }
 
   /** The state's text. `lists` replaces the notes or the bin for this one text (the retry of a save on full storage). */
-  const serializeState = (lists) => store.serialize({ notes: S.notes, settings: S.settings, activeId: S.activeId, trash: S.trash, ...lists });
+  const serializeState = (lists) => store.serialize({ notes: S.notes, settings: S.settings, activeId: S.activeId, trash: S.trash, templates: S.templates, ...lists });
 
   let roomPlan = null;        // what the retry of a save on full storage leaves out (store.planRoom), until that save is over
   let lastSnapChars = 0;      // the length of the state's text at the last save that was tried (at start: of the stored copy)
@@ -470,6 +484,7 @@
     }
     S.notes = state.notes;
     S.trash = state.trash;
+    S.templates = state.templates || [];
     S.settings = state.settings;
     S.activeId = state.activeId;
     saidImagesDropped(state.imagesDropped);
@@ -560,6 +575,8 @@
     await Promise.all([...S.sealing.values()]);
   }
 
+  let lockGen = 0; // incremented on every lockAll so loops behind sensitive dialogs stop instead of reopening
+
   async function lockAll(reason) {
     if (!S.keys.size) {
       if (!reason) toast('No encrypted notes are unlocked.');
@@ -571,6 +588,7 @@
     // its follow-up action must not run against a locked note: cancel it.
     // A dialog that lists text from encrypted notes (flags found in all notes) is marked sensitive and closes on any lock.
     // A sensitive dialog closes on any lock. Any other closes when the active note (the one now locking) is encrypted.
+    lockGen += 1;
     if (finishCurrentDialog && (dialogSensitive || (n && n.cipher && S.keys.has(n.id)))) finishCurrentDialog(null);
     if (els.palette.open) closePalette();
     S.keys.clear();
@@ -785,7 +803,8 @@
     }
     const n = store.createNote('');
     n.cipher = sealed.cipher;
-    n.folder = store.cleanFolder(folder);
+    const clean = store.cleanFolder(folder);
+    n.folder = clean && folders.canAddFolder(S.notes, clean).ok ? clean : '';
     S.notes.push(n);
     S.keys.set(n.id, sealed.keyInfo);
     S.plain.set(n.id, sealed.plain);
@@ -978,7 +997,9 @@
     if (canUnlock) els.masterPass.focus();
     else if (m.button) els.masterRetry.focus();
     // Desktop: the title bar follows the theme already on screen (the start-up hint), since the settings are still encrypted.
-    const theme = document.documentElement.dataset.theme;
+    // A Custom theme is light or dark to the host (the start-up script worked that out from the background colour).
+    const shown = document.documentElement.dataset.theme;
+    const theme = shown === store.CUSTOM_THEME ? (document.documentElement.dataset.scheme === 'light' ? 'light' : 'dark') : shown;
     if (mode === 'start' && platform.isDesktop && store.SCREEN_THEMES.includes(theme) && S.hostTheme !== theme) {
       S.hostTheme = theme;
       platform.setHostTheme(theme).catch((err) => {
@@ -1249,9 +1270,12 @@
     files.started = false;
     S.notes = [];
     S.trash = []; // the bin goes with the rest of the state: it is in the sealed copy
+    S.templates = []; // and the templates: their text is the user's, and it is in the sealed copy too
     binSeenExpired = new Set();
     S.activeId = null;
-    S.settings = store.validateSettings({ theme: S.settings.theme }); // the theme stays: it is on screen and stored outside the vault anyway
+    // The theme stays, with the Custom theme's colours: they are on screen and stored outside the vault anyway.
+    S.settings = store.validateSettings({ theme: S.settings.theme, customTheme: S.settings.customTheme });
+    themeDraft = null; // colours being tried in the Custom theme dialog (colours only, no note text): the dialog is closed below
     S.keys.clear();
     S.plain.clear();
     S.imgPlain.clear();
@@ -1273,6 +1297,11 @@
     langByHand.clear();
     dropRef(); // the reference pane is not part of the state: it is closed and emptied, and does not come back
     S.pal.pick = null;
+    treeFocusKey = null;
+    treeRows = [];
+    dragId = null;
+    els.noteList.removeAttribute('role');
+    els.noteList.removeAttribute('aria-label');
     if (finishCurrentDialog) finishCurrentDialog(null);
     if (els.modal.open) els.modal.close();
     if (els.palette.open) els.palette.close();
@@ -1417,6 +1446,7 @@
   function restoreFromBlob(opened) {
     S.notes = opened.state.notes;
     S.trash = opened.state.trash;
+    S.templates = opened.state.templates || [];
     S.settings = opened.state.settings;
     S.activeId = opened.state.activeId;
     saidImagesDropped(opened.state.imagesDropped);
@@ -1788,10 +1818,59 @@
   // Desktop: the Windows title bar follows the theme. Sent once per change, not on every settings save.
   // A failure is not shown: the bar keeps its previous colour, and forgetting the sent value retries next time.
   // The theme on screen: the setting, or for System the operating system's current choice.
-  function screenTheme() { return store.resolveTheme(S.settings.theme, !!(darkScheme && darkScheme.matches)); }
+  // For Custom that is 'custom' (only with nine valid colours; otherwise the default theme).
+  function screenTheme() {
+    if (themeDraft !== null || S.settings.theme === store.CUSTOM_THEME) return customColours() ? store.CUSTOM_THEME : store.DEFAULT_SETTINGS.theme;
+    return store.resolveTheme(S.settings.theme, !!(darkScheme && darkScheme.matches));
+  }
+
+  // The Custom theme's colours on screen: the ones being tried in its dialog, else the saved ones. Validated on every read.
+  let themeDraft = null;
+  function customColours() { return store.validCustomTheme(themeDraft !== null ? themeDraft : S.settings.customTheme); }
+
+  // The host knows five theme names and gets no new one: a Custom theme is 'light' or 'dark' to it, by the
+  // luminance of its background, as System already is by the operating system's choice.
+  function hostThemeName() {
+    const theme = screenTheme();
+    return theme === store.CUSTOM_THEME ? themeCore.scheme(customColours()) : theme;
+  }
+
+  /**
+   * The one place that sets data-theme, data-scheme and the Custom theme's nine custom properties (--c-void to
+   * --c-warn) on the root element. The properties are set through the CSSOM, only from colours that just passed the
+   * store's validator, and taken away again when the theme is not Custom. The stylesheet maps them to its tokens.
+   */
+  const CUSTOM_PROPS = Object.freeze(['--c-void', '--c-panel', '--c-raise', '--c-line', '--c-ink', '--c-dim', '--c-hot', '--c-cool', '--c-warn']);
+  let shownCustom = null; // the colours on the root now, as one line; '' for none; null: not known yet (the start-up script may have set some)
+  function applyTheme() {
+    const root = document.documentElement;
+    const theme = screenTheme();
+    const colours = theme === store.CUSTOM_THEME ? store.validCustomTheme(customColours()) : null;
+    root.dataset.theme = theme;
+    if (colours) root.dataset.scheme = themeCore.scheme(colours);
+    else delete root.dataset.scheme;
+    const line = colours ? themeCore.formatLine(colours) : '';
+    if (line === shownCustom) return;
+    shownCustom = line;
+    const st = root.style;
+    if (!colours) {
+      for (const p of CUSTOM_PROPS) st.removeProperty(p);
+      return;
+    }
+    // In the order of themeCore.TOKENS (a test keeps the two lists together). Each value is "#" and six hex digits.
+    st.setProperty('--c-void', colours[0]);
+    st.setProperty('--c-panel', colours[1]);
+    st.setProperty('--c-raise', colours[2]);
+    st.setProperty('--c-line', colours[3]);
+    st.setProperty('--c-ink', colours[4]);
+    st.setProperty('--c-dim', colours[5]);
+    st.setProperty('--c-hot', colours[6]);
+    st.setProperty('--c-cool', colours[7]);
+    st.setProperty('--c-warn', colours[8]);
+  }
 
   function syncHostTheme() {
-    const theme = screenTheme();
+    const theme = hostThemeName();
     if (!platform.isDesktop || S.hostTheme === theme) return;
     S.hostTheme = theme;
     platform.setHostTheme(theme).catch((err) => {
@@ -1800,13 +1879,20 @@
     });
   }
 
-  // The theme SETTING (one of the six names, nothing else) is kept as a start-up hint for js/early-theme.js.
+  // The theme SETTING (one of the seven names, nothing else) is kept as a start-up hint for js/early-theme.js, and
+  // beside it the saved Custom theme's nine colours as one line (colours only, validated here and again there).
+  // Never the colours being tried in the dialog, and nothing else of the state.
   let storedThemeHint = null;
   function rememberTheme(setting) {
-    if (storedThemeHint === setting) return;
-    storedThemeHint = setting;
+    const colours = store.validCustomTheme(S.settings.customTheme);
+    const line = colours ? themeCore.formatLine(colours) : '';
+    const hint = `${setting}|${line}`;
+    if (storedThemeHint === hint) return;
+    storedThemeHint = hint;
     try {
       localStorage.setItem('cyberpad.theme', setting);
+      if (line) localStorage.setItem('cyberpad.theme.custom', line);
+      else localStorage.removeItem('cyberpad.theme.custom');
     } catch (e) {
       // Storage may be unavailable (blocked, full); the value is only a start-up hint, so it is dropped silently.
     }
@@ -1814,7 +1900,7 @@
 
   function applySettings() {
     const s = S.settings;
-    document.documentElement.dataset.theme = screenTheme();
+    applyTheme();
     rememberTheme(s.theme);
     document.body.classList.toggle('crt', s.crt);
     els.app.classList.toggle('no-sidebar', !s.sidebar);
@@ -2932,9 +3018,13 @@
   const LIST_CAP = 500;
   const LOOSE_RESERVE = 50; // rows kept for the newest notes without a folder, so open folders cannot use up the cap
   const isFlatList = () => !!(S.query.trim() || S.tag);
+  let treeRows = [];
+  let treeFocusKey = null; // { kind: 'folder', path } | { kind: 'note', id }
 
-  /** One sidebar row: the note button plus its delete button. `grouped` rows sit under a folder header and can be dragged. */
-  function noteRow(n, q, grouped) {
+  const keyMatchesRow = (key, row) => !!key && row.kind === key.kind && (row.kind === 'folder' ? row.path === key.path : row.id === key.id);
+
+  /** One sidebar note row. In tree mode (`treeMeta` set) the `<li>` is a focusable WAI-ARIA `treeitem` and draggable. */
+  function noteRow(n, q, grouped, treeMeta = null) {
     const m = metaOf(n);
     const mark = n.pinned ? '◆' : n.cipher ? (isLocked(n) ? '▣' : '□') : isScript(n) ? '›' : '';
     const scriptMark = isScript(n) && (n.pinned || n.cipher); // the pin or lock takes the mark column; the title then carries the script sign
@@ -2953,20 +3043,41 @@
     }
     const linked = platform.isDesktop && !!n.file;
     const states = [grouped && n.folder && `in ${n.folder}`, n.pinned && 'pinned', n.cipher && (isLocked(n) ? 'encrypted, locked' : 'encrypted, unlocked'), isScript(n) && `script, ${langName(n)}`, linked && 'linked to a file'].filter(Boolean).join(', ');
-    // In the flat (search or tag) list there are no headers, so the row names its folder.
+    // In the flat (search or tag) list there are no headers, so the row names its full folder path.
     const folderTag = !grouped && n.folder ? h('span', { class: 'note-folder' }, n.folder) : null;
-    const li = h('li', { class: grouped && n.folder ? 'note-row in-folder' : 'note-row', 'data-id': n.id, 'data-group': grouped ? n.folder : null },
-      h('button', {
-        type: 'button',
-        class: 'note-item',
-        'data-id': n.id,
-        'aria-current': String(n.id === S.activeId),
-      },
+    const content = [
       h('span', { class: 'note-mark', 'aria-hidden': 'true' }, mark),
       h('span', { class: 'note-title' }, scriptMark ? h('span', { class: 'note-file', 'aria-hidden': 'true' }, '›') : null, linked ? h('span', { class: 'note-file', 'aria-hidden': 'true' }, '⇄') : null, m.title,
-        states ? h('span', { class: 'sr-only' }, ` (${states})`) : null),
-      h('span', { class: 'note-meta' }, h('span', null, T.relativeTime(n.updated)), folderTag, extra)),
-      h('button', { type: 'button', class: 'note-del', 'data-id': n.id, 'aria-label': `Delete ${m.title}` }, '×'));
+        !treeMeta && states ? h('span', { class: 'sr-only' }, ` (${states})`) : null),
+      h('span', { class: 'note-meta' }, h('span', null, T.relativeTime(n.updated)), folderTag, extra),
+    ];
+    let li;
+    if (treeMeta) {
+      const active = n.id === S.activeId;
+      li = h('li', {
+        class: n.folder ? 'note-row in-folder' : 'note-row',
+        role: 'treeitem',
+        'aria-level': String(treeMeta.level),
+        'aria-posinset': String(treeMeta.posInSet),
+        'aria-setsize': String(treeMeta.setSize),
+        'aria-selected': String(active),
+        'aria-label': states ? `${m.title}, ${states}` : m.title,
+        tabindex: '-1',
+        'data-id': n.id,
+        'data-group': n.folder,
+      },
+      h('div', { class: 'note-item', 'data-id': n.id }, content),
+      h('button', { type: 'button', class: 'note-del', tabindex: '-1', 'aria-hidden': 'true', 'data-id': n.id, title: `Delete ${m.title}` }, '×'));
+    } else {
+      li = h('li', { class: 'note-row', 'data-id': n.id },
+        h('button', {
+          type: 'button',
+          class: 'note-item',
+          'data-id': n.id,
+          'aria-current': String(n.id === S.activeId),
+        }, content),
+        h('button', { type: 'button', class: 'note-del', 'data-id': n.id, 'aria-label': `Delete ${m.title}` }, '×'));
+    }
     // draggable is not in the h() allow-list and the allow-list is deliberately not widened: it is set as a property, and the value is a fixed boolean, never data.
     if (grouped) li.draggable = true;
     return li;
@@ -2979,114 +3090,287 @@
     const list = visibleNotes();
     const q = S.query.trim();
     const flat = isFlatList();
+    const hadFocus = !flat && els.noteList.contains(document.activeElement);
     const frag = document.createDocumentFragment();
+    treeRows = [];
+    let focusTarget = null;
     if (!list.length) {
+      els.noteList.removeAttribute('role');
+      els.noteList.removeAttribute('aria-label');
       frag.append(h('li', { class: 'empty-list' }, S.query || S.tag ? 'No notes match. Clear the filter, or press Alt+N to start one.' : 'No notes yet. Press Alt+N to start one.'));
+      els.noteList.replaceChildren(frag);
+      els.filterRow.hidden = !S.tag;
+      els.filterLabel.textContent = S.tag ? `Tagged #${S.tag}` : '';
+      return;
     }
     let rows = 0;
     let omitted = 0;
-    const add = (n, grouped, limit = LIST_CAP) => {
-      if (rows < limit) { frag.append(noteRow(n, q, grouped)); rows += 1; } else omitted += 1;
-    };
     if (flat) {
-      for (const n of list) add(n, false);
-    } else {
-      const byFolder = new Map();
-      const loose = [];
+      els.noteList.removeAttribute('role');
+      els.noteList.removeAttribute('aria-label');
       for (const n of list) {
-        if (!n.folder) { loose.push(n); continue; }
-        if (!byFolder.has(n.folder)) byFolder.set(n.folder, []);
-        byFolder.get(n.folder).push(n);
+        if (rows < LIST_CAP) { frag.append(noteRow(n, q, false)); rows += 1; } else omitted += 1;
       }
-      const closed = new Set(S.settings.collapsedFolders);
-      const folderLimit = LIST_CAP - Math.min(LOOSE_RESERVE, loose.length);
-      for (const f of store.folderList(S.notes)) {
-        const open = !closed.has(f.name);
-        frag.append(h('li', { class: 'folder-li', 'data-group': f.name },
-          h('button', { type: 'button', class: 'folder-head', 'aria-expanded': String(open), 'data-folder': f.name },
-            h('span', { class: 'folder-caret', 'aria-hidden': 'true' }, open ? '▾' : '▸'),
-            h('span', { class: 'folder-name' }, f.name),
-            h('span', { class: 'count' }, f.count))));
-        if (open) for (const n of byFolder.get(f.name) || []) add(n, true, folderLimit);
+    } else {
+      els.noteList.setAttribute('role', 'tree');
+      els.noteList.setAttribute('aria-label', 'Notes');
+      const tree = folders.buildTree(list, S.settings.collapsedFolders);
+      const folderLimit = LIST_CAP - Math.min(LOOSE_RESERVE, tree.loose.length);
+      const looseShown = tree.loose.slice(0, Math.max(0, LIST_CAP - Math.min(folderLimit, list.length - tree.loose.length)));
+      const topSize = tree.folders.length + looseShown.length;
+
+      const renderFolder = (node, level, posInSet, setSize, parentIndex) => {
+        const open = !node.collapsed;
+        const myIndex = treeRows.length;
+        const entry = {
+          kind: 'folder',
+          path: node.path,
+          name: node.name,
+          level,
+          posInSet,
+          setSize,
+          expanded: open,
+          hasChildren: false,
+          parentIndex,
+          el: null,
+        };
+        treeRows.push(entry);
+        let groupEl = null;
+        if (open) {
+          const shownNotes = [];
+          for (const n of node.notes) {
+            if (rows < folderLimit) { shownNotes.push(n); rows += 1; } else omitted += 1;
+          }
+          const childCount = node.children.length + shownNotes.length;
+          entry.hasChildren = childCount > 0;
+          if (childCount > 0) {
+            groupEl = h('ul', { class: 'folder-group', role: 'group' });
+            for (let i = 0; i < node.children.length; i++) {
+              groupEl.append(renderFolder(node.children[i], level + 1, i + 1, childCount, myIndex));
+            }
+            for (let i = 0; i < shownNotes.length; i++) {
+              const n = shownNotes[i];
+              const meta = { level: level + 1, posInSet: node.children.length + i + 1, setSize: childCount };
+              const noteEl = noteRow(n, q, true, meta);
+              treeRows.push({
+                kind: 'note',
+                id: n.id,
+                folder: n.folder,
+                level: meta.level,
+                posInSet: meta.posInSet,
+                setSize: meta.setSize,
+                parentIndex: myIndex,
+                el: noteEl,
+              });
+              groupEl.append(noteEl);
+            }
+          }
+        }
+        const li = h('li', {
+          class: 'folder-li',
+          role: 'treeitem',
+          'aria-expanded': String(open),
+          'aria-level': String(level),
+          'aria-posinset': String(posInSet),
+          'aria-setsize': String(setSize),
+          'aria-label': `${node.name}, ${plural(node.count, 'note')}`,
+          tabindex: '-1',
+          'data-folder': node.path,
+          'data-group': node.path,
+          'data-depth': String(level),
+        },
+        h('div', { class: 'folder-head', 'data-folder': node.path },
+          h('span', { class: 'folder-caret', 'aria-hidden': 'true' }, open ? '▾' : '▸'),
+          h('span', { class: 'folder-name' }, node.name),
+          h('span', { class: 'count' }, node.count)),
+        groupEl);
+        entry.el = li;
+        return li;
+      };
+
+      for (let i = 0; i < tree.folders.length; i++) {
+        frag.append(renderFolder(tree.folders[i], 1, i + 1, topSize, -1));
       }
-      for (const n of loose) add(n, true);
+      let looseRendered = 0;
+      for (let i = 0; i < tree.loose.length; i++) {
+        const n = tree.loose[i];
+        if (rows < LIST_CAP) {
+          rows += 1;
+          looseRendered += 1;
+          const meta = { level: 1, posInSet: tree.folders.length + looseRendered, setSize: topSize };
+          const noteEl = noteRow(n, q, true, meta);
+          treeRows.push({
+            kind: 'note',
+            id: n.id,
+            folder: '',
+            level: 1,
+            posInSet: meta.posInSet,
+            setSize: topSize,
+            parentIndex: -1,
+            el: noteEl,
+          });
+          frag.append(noteEl);
+        } else {
+          omitted += 1;
+        }
+      }
+      // Adjust top-level setsize if fewer loose notes fit than originally estimated.
+      const actualTopSize = tree.folders.length + looseRendered;
+      if (actualTopSize !== topSize) {
+        for (const r of treeRows) {
+          if (r.level === 1 && r.el) {
+            r.setSize = actualTopSize;
+            r.el.setAttribute('aria-setsize', String(actualTopSize));
+          }
+        }
+      }
+      // Roving tabindex: exactly one treeitem is in the tab order.
+      if (treeRows.length) {
+        let pick = treeFocusKey ? treeRows.find((r) => keyMatchesRow(treeFocusKey, r)) : null;
+        if (!pick && S.activeId) pick = treeRows.find((r) => r.kind === 'note' && r.id === S.activeId);
+        if (!pick) pick = treeRows[0];
+        if (pick && pick.el) {
+          pick.el.setAttribute('tabindex', '0');
+          treeFocusKey = pick.kind === 'folder' ? { kind: 'folder', path: pick.path } : { kind: 'note', id: pick.id };
+          focusTarget = pick.el;
+        }
+      }
     }
     if (omitted) {
-      frag.append(h('li', { class: 'empty-list' }, omitted === 1
+      frag.append(h('li', { class: 'empty-list', role: flat ? null : 'none' }, omitted === 1
         ? '1 more note not shown. Search to find it.'
         : `${omitted} more notes not shown. Search to find them.`));
     }
     els.noteList.replaceChildren(frag);
+    if (hadFocus && !appLocked() && focusTarget) focusTarget.focus({ preventScroll: true });
     els.filterRow.hidden = !S.tag;
     els.filterLabel.textContent = S.tag ? `Tagged #${S.tag}` : '';
   }
 
   // ---------------------------------------------------------------- folders
 
-  const folderHeadFor = (name) => [...els.noteList.querySelectorAll('.folder-head')].find((b) => b.dataset.folder === name) || null;
+  function setRovingFocus(row, { focus = true } = {}) {
+    if (!row || !row.el) return;
+    for (const r of treeRows) {
+      if (r.el) r.el.setAttribute('tabindex', r === row ? '0' : '-1');
+    }
+    treeFocusKey = row.kind === 'folder' ? { kind: 'folder', path: row.path } : { kind: 'note', id: row.id };
+    if (focus) {
+      row.el.focus();
+      if (typeof row.el.scrollIntoView === 'function') row.el.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function focusTreeKey(key) {
+    const row = treeRows.find((r) => keyMatchesRow(key, r));
+    if (row) setRovingFocus(row, { focus: true });
+    return !!row;
+  }
 
   /** Forget closed-state for folders that no longer exist. Always a new array: the settings object never shares one. */
   function pruneCollapsed() {
-    const live = new Set(store.folderList(S.notes).map((f) => f.name));
-    S.settings.collapsedFolders = S.settings.collapsedFolders.filter((name) => live.has(name));
+    const live = folders.allFolderPaths(S.notes);
+    S.settings.collapsedFolders = S.settings.collapsedFolders.filter((path) => live.has(path));
   }
 
-  function toggleFolder(name) {
-    if (!store.folderList(S.notes).some((f) => f.name === name)) return;
+  function setFolderOpen(path, open, { focus = false } = {}) {
+    if (!folders.allFolderPaths(S.notes).has(path)) return;
     const closed = S.settings.collapsedFolders;
-    S.settings.collapsedFolders = closed.includes(name) ? closed.filter((x) => x !== name) : [...closed, name];
+    const isClosed = closed.includes(path);
+    if (open && isClosed) S.settings.collapsedFolders = closed.filter((x) => x !== path);
+    else if (!open && !isClosed) S.settings.collapsedFolders = [...closed, path];
+    else {
+      if (focus) focusTreeKey({ kind: 'folder', path });
+      return;
+    }
+    treeFocusKey = { kind: 'folder', path };
     pruneCollapsed();
     saveSettings();
     renderList();
-    const head = folderHeadFor(name);
-    if (head) head.focus();
+    if (focus) focusTreeKey({ kind: 'folder', path });
   }
 
-  function expandFolder(name) {
-    if (name && S.settings.collapsedFolders.includes(name)) S.settings.collapsedFolders = S.settings.collapsedFolders.filter((x) => x !== name);
+  function toggleFolder(path, { focus = true } = {}) {
+    if (!folders.allFolderPaths(S.notes).has(path)) return;
+    const open = S.settings.collapsedFolders.includes(path);
+    setFolderOpen(path, open, { focus });
   }
 
-  /** Puts a note in a folder ('' for none). Returns whether anything changed. `name` is already cleaned. */
-  function setNoteFolder(note, name) {
-    if (note.folder === name) return false;
-    note.folder = name;
-    if (note.id === S.activeId) expandFolder(name);
+  function expandFolder(path) {
+    if (!path) return;
+    const anc = new Set(folders.ancestors(path));
+    if (!anc.size) return;
+    if (S.settings.collapsedFolders.some((x) => anc.has(x))) {
+      S.settings.collapsedFolders = S.settings.collapsedFolders.filter((x) => !anc.has(x));
+    }
+  }
+
+  /** Puts a note in a folder ('' for none). Returns whether anything changed. `path` is already cleaned. */
+  function setNoteFolder(note, path) {
+    if (note.folder === path) return false;
+    note.folder = path;
+    if (note.id === S.activeId) expandFolder(path);
     pruneCollapsed();
     persistNow();
     renderList();
     return true;
   }
 
-  const FOLDER_NAME_MSG = `Folder names are 1 to ${store.LIMITS.folderName} characters, without / or \\, line breaks or invisible characters.`;
-  const FOLDER_LIMIT_MSG = `You already have ${store.LIMITS.folders} folders. Move the note into one of them.`;
+  const FOLDER_SEG_MSG = `Folder names are 1 to ${store.LIMITS.folderName} characters, without / or \\, line breaks or invisible characters.`;
+  const FOLDER_PATH_MSG = `Enter 1 to ${store.LIMITS.folderDepth} folder names separated by / (each 1 to ${store.LIMITS.folderName} characters, ${store.LIMITS.folderPath} total, without \\, line breaks or invisible characters).`;
+  const FOLDER_LIMIT_MSG = `That would exceed the limit of ${store.LIMITS.folders} folders across all levels.`;
 
-  /** Dialog with a name box and the existing folders as buttons. Resolves to the cleaned name, or null when cancelled. */
-  function folderNameDialog({ title, label, initial, submit, checkLimit }) {
-    const folders = store.folderList(S.notes);
-    const input = h('input', { type: 'text', id: 'folder-name', maxlength: store.LIMITS.folderName, autocomplete: 'off', value: initial });
+  function folderReasonMsg(reason) {
+    switch (reason) {
+      case 'depth': return `Folders can be nested at most ${store.LIMITS.folderDepth} levels deep.`;
+      case 'length': return `A folder path can be at most ${store.LIMITS.folderPath} characters long.`;
+      case 'limit': return FOLDER_LIMIT_MSG;
+      case 'descendant': return 'A folder cannot be moved into itself or one of its own subfolders.';
+      case 'missing': return 'That folder no longer exists.';
+      default: return FOLDER_PATH_MSG;
+    }
+  }
+
+  function folderChips(list, onPick) {
+    if (!list.length) return null;
+    return h('div', { class: 'folder-choices', role: 'group', 'aria-label': 'Existing folders' }, list.map((f) => {
+      const b = h('button', { type: 'button', class: 'chip' }, f.name);
+      b.addEventListener('click', () => onPick(f.name));
+      return b;
+    }));
+  }
+
+  /** Dialog with a path box and existing folders as buttons. Resolves to the cleaned path, or null when cancelled. */
+  function folderPathDialog({ title, label, initial, submit, noteId }) {
+    const list = folders.folderList(S.notes);
+    const input = h('input', {
+      type: 'text', id: 'folder-name', maxlength: store.LIMITS.folderPath,
+      autocomplete: 'off', placeholder: 'e.g. Acme/Web/Findings', value: initial,
+    });
     const err = h('p', { class: 'form-error', role: 'alert' });
-    const choices = folders.length
-      ? h('div', { class: 'folder-choices', role: 'group', 'aria-label': 'Existing folders' }, folders.map((f) => {
-        const b = h('button', { type: 'button', class: 'chip' }, f.name);
-        b.addEventListener('click', () => { input.value = f.name; err.textContent = ''; input.focus(); });
-        return b;
-      }))
-      : null;
+    const choices = folderChips(list, (path) => { input.value = path; err.textContent = ''; input.focus(); });
     input.addEventListener('focus', () => input.select(), { once: true });
     return showDialog({
       title,
+      sensitive: true,
       initialFocus: '#folder-name',
-      body: [h('label', { class: 'field' }, h('span', null, label), input), choices, err],
+      body: [
+        h('label', { class: 'field' }, h('span', null, label), input),
+        h('p', { class: 'muted' }, `Separate levels with / (up to ${store.LIMITS.folderDepth} levels, ${store.LIMITS.folderPath} characters total). A new path is created when you use it.`),
+        choices,
+        err,
+      ],
       actions: [{ label: 'Cancel', value: null }, { label: submit, submit: true, className: 'btn-primary' }],
       onSubmit: () => {
-        const name = store.cleanFolder(input.value);
-        if (!name) { err.textContent = FOLDER_NAME_MSG; input.focus(); return undefined; }
-        if (checkLimit && !folders.some((f) => f.name === name) && folders.length >= store.LIMITS.folders) {
+        const path = folders.cleanPath(input.value);
+        if (!path) { err.textContent = FOLDER_PATH_MSG; input.focus(); return undefined; }
+        const after = S.notes.map((n) => (n.id === noteId ? { folder: path } : n));
+        if (folders.countFolders(after) > store.LIMITS.folders) {
           err.textContent = FOLDER_LIMIT_MSG;
           input.focus();
           return undefined;
         }
-        return name;
+        return path;
       },
     });
   }
@@ -3145,9 +3429,53 @@
   async function moveToFolder() {
     const note = active();
     if (!note) return;
-    const name = await folderNameDialog({ title: 'Move to folder', label: 'Folder name', initial: note.folder, submit: 'Move', checkLimit: true });
-    if (!name || !noteById(note.id)) return;
-    if (setNoteFolder(note, name)) toast(`Moved to ${name}.`);
+    const path = await folderPathDialog({ title: 'Move to folder', label: 'Folder path', initial: note.folder, submit: 'Move', noteId: note.id });
+    if (!path || appLocked() || !noteById(note.id)) return;
+    const after = S.notes.map((n) => (n.id === note.id ? { folder: path } : n));
+    if (folders.countFolders(after) > store.LIMITS.folders) { toast(FOLDER_LIMIT_MSG, 'error'); return; }
+    if (setNoteFolder(note, path)) toast(`Moved to ${path}.`);
+  }
+
+  async function newSubfolderHere() {
+    const note = active();
+    if (!note || !note.folder) return;
+    const parent = note.folder;
+    if (folders.depthOf(parent) >= store.LIMITS.folderDepth) {
+      toast(`Folders can be nested at most ${store.LIMITS.folderDepth} levels deep.`, 'error');
+      return;
+    }
+    const input = h('input', { type: 'text', id: 'subfolder-name', maxlength: store.LIMITS.folderName, autocomplete: 'off' });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const path = await showDialog({
+      title: 'New subfolder',
+      sensitive: true,
+      initialFocus: '#subfolder-name',
+      body: [
+        h('p', { class: 'muted' }, `Creates a new note inside "${parent}/…" so the subfolder appears in the tree.`),
+        h('label', { class: 'field' }, h('span', null, 'Subfolder name'), input),
+        err,
+      ],
+      actions: [{ label: 'Cancel', value: null }, { label: 'Create subfolder', submit: true, className: 'btn-primary' }],
+      onSubmit: () => {
+        const joined = folders.joinPath(parent, input.value);
+        if (!joined.ok) {
+          err.textContent = joined.reason === 'invalid' ? FOLDER_SEG_MSG : folderReasonMsg(joined.reason);
+          input.focus();
+          return undefined;
+        }
+        const cap = folders.canAddFolder(S.notes, joined.path);
+        if (!cap.ok) {
+          err.textContent = folderReasonMsg(cap.reason);
+          input.focus();
+          return undefined;
+        }
+        return joined.path;
+      },
+    });
+    if (!path || appLocked()) return;
+    if (!folders.canAddFolder(S.notes, path).ok) { toast(FOLDER_LIMIT_MSG, 'error'); return; }
+    S.tag = null; // clear any active tag filter so the new subfolder appears in the tree
+    if (addNote('', 0, path)) toast(`Created note in ${path}.`);
   }
 
   function removeFromFolder() {
@@ -3157,24 +3485,159 @@
     if (setNoteFolder(note, '')) toast(`Removed from ${old}.`);
   }
 
-  async function renameFolder() {
-    const note = active();
-    if (!note || !note.folder) return;
-    const old = note.folder;
-    const name = await folderNameDialog({ title: 'Rename folder', label: 'Folder name', initial: old, submit: 'Rename', checkLimit: false });
-    if (!name || name === old) return;
-    const merging = S.notes.some((n) => n.folder === name);
-    if (merging && !(await confirmDialog(`Merge into "${name}"?`, `Every note in "${old}" moves into "${name}".`, 'Merge folders'))) return;
-    const wasClosed = S.settings.collapsedFolders.includes(old);
-    for (const n of S.notes) if (n.folder === old) n.folder = name;
-    if (wasClosed && !merging) S.settings.collapsedFolders = [...S.settings.collapsedFolders, name];
+  function applyFolderPlan(plan) {
+    const byId = new Map(plan.updates.map((u) => [u.id, u.folder]));
+    for (const n of S.notes) {
+      if (byId.has(n.id)) n.folder = byId.get(n.id);
+    }
+    S.settings.collapsedFolders = plan.collapsed;
+    const open = active();
+    if (open && byId.has(open.id)) expandFolder(open.folder);
     pruneCollapsed();
     persistNow();
     renderList();
-    toast(`Renamed to ${name}.`);
   }
 
-  // Drag a note row onto a folder header (or onto the loose notes) to move it. The id lives here, never in dataTransfer text.
+  async function renameFolder() {
+    const list = folders.folderList(S.notes);
+    if (!list.length) return;
+    const note = active();
+    const initialFolder = note && note.folder && list.some((f) => f.name === note.folder) ? note.folder : list[0].name;
+    const picker = h('select', { id: 'folder-rename-pick' }, list.map((f) => h('option', { value: f.name }, f.name)));
+    picker.value = initialFolder;
+    const input = h('input', {
+      type: 'text', id: 'folder-rename-name', maxlength: store.LIMITS.folderName,
+      autocomplete: 'off', value: folders.leafName(initialFolder),
+    });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    picker.addEventListener('change', () => {
+      input.value = folders.leafName(picker.value);
+      err.textContent = '';
+    });
+    input.addEventListener('focus', () => input.select(), { once: true });
+    const picked = await showDialog({
+      title: 'Rename folder',
+      sensitive: true,
+      initialFocus: '#folder-rename-name',
+      body: [
+        h('label', { class: 'field' }, h('span', null, 'Folder'), picker),
+        h('label', { class: 'field' }, h('span', null, 'New name'), input),
+        h('p', { class: 'muted' }, 'Subfolders and notes inside this folder follow it.'),
+        err,
+      ],
+      actions: [{ label: 'Cancel', value: null }, { label: 'Rename', submit: true, className: 'btn-primary' }],
+      onSubmit: () => {
+        const plan = folders.planRename(S.notes, S.settings.collapsedFolders, picker.value, input.value);
+        if (!plan.ok) {
+          err.textContent = plan.reason === 'invalid' ? FOLDER_SEG_MSG : folderReasonMsg(plan.reason);
+          input.focus();
+          return undefined;
+        }
+        return { fromPath: picker.value, newName: folders.cleanSegment(input.value) };
+      },
+    });
+    if (!picked || appLocked()) return;
+    let plan = folders.planRename(S.notes, S.settings.collapsedFolders, picked.fromPath, picked.newName);
+    if (!plan.ok || plan.unchanged) {
+      if (!plan.ok) toast(plan.reason === 'invalid' ? FOLDER_SEG_MSG : folderReasonMsg(plan.reason), 'error');
+      return;
+    }
+    if (plan.merging) {
+      const ok = await confirmDialog(
+        `Merge into "${plan.targetPath}"?`,
+        `Every note and subfolder in "${plan.fromPath}" moves into "${plan.targetPath}".`,
+        'Merge folders',
+        false,
+        { sensitive: true },
+      );
+      if (!ok || appLocked()) return;
+      plan = folders.planRename(S.notes, S.settings.collapsedFolders, picked.fromPath, picked.newName);
+      if (!plan.ok || plan.unchanged) return;
+    }
+    applyFolderPlan(plan);
+    toast(plan.merging ? `Merged into ${plan.targetPath}.` : `Renamed to ${plan.targetPath}.`);
+  }
+
+  async function moveFolder() {
+    const list = folders.folderList(S.notes);
+    if (!list.length) return;
+    const note = active();
+    const initialFolder = note && note.folder && list.some((f) => f.name === note.folder) ? note.folder : list[0].name;
+    const picker = h('select', { id: 'folder-move-pick' }, list.map((f) => h('option', { value: f.name }, f.name)));
+    picker.value = initialFolder;
+    const dest = h('input', {
+      type: 'text', id: 'folder-move-dest', maxlength: store.LIMITS.folderPath,
+      autocomplete: 'off', placeholder: 'Leave empty for top level', value: folders.parentOf(initialFolder),
+    });
+    const choicesBox = h('div', { class: 'folder-choices', role: 'group', 'aria-label': 'Destination folders' });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+
+    const refreshChoices = () => {
+      const src = picker.value;
+      const topBtn = h('button', { type: 'button', class: 'chip' }, 'Top level');
+      topBtn.addEventListener('click', () => { dest.value = ''; err.textContent = ''; dest.focus(); });
+      const items = [topBtn];
+      for (const f of list) {
+        if (folders.isUnder(f.name, src)) continue;
+        const b = h('button', { type: 'button', class: 'chip' }, f.name);
+        b.addEventListener('click', () => { dest.value = f.name; err.textContent = ''; dest.focus(); });
+        items.push(b);
+      }
+      choicesBox.replaceChildren(...items);
+    };
+    refreshChoices();
+    picker.addEventListener('change', () => {
+      dest.value = folders.parentOf(picker.value);
+      err.textContent = '';
+      refreshChoices();
+    });
+    dest.addEventListener('focus', () => dest.select(), { once: true });
+
+    const picked = await showDialog({
+      title: 'Move folder',
+      sensitive: true,
+      initialFocus: '#folder-move-dest',
+      body: [
+        h('label', { class: 'field' }, h('span', null, 'Folder to move'), picker),
+        h('label', { class: 'field' }, h('span', null, 'Move into (empty for top level)'), dest),
+        choicesBox,
+        err,
+      ],
+      actions: [{ label: 'Cancel', value: null }, { label: 'Move folder', submit: true, className: 'btn-primary' }],
+      onSubmit: () => {
+        const plan = folders.planMove(S.notes, S.settings.collapsedFolders, picker.value, dest.value);
+        if (!plan.ok) {
+          err.textContent = folderReasonMsg(plan.reason);
+          dest.focus();
+          return undefined;
+        }
+        return { fromPath: picker.value, dest: dest.value };
+      },
+    });
+    if (!picked || appLocked()) return;
+    let plan = folders.planMove(S.notes, S.settings.collapsedFolders, picked.fromPath, picked.dest);
+    if (!plan.ok || plan.unchanged) {
+      if (!plan.ok) toast(folderReasonMsg(plan.reason), 'error');
+      return;
+    }
+    if (plan.merging) {
+      const ok = await confirmDialog(
+        `Merge into "${plan.targetPath}"?`,
+        `Every note and subfolder in "${plan.fromPath}" moves into "${plan.targetPath}".`,
+        'Merge folders',
+        false,
+        { sensitive: true },
+      );
+      if (!ok || appLocked()) return;
+      plan = folders.planMove(S.notes, S.settings.collapsedFolders, picked.fromPath, picked.dest);
+      if (!plan.ok || plan.unchanged) return;
+    }
+    applyFolderPlan(plan);
+    toast(plan.merging ? `Merged into ${plan.targetPath}.` : `Moved to ${plan.targetPath}.`);
+  }
+
+  // Drag a note row onto a folder row (or below the tree) to move it. Folders themselves are not dragged.
+  // The id lives here, never in dataTransfer text.
   let dragId = null;
 
   function clearDropMarks() {
@@ -3182,16 +3645,29 @@
     for (const el of els.noteList.querySelectorAll('.drop-target')) el.classList.remove('drop-target');
   }
 
-  function dropGroup(e) {
-    const li = e.target instanceof Element ? e.target.closest('li[data-group]') : null;
-    return li && els.noteList.contains(li) ? li : null;
+  function dropTarget(e) {
+    const t = e.target instanceof Element ? e.target : (e.target instanceof Node ? e.target.parentElement : null);
+    if (!t || !els.noteList.contains(t)) return { group: '', markEl: null };
+    const head = t.closest('.folder-head');
+    if (head && els.noteList.contains(head)) return { group: head.dataset.folder || '', markEl: head };
+    const row = t.closest('.note-row');
+    if (row && els.noteList.contains(row)) {
+      const g = row.dataset.group || '';
+      return { group: g, markEl: g ? row : null };
+    }
+    const fli = t.closest('.folder-li');
+    if (fli && els.noteList.contains(fli)) {
+      const hEl = fli.querySelector(':scope > .folder-head');
+      return { group: fli.dataset.folder || '', markEl: hEl || null };
+    }
+    return { group: '', markEl: null };
   }
 
   function wireFolderDrag() {
     const list = els.noteList;
     list.addEventListener('dragstart', (e) => {
       const row = e.target instanceof Element ? e.target.closest('.note-row') : null;
-      if (!row || isFlatList() || !e.dataTransfer) { dragId = null; return; }
+      if (!row || !list.contains(row) || isFlatList() || !e.dataTransfer) { dragId = null; return; }
       dragId = row.dataset.id;
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('application/x-cyberpad-note', '1'); // a marker only (some browsers need data to start a drag)
@@ -3201,8 +3677,8 @@
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
       clearDropMarks();
-      const li = dropGroup(e);
-      if (li && li.dataset.group) li.classList.add('drop-target');
+      const target = dropTarget(e);
+      if (target.group && target.markEl) target.markEl.classList.add('drop-target');
       else list.classList.add('drop-loose');
     });
     list.addEventListener('dragleave', (e) => { if (!e.relatedTarget || !list.contains(e.relatedTarget)) clearDropMarks(); });
@@ -3213,12 +3689,11 @@
       dragId = null;
       clearDropMarks();
       if (isFlatList()) return;
-      const li = dropGroup(e);
-      const group = li ? li.dataset.group : '';
+      const { group } = dropTarget(e);
       const note = noteById(id);
       if (!note) return;
-      // Only an existing folder or no folder is a target, so no name is typed or created here.
-      if (group && !store.folderList(S.notes).some((f) => f.name === group)) return;
+      // Only an existing folder (any level) or top level is a target, so no path is created here.
+      if (group && !folders.allFolderPaths(S.notes).has(group)) return;
       const old = note.folder;
       if (setNoteFolder(note, group)) toast(group ? `Moved to ${group}.` : `Removed from ${old}.`);
     });
@@ -3304,7 +3779,7 @@
       return;
     }
     const frag = body.trim()
-      ? renderMarkdown(markdown.parse(body), renderCtx(false, note, 'preview'))
+      ? renderMarkdown(markdown.parse(body, { math: S.settings.math }), renderCtx(false, note, 'preview'))
       : h('p', { class: 'preview-empty' }, 'Nothing here yet. The preview fills in as you write.');
     els.preview.replaceChildren(frag);
     renderBacklinks(note);
@@ -3382,7 +3857,7 @@
     else if (ref.source) content = h('pre', { class: 'ref-source' }, body);
     else if (!body.trim()) content = h('p', { class: 'preview-empty' }, 'This note is empty.');
     else if (isScript(note)) content = scriptBlock(note, body);
-    else content = renderMarkdown(markdown.parse(body), renderCtx(true, note, 'ref')); // the preview's renderer, with task boxes off
+    else content = renderMarkdown(markdown.parse(body, { math: S.settings.math }), renderCtx(true, note, 'ref')); // the preview's renderer, with task boxes off
     els.refBody.replaceChildren(content);
     imageUrls.sweep();
     if (!sameNote) els.refScroll.scrollTop = 0;
@@ -4226,8 +4701,8 @@
     if (!els.findbar.hidden) computeMatches();
     runSecretScan();
     if (narrow.matches) setDrawer(false);
-    if (focus && isEditable(active())) els.editor.focus();
-    else if (isLocked(active())) els.unlockPass.focus();
+    if (focus && isEditable(active()) && paneLayout().view !== 'preview') els.editor.focus();
+    else if (focus && isLocked(active())) els.unlockPass.focus();
   }
 
   /** `pics`: image entries ({ id, mime, w, h, data }) the new plain note starts with; the caller has checked the limits. */
@@ -4237,7 +4712,8 @@
       return null;
     }
     const n = store.createNote(body);
-    n.folder = store.cleanFolder(folder);
+    const clean = store.cleanFolder(folder);
+    n.folder = clean && folders.canAddFolder(S.notes, clean).ok ? clean : '';
     n.lang = codeedit.language(lang) ? lang : '';
     if (Array.isArray(pics) && pics.length) n.images = pics;
     S.notes.push(n);
@@ -4341,8 +4817,8 @@
       if (platform.isDesktop) forgetFileState(note.id);
       notes.push('Its file is now linked to another note.');
     }
-    // The 101st distinct folder is not allowed: the note returns with no folder.
-    if (note.folder && !S.notes.some((n) => n.folder === note.folder) && store.folderList(S.notes).length >= store.LIMITS.folders) {
+    // Past LIMITS.folders (counting every level) is not allowed: the note returns with no folder.
+    if (note.folder && !folders.canAddFolder(S.notes, note.folder).ok) {
       note.folder = '';
       notes.push(`It is back without its folder, because you already have ${store.LIMITS.folders} folders.`);
     }
@@ -4359,8 +4835,11 @@
     renderTags();
     persistNow();
     if (fromList) {
-      const row = [...els.noteList.querySelectorAll('.note-item')].find((b) => b.dataset.id === note.id);
-      if (row) row.focus();
+      if (!isFlatList()) focusTreeKey({ kind: 'note', id: note.id });
+      else {
+        const row = [...els.noteList.querySelectorAll('.note-item')].find((b) => b.dataset.id === note.id);
+        if (row) row.focus();
+      }
     }
     if (notes.length) toast(`Note restored. ${notes.join(' ')}`);
     return true;
@@ -4385,6 +4864,7 @@
     const choice = await showDialog({
       title: `Delete "${titleOf(note)}"?`,
       className: 'danger',
+      sensitive: true, // may show the title of an unlocked encrypted note (even when inactive): any lock closes and empties it
       body: [
         h('p', null, `Move to bin keeps the note in the bin for about ${BIN_DAYS} days: restore it from the command palette (Open the bin…). You can also undo this for ${UNDO_MS / 1000} seconds.${link ? ' The file stays where it is; a note restored from the bin comes back without its link to it.' : ''}`),
         h('p', null, binStorageText(note)),
@@ -4434,10 +4914,18 @@
     p.timer = setTimeout(finalizePendingDelete, UNDO_MS);
     if (!binned) warnNotWritten();
     if (fromList) { // focus moves to the neighbouring row: the next one, else the previous one, else New note
-      const rows = [...els.noteList.querySelectorAll('.note-item')];
-      const pick = [rowIds[at + 1], rowIds[at - 1]].filter((id) => id && id !== note.id)
-        .map((id) => rows.find((b) => b.dataset.id === id)).find(Boolean);
-      (pick || els.btnNew).focus();
+      if (!isFlatList()) {
+        const nextId = [rowIds[at + 1], rowIds[at - 1]].find((id) => id && id !== note.id && treeRows.some((r) => r.kind === 'note' && r.id === id));
+        if (nextId) focusTreeKey({ kind: 'note', id: nextId });
+        else if (note.folder && focusTreeKey({ kind: 'folder', path: note.folder })) { /* parent kept focus */ }
+        else if (treeRows.length) setRovingFocus(treeRows[0], { focus: true });
+        else els.btnNew.focus();
+      } else {
+        const rows = [...els.noteList.querySelectorAll('.note-item')];
+        const pick = [rowIds[at + 1], rowIds[at - 1]].filter((id) => id && id !== note.id)
+          .map((id) => rows.find((b) => b.dataset.id === id)).find(Boolean);
+        (pick || els.btnNew).focus();
+      }
     }
   }
 
@@ -4515,8 +5003,8 @@
     }
     if (noteById(note.id)) note.id = store.newId(); // a note with this id came in meanwhile (an import)
     const said = [];
-    // The 101st distinct folder is not allowed: the note returns with no folder.
-    if (note.folder && !S.notes.some((n) => n.folder === note.folder) && store.folderList(S.notes).length >= store.LIMITS.folders) {
+    // Past LIMITS.folders (counting every level) is not allowed: the note returns with no folder.
+    if (note.folder && !folders.canAddFolder(S.notes, note.folder).ok) {
       note.folder = '';
       said.push(`It is back without its folder, because you already have ${store.LIMITS.folders} folders.`);
     }
@@ -4808,7 +5296,7 @@
     if (S.settings.arrows && !isScript(note) && !programmaticInsert && e && e.inputType === 'insertText' && !e.isComposing
       && typeof e.data === 'string' && e.data.length === 1
       && els.editor.selectionStart === els.editor.selectionEnd) {
-      const r = T.arrowReplacement(value, els.editor.selectionStart, e.data);
+      const r = T.arrowReplacement(value, els.editor.selectionStart, e.data, S.settings.math);
       if (r) {
         const original = value.slice(r.start, r.end);
         replaceRange(r.start, r.end, r.insert);
@@ -5318,13 +5806,18 @@
     const s = ed.selectionStart;
     if (s !== ed.selectionEnd || document.activeElement !== ed) { closeSlash(); return; }
     const v = ed.value;
-    const from = Math.max(0, s - 14);
-    const m = /\/([a-z0-9]{0,12})$/i.exec(v.slice(from, s));
+    const from = Math.max(0, s - 22); // "/" and a name: a template's name has up to 20 characters and may hold hyphens
+    const m = /\/([a-z0-9-]{0,20})$/i.exec(v.slice(from, s));
     if (!m) { closeSlash(); return; }
     const at = from + m.index;
     if (at > 0 && !/\s/.test(v[at - 1])) { closeSlash(); return; }
     const q = m[1].toLowerCase();
-    const items = T.SLASH.filter((c) => c.name.startsWith(q));
+    // The built-in quick inserts first, then the user's templates ("yours"). A template whose name a built-in
+    // has is not listed: the built-in wins, and the Templates dialog says so.
+    const items = [
+      ...T.SLASH.filter((c) => c.name.startsWith(q)),
+      ...S.templates.filter((t) => t.name.startsWith(q) && !SLASH_NAMES.includes(t.name)).map((t) => ({ name: t.name, desc: t.desc || 'Template', mine: true })),
+    ];
     if (!items.length) { closeSlash(); return; }
     const sl = S.slash;
     if (!sl.open || sl.query !== q) sl.idx = 0;
@@ -5336,7 +5829,7 @@
     const sl = S.slash;
     els.slash.replaceChildren(...sl.items.map((c, i) => h('div', {
       class: 'slash-item', role: 'option', 'data-idx': i, 'aria-selected': String(i === sl.idx), id: `slash-${c.name}`,
-    }, h('span', { class: 'name' }, `/${c.name}`), h('span', { class: 'desc' }, c.desc))));
+    }, h('span', { class: 'name' }, `/${c.name}`), h('span', { class: 'desc' }, c.desc), c.mine ? h('span', { class: 'yours' }, 'yours') : null)));
     hideSeltools();
     els.slash.hidden = false;
     els.editor.setAttribute('aria-activedescendant', `slash-${sl.items[sl.idx].name}`);
@@ -5360,19 +5853,12 @@
   }
 
   const slashCtx = () => ({ now: new Date(), uuid: () => crypto.randomUUID() });
+  const SLASH_NAMES = Object.freeze(T.SLASH.map((c) => c.name)); // the built-in quick inserts: no template takes one of these names
 
   /** Inserts a slash expansion. Block templates always start on a line of their own. */
   function insertExpansion(ex, start, end) {
-    let { text, caret: at } = ex;
-    const v = els.editor.value;
-    if (ex.block && start > 0 && v[start - 1] !== '\n') {
-      while (start > 0 && (v[start - 1] === ' ' || v[start - 1] === '\t')) start--; // no trailing spaces left behind
-      if (start > 0 && v[start - 1] !== '\n') {
-        text = `\n${text}`;
-        at += 1;
-      }
-    }
-    replaceRange(start, end, text, start + at);
+    const p = templates.place(els.editor.value, ex, start, end);
+    replaceRange(p.start, p.end, p.text, p.caret);
   }
 
   /** texttools expands every quick insert except the two CTF templates, which need ctf.js (loaded after it). */
@@ -5397,6 +5883,13 @@
     const sl = S.slash;
     const cmd = sl.items[i];
     if (!cmd) return;
+    if (cmd.mine === true) {
+      const from = sl.start;
+      const to = els.editor.selectionStart;
+      closeSlash();
+      insertTemplate(cmd.name, from, to, { fromSlash: true });
+      return;
+    }
     const ex = expandSlashHere(cmd.name, slashCtx());
     if (!ex) { closeSlash(); return; }
     const start = sl.start;
@@ -5411,6 +5904,189 @@
     }
     insertExpansion(ex, start, end);
     closeSlash();
+  }
+
+  // ------------------------------------------------------------- templates
+  //
+  // The user's own quick inserts (js/core/templates.js). They are part of the saved state, so a master passphrase
+  // covers them, and they are nowhere else: not in localStorage on their own, not in a log, not in a toast beyond
+  // their name. wipePage empties them, and every dialog that shows their text is `sensitive` (any lock closes it).
+
+  /**
+   * Inserts the template `name` over the range (by default the selection). The placeholders are plain replacement;
+   * the note's title is read only when the template asks for it, and never from a note that is not open for editing.
+   * Returns false when there is nothing to insert into or no such template.
+   */
+  function insertTemplate(name, start = els.editor.selectionStart, end = els.editor.selectionEnd, { fromSlash = false } = {}) {
+    const note = active();
+    const tpl = templates.find(S.templates, name);
+    if (appLocked() || !isEditable(note) || els.editor.hidden || !tpl) return false;
+    if (paneLayout().view === 'preview') {
+      toast('Switch to Write or Split layout to insert a template.');
+      return false;
+    }
+    const v = els.editor.value;
+    const now = new Date();
+    const ex = templates.expand(tpl.text, {
+      date: T.ymd(now), time: T.hm(now), utc: T.utcStamp(now),
+      title: templates.uses(tpl.text, 'title') ? titleFromBody(note, fromSlash ? v.slice(0, start) + v.slice(end) : v) : '',
+    });
+    const p = templates.place(v, { text: ex.text, caret: ex.caret, block: templates.isBlock(tpl) }, start, end);
+    if (p.length > store.LIMITS.body) {
+      toast('The result would be too long for one note.', 'error');
+      return true;
+    }
+    replaceRange(p.start, p.end, p.text, p.caret);
+    return true;
+  }
+
+  /** The text "Save this note as a template" takes: the selection if there is one, else the whole note. Null when no note is open for editing. */
+  function templateSourceText() {
+    const ed = els.editor;
+    if (!isEditable(active()) || ed.hidden) return null;
+    return ed.selectionStart !== ed.selectionEnd ? ed.value.slice(ed.selectionStart, ed.selectionEnd) : ed.value;
+  }
+
+  /**
+   * The form for a new template or a change to one. `orig` is the template being changed (null for a new one);
+   * `seed` is the text a new one starts with. Resolves true when it was saved.
+   */
+  async function editTemplateDialog(orig, seed = '', fromEncrypted = false) {
+    const gen = M.gen;
+    const name = h('input', { type: 'text', id: 'tpl-name', maxlength: templates.LIMITS.nameMax, autocomplete: 'off' });
+    const desc = h('input', { type: 'text', id: 'tpl-desc', maxlength: templates.LIMITS.desc, autocomplete: 'off' });
+    const text = h('textarea', { id: 'tpl-text', class: 'tpl-text', maxlength: templates.LIMITS.text });
+    for (const el of [name, desc, text]) el.spellcheck = false;
+    name.value = orig ? orig.name : '';
+    desc.value = orig ? orig.desc : '';
+    text.value = orig ? orig.text : seed;
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const saved = await showDialog({
+      title: orig ? `Edit the template /${orig.name}` : 'New template',
+      className: 'wide templates',
+      sensitive: true, // it holds text of the user's, possibly taken from an encrypted note: any lock closes and empties it
+      initialFocus: '#tpl-name',
+      body: [
+        fromEncrypted ? h('p', { class: 'tpl-warn' }, masterOn()
+          ? 'This text comes from an encrypted note. A template is not under that note’s passphrase: it is stored with your notes, under the master passphrase only.'
+          : `This text comes from an encrypted note. A template is not encrypted: it is stored with your notes as plain text ${where()}, unless you set a master passphrase.`) : null,
+        h('label', { class: 'field' }, h('span', null, `Name (${templates.LIMITS.nameMin} to ${templates.LIMITS.nameMax} characters: lower-case letters, digits and hyphens, starting with a letter). You type it after a slash.`), name),
+        h('label', { class: 'field' }, h('span', null, `Description (optional, up to ${templates.LIMITS.desc} characters)`), desc),
+        h('label', { class: 'field' }, h('span', null, `Text (up to ${templates.LIMITS.text.toLocaleString('en-US')} characters)`), text),
+        h('p', null, 'Replaced when the template is inserted: {{date}}, {{time}}, {{utc}}, {{title}} (the note’s title) and {{cursor}} (where the cursor lands; the first one counts). Anything else in double braces stays as written.'),
+        err,
+      ],
+      actions: [
+        { label: 'Cancel', value: null },
+        { label: orig ? 'Save changes' : 'Save template', submit: true, className: 'btn-primary' },
+      ],
+      onSubmit: () => {
+        // A textarea hands its text over with plain line ends; nothing else about it is changed before it is checked.
+        const candidate = { name: name.value, desc: desc.value, text: text.value };
+        const others = S.templates.filter((t) => t !== orig).map((t) => t.name);
+        const why = templates.problem(candidate, { reserved: SLASH_NAMES, taken: others, keep: orig ? orig.name : null, full: !orig && S.templates.length >= templates.LIMITS.count });
+        if (why) { err.textContent = why; return undefined; }
+        return templates.validateTemplate(candidate) || undefined;
+      },
+    });
+    if (!saved || gen !== M.gen || appLocked()) return false;
+    const at = orig ? S.templates.indexOf(orig) : -1;
+    if (orig && at < 0) return false; // it was removed meanwhile
+    if (!orig && S.templates.length >= templates.LIMITS.count) return false;
+    if (S.templates.some((t, i) => i !== at && t.name === saved.name)) return false;
+    S.templates = at >= 0 ? S.templates.map((t, i) => (i === at ? saved : t)) : [...S.templates, saved];
+    persistNow();
+    toast(orig ? `Template /${saved.name} saved.` : `Template /${saved.name} added. Type /${saved.name} in a Markdown note to insert it.`);
+    return true;
+  }
+
+  const TEMPLATE_ROUNDS = 200; // the dialog opens again after each change; bounded, like every loop here
+
+  /** Templates…: the list, each with Insert, Edit and Delete, plus New template and Save this note as a template. */
+  async function templatesDialog() {
+    for (let round = 0; round < TEMPLATE_ROUNDS; round++) {
+      if (appLocked()) return;
+      const gen = M.gen;
+      const lgen = lockGen;
+      let picked = null; // { op, name }
+      const pick = (op, name = null) => {
+        if (appLocked()) return;
+        picked = { op, name };
+        if (finishCurrentDialog) finishCurrentDialog('row');
+      };
+      const button = (label, cls, op, name) => {
+        const b = h('button', { type: 'button', class: cls }, label);
+        b.addEventListener('click', () => pick(op, name));
+        return b;
+      };
+      const canSave = isEditable(active()) && !els.editor.hidden;
+      const canInsert = canSave && paneLayout().view !== 'preview';
+      const full = S.templates.length >= templates.LIMITS.count;
+      const list = h('ul', { class: 'tpl-list' });
+      for (const t of S.templates) {
+        const shadowed = SLASH_NAMES.includes(t.name);
+        const insert = button('Insert', 'btn tpl-insert', 'insert', t.name);
+        insert.disabled = !canInsert;
+        list.append(h('li', { class: 'tpl-row' },
+          h('span', { class: 'tpl-name' }, `/${t.name}`),
+          h('span', { class: 'tpl-meta' }, `${t.desc ? `${t.desc}. ` : ''}${plural(t.text.length, 'character')}.${shadowed ? ' A built-in quick insert has this name now: rename the template to type it after a slash.' : ''}`),
+          insert, button('Edit', 'btn tpl-edit', 'edit', t.name), button('Delete', 'btn-danger tpl-delete', 'delete', t.name)));
+      }
+      const add = button('New template', 'btn', 'new');
+      const fromNote = button('Save this note as a template', 'btn', 'from-note');
+      add.disabled = full;
+      fromNote.disabled = full || !canSave;
+      const res = await showDialog({
+        title: 'Templates',
+        className: 'wide templates',
+        sensitive: true, // the names and descriptions are the user's: any lock closes and empties it
+        initialFocus: '.modal-actions .btn-primary',
+        body: [
+          h('p', null, `Your own quick inserts: type /name at the start of a word in a Markdown note, or run "Template: name" from the command palette. They are stored with your notes and go into backups. ${S.templates.length} of ${templates.LIMITS.count} used.`),
+          S.templates.length ? list : h('p', { class: 'tpl-empty' }, 'No templates yet.'),
+          h('div', { class: 'tpl-new' }, add, fromNote),
+          h('p', { class: 'muted' }, '"Save this note as a template" takes the selection if there is one, else the whole note.'),
+        ],
+        actions: [{ label: 'Close', value: null, className: 'btn-primary' }],
+      });
+      if (res !== 'row' || !picked || gen !== M.gen || lgen !== lockGen || appLocked()) return;
+      const { op, name } = picked;
+      const tpl = name === null ? null : templates.find(S.templates, name);
+      if (op === 'insert') { insertTemplate(name); return; }
+      if (op === 'new') {
+        await editTemplateDialog(null);
+        if (gen !== M.gen || lgen !== lockGen || appLocked()) return;
+        continue;
+      }
+      if (op === 'from-note') {
+        const note = active();
+        const source = templateSourceText();
+        if (source === null) continue;
+        if (!source) { toast('There is no text to make a template from.', 'error'); continue; }
+        if (source.length > templates.LIMITS.text) {
+          toast(`That text is ${source.length.toLocaleString('en-US')} characters long. A template holds up to ${templates.LIMITS.text.toLocaleString('en-US')}: select a shorter part.`, 'error');
+          continue;
+        }
+        await editTemplateDialog(null, source, !!(note && note.cipher));
+        if (gen !== M.gen || lgen !== lockGen || appLocked()) return;
+        continue;
+      }
+      if (!tpl) continue;
+      if (op === 'edit') {
+        await editTemplateDialog(tpl);
+        if (gen !== M.gen || lgen !== lockGen || appLocked()) return;
+        continue;
+      }
+      if (op === 'delete') {
+        const ok = await confirmDialog(`Delete the template /${tpl.name}?`, 'Its text is removed from CyberPad. Notes it was inserted into keep their text. This cannot be undone.', 'Delete template', true, { sensitive: true });
+        if (gen !== M.gen || lgen !== lockGen || appLocked()) return;
+        if (ok && S.templates.includes(tpl)) {
+          S.templates = S.templates.filter((t) => t !== tpl);
+          persistNow();
+          toast(`Template /${tpl.name} deleted.`);
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------- find/replace
@@ -5547,9 +6223,11 @@
       C('Note', 'Go to heading', () => setTimeout(() => openPalette('@'), 0), '@', editable && !isScript(note)),
       C('Note', 'Script mode: choose a language…', chooseLanguage, null, editable),
       C('Note', 'Back to a Markdown note', () => setNoteLang(active(), '', true), null, editable && isScript(note)),
-      C('Note', 'Move to folder…', moveToFolder, null, !!note),
-      C('Note', 'Remove from folder', removeFromFolder, null, !!(note && note.folder)),
-      C('Note', 'Rename folder…', renameFolder, null, !!(note && note.folder)),
+      C('Note', 'Move to folder…', () => moveToFolder(), null, !!note),
+      C('Note', 'New subfolder here…', () => newSubfolderHere(), null, !!(note && note.folder) && folders.depthOf(note.folder) < store.LIMITS.folderDepth),
+      C('Note', 'Rename folder…', () => renameFolder(), null, folders.allFolderPaths(S.notes).size > 0),
+      C('Note', 'Move folder…', () => moveFolder(), null, folders.allFolderPaths(S.notes).size > 0),
+      C('Note', 'Remove from folder', () => removeFromFolder(), null, !!(note && note.folder)),
       C('Note', 'Undo delete', () => undoDelete(), null, !!S.pendingDelete),
       C('Note', 'Delete note', () => deleteNote(), null, !!note),
       C('Note', S.trash.length ? `Open the bin… (${S.trash.length})` : 'Open the bin…', () => openBin(), null, S.trash.length > 0),
@@ -5588,6 +6266,7 @@
       C('View', 'Show or hide note list', toggleSidebar, 'Ctrl B'),
       C('View', 'Zen mode', toggleZen, 'Alt Z'),
       ...store.THEMES.filter((t) => t !== S.settings.theme).map((t) => C('Theme', `Theme: ${THEME_NAMES[t]}`, () => setTheme(t))),
+      C('Settings', 'Custom theme…', () => customThemeDialog()),
       C('Settings', S.settings.crt ? 'Turn off CRT effect' : 'Turn on CRT effect', toggleCrt),
       C('Settings', S.settings.sound ? 'Turn off typing sounds' : 'Turn on typing sounds', toggleSound),
       C('Settings', S.settings.arrows ? 'Turn off arrow replacement' : 'Turn on arrow replacement', toggleArrows),
@@ -5596,14 +6275,19 @@
       C('Settings', S.settings.ruler ? 'Hide the ruler' : 'Show the ruler', () => toggleRuler()),
       C('Settings', `Reset the split divider (now ${S.settings.splitRatio} / ${100 - S.settings.splitRatio})`, () => resetSplitRatio(), null, S.settings.splitRatio !== store.SPLIT_RATIO_DEFAULT),
       C('Settings', S.settings.syntaxColors ? 'Turn off syntax colouring' : 'Turn on syntax colouring', toggleSyntaxColors),
+      C('Settings', S.settings.math ? 'Turn off math formulas' : 'Turn on math formulas', () => toggleMath()),
       C('Settings', S.settings.boot ? 'Skip the boot screen on start' : 'Show the boot screen on start', toggleBoot),
       C('Settings', S.settings.selectionToolbar ? 'Turn off the selection toolbar' : 'Turn on the selection toolbar', toggleSelectionToolbar),
       C('View', 'Keyboard shortcuts', showShortcuts, 'F1'),
-      C('View', 'About CyberPad', showAbout, null, platform.isDesktop),
+      C('View', 'About CyberPad', () => showAbout()),
+      C('View', 'Check for updates…', () => checkForUpdates()),
       C('Insert', 'Insert date', () => insertText(T.ymd(new Date())), '/date', editable),
       C('Insert', 'Insert time', () => insertText(T.hm(new Date())), '/time', editable),
       C('Insert', 'Insert table', () => insertText(T.expandSlash('table', {}).text), '/table', editable),
       C('Insert', 'Insert image…', () => insertImageCommand(), null, editable),
+      C('Insert', 'Insert formula', () => insertSlash('math'), '/math', markdownEditable),
+      C('Insert', 'Templates…', () => templatesDialog()),
+      ...S.templates.map((t) => C('Templates', `Template: ${t.name}`, () => insertTemplate(t.name), SLASH_NAMES.includes(t.name) ? null : `/${t.name}`, editable)),
       C('Templates', 'Insert pentest finding', () => insertSlash('finding'), '/finding', editable),
       C('Templates', 'Insert IOC table', () => insertSlash('ioc'), '/ioc', editable),
       C('Templates', 'Insert incident timeline (UTC)', () => insertSlash('timeline'), '/timeline', editable),
@@ -6388,7 +7072,12 @@
 
   async function newChallengeDialog() {
     const open = active();
-    const event = h('input', { type: 'text', id: 'ctf-event', maxlength: store.LIMITS.folderName, autocomplete: 'off', value: open ? open.folder : '' });
+    const list = folders.folderList(S.notes);
+    const event = h('input', {
+      type: 'text', id: 'ctf-event', maxlength: store.LIMITS.folderPath,
+      autocomplete: 'off', placeholder: 'e.g. ExampleCTF/Web', value: open ? open.folder : '',
+    });
+    const choices = folderChips(list, (path) => { event.value = path; err.textContent = ''; event.focus(); });
     const name = h('input', { type: 'text', id: 'ctf-name', maxlength: 120, autocomplete: 'off' });
     const category = h('select', { id: 'ctf-category' }, ctf.CATEGORIES.map((c) => h('option', { value: c }, c)));
     const points = h('input', { type: 'number', id: 'ctf-points', autocomplete: 'off', value: '100' });
@@ -6400,9 +7089,11 @@
     const err = h('p', { class: 'form-error', role: 'alert' });
     const pending = showDialog({
       title: 'New CTF challenge',
+      sensitive: true,
       initialFocus: '#ctf-event',
       body: [
-        h('label', { class: 'field' }, h('span', null, 'Event'), event),
+        h('label', { class: 'field' }, h('span', null, 'Event (folder path)'), event),
+        choices,
         h('label', { class: 'field' }, h('span', null, 'Challenge name'), name),
         h('label', { class: 'field' }, h('span', null, 'Category'), category),
         h('label', { class: 'field' }, h('span', null, 'Points'), points),
@@ -6410,10 +7101,10 @@
       ],
       actions: [{ label: 'Cancel', value: null }, { label: 'Create challenge', submit: true, className: 'btn-primary' }],
       onSubmit: () => {
-        const folder = store.cleanFolder(event.value);
-        const folders = store.folderList(S.notes);
-        if (!folder) { err.textContent = FOLDER_NAME_MSG; event.focus(); return undefined; }
-        if (!folders.some((f) => f.name === folder) && folders.length >= store.LIMITS.folders) { err.textContent = FOLDER_LIMIT_MSG; event.focus(); return undefined; }
+        const folder = folders.cleanPath(event.value);
+        if (!folder) { err.textContent = FOLDER_PATH_MSG; event.focus(); return undefined; }
+        const cap = folders.canAddFolder(S.notes, folder);
+        if (!cap.ok) { err.textContent = folderReasonMsg(cap.reason); event.focus(); return undefined; }
         const title = name.value.trim();
         if (!title) { err.textContent = 'Enter a challenge name.'; name.focus(); return undefined; }
         const raw = points.value.trim();
@@ -6426,7 +7117,9 @@
     // The page checks the numbers itself and shows its own messages; the browser's built-in bubble would replace them.
     if (points.form) points.form.noValidate = true;
     const res = await pending;
-    if (!res) return;
+    if (!res || appLocked()) return;
+    if (!folders.canAddFolder(S.notes, res.folder).ok) { toast(FOLDER_LIMIT_MSG, 'error'); return; }
+    S.tag = null; // clear any active tag filter so the new challenge folder appears in the tree
     const created = addNote(ctf.challengeTemplate({ name: res.title, event: res.folder, category: res.cat, points: res.pts }), undefined, res.folder);
     if (created) toast(`Challenge note created in ${res.folder}.`);
   }
@@ -6438,7 +7131,7 @@
     if (!open || !open.folder) return;
     const folder = open.folder;
     // An encrypted note, locked or not, is passed as a bare marker: its title, text and language are never read.
-    const inFolder = sortedNotes().filter((n) => n.folder === folder);
+    const inFolder = sortedNotes().filter((n) => folders.matchesFolder(n.folder, folder, true));
     // The images the copied text shows come along, from the plain notes only (an encrypted note is never read
     // here), each from the note whose text mentions it (reportPlan).
     const plan = reportPlan(inFolder.filter((n) => !n.cipher));
@@ -6462,11 +7155,11 @@
   const PENTEST_CHANGED_MSG = 'The notes changed while the dialog was open. Nothing was created. Build the report again.';
 
   /**
-   * The Markdown notes of a folder, in list order, as pentest.buildReport takes them. A locked encrypted note is a
-   * bare marker: its title and text are never read. Script notes are not sources.
+   * The Markdown notes of a folder (and optionally its subfolders), in list order, as pentest.buildReport takes them.
+   * A locked encrypted note is a bare marker: its title and text are never read. Script notes are not sources.
    */
-  function pentestSources(folder, plan = null) {
-    return sortedNotes().filter((n) => n.folder === folder && !isScript(n)).map((n) => {
+  function pentestSources(folder, plan = null, includeSubfolders = true) {
+    return sortedNotes().filter((n) => folders.matchesFolder(n.folder, folder, includeSubfolders) && !isScript(n)).map((n) => {
       if (isLocked(n)) return { locked: true };
       const body = plan ? plan.body(n) : bodyOf(n); // with a plan: the text with the image ids the report uses
       if (typeof body !== 'string') return { locked: true }; // unlocked but without its text: treated as locked
@@ -6475,8 +7168,8 @@
   }
 
   /** Numbers only: the report text built for counting never leaves this function. */
-  function pentestCounts(folder, lang) {
-    const rep = pentest.buildReport({ details: { engagement: 'Preview' }, lang, now: new Date(), notes: pentestSources(folder) });
+  function pentestCounts(folder, lang, includeSubfolders = true) {
+    const rep = pentest.buildReport({ details: { engagement: 'Preview' }, lang, now: new Date(), notes: pentestSources(folder, null, includeSubfolders) });
     return { findings: rep.findings, notes: rep.notes, locked: rep.skippedLocked, leftOut: rep.leftOut, notRead: rep.notRead, fromEncrypted: rep.fromEncrypted, failed: !!rep.error };
   }
 
@@ -6500,22 +7193,41 @@
       toast(`You have reached ${store.LIMITS.notes} notes. Delete some to make room.`, 'error');
       return;
     }
-    // Ids only: the encrypted notes of the folder that are unlocked now. If one locks before the report is built, nothing is created.
-    const watched = S.notes.filter((n) => n.folder === folder && !isScript(n) && n.cipher && !isLocked(n)).map((n) => n.id);
-    const lockedSince = () => watched.some((id) => isLocked(noteById(id)));
+    // Ids and folders only: the encrypted notes of the folder and its subfolders that are unlocked now.
+    const watched = S.notes
+      .filter((n) => folders.matchesFolder(n.folder, folder, true) && !isScript(n) && n.cipher && !isLocked(n))
+      .map((n) => ({ id: n.id, folder: n.folder }));
+    const lockedSince = (inc = true) => watched.some((w) => folders.matchesFolder(w.folder, folder, inc) && isLocked(noteById(w.id)));
     const startLang = pentest.LANGS.includes(S.settings.reportLanguage) ? S.settings.reportLanguage : 'en';
-    const counts = pentestCounts(folder, startLang);
-    const forced = counts.fromEncrypted;
+    let counts = pentestCounts(folder, startLang, true);
+    let forced = counts.fromEncrypted;
 
+    const infoText = (c) => {
+      let s;
+      if (c.failed) s = 'The findings could not be counted.';
+      else if (!c.findings) s = 'No findings in this folder. Write one with /finding in a Markdown note first.';
+      else s = `${plural(c.findings, 'finding')} in ${plural(c.notes, 'note')}.`;
+      if (c.locked > 0) s += ` ${plural(c.locked, 'locked note')} will be left out.`;
+      if (c.leftOut > 0) s += ` ${plural(c.leftOut, 'finding')} will not fit in the report.`;
+      if (c.notRead > 0) s += ` ${plural(c.notRead, 'note')} will not be read: the folder holds too much text for one report.`;
+      return s;
+    };
+
+    const suggestedEngagement = folder.length <= pentest.LIMITS.text ? folder : folders.leafName(folder);
     const client = h('input', { type: 'text', id: 'pt-client', maxlength: pentest.LIMITS.text, autocomplete: 'off' });
-    const engagement = h('input', { type: 'text', id: 'pt-engagement', maxlength: pentest.LIMITS.text, autocomplete: 'off', value: folder });
+    const engagement = h('input', { type: 'text', id: 'pt-engagement', maxlength: pentest.LIMITS.text, autocomplete: 'off', value: suggestedEngagement });
     const tester = h('input', { type: 'text', id: 'pt-tester', maxlength: pentest.LIMITS.text, autocomplete: 'off' });
     const from = h('input', { type: 'date', id: 'pt-from', autocomplete: 'off' });
     const to = h('input', { type: 'date', id: 'pt-to', autocomplete: 'off' });
     const scope = h('textarea', { id: 'pt-scope', maxlength: pentest.LIMITS.scope, autocomplete: 'off' });
     const lang = h('select', { id: 'pt-lang' }, [['en', 'English'], ['it', 'Italian']].map(([value, label]) => h('option', { value }, label)));
     lang.value = startLang;
+    const includeSubs = h('input', { type: 'checkbox', id: 'pt-subfolders', checked: true });
     const encrypt = h('input', { type: 'checkbox', id: 'pt-encrypt', checked: forced, disabled: forced });
+    const encryptText = h('span', null, forced
+      ? 'Encrypt the report (always on: it holds findings from encrypted notes)'
+      : 'Encrypt the report');
+    const infoEl = h('p', { role: 'status' }, infoText(counts));
     const err = h('p', { class: 'form-error', role: 'alert' });
     const labels = {
       client: h('label', { class: 'field' }, h('span', null, 'Client (optional)'), client),
@@ -6536,24 +7248,32 @@
       return undefined;
     };
 
-    let info;
-    if (counts.failed) info = 'The findings could not be counted.';
-    else if (!counts.findings) info = 'No findings in this folder. Write one with /finding in a Markdown note first.';
-    else info = `${plural(counts.findings, 'finding')} in ${plural(counts.notes, 'note')}.`;
-    if (counts.locked > 0) info += ` ${plural(counts.locked, 'locked note')} will be left out.`;
-    if (counts.leftOut > 0) info += ` ${plural(counts.leftOut, 'finding')} will not fit in the report.`;
-    if (counts.notRead > 0) info += ` ${plural(counts.notRead, 'note')} will not be read: the folder holds too much text for one report.`;
+    let userEncrypt = false;
+    encrypt.addEventListener('change', () => { if (!forced) userEncrypt = encrypt.checked === true; });
+    const refreshScope = () => {
+      counts = pentestCounts(folder, lang.value, includeSubs.checked === true);
+      forced = counts.fromEncrypted;
+      infoEl.textContent = infoText(counts);
+      encrypt.disabled = forced;
+      encrypt.checked = forced || userEncrypt;
+      encryptText.textContent = forced
+        ? 'Encrypt the report (always on: it holds findings from encrypted notes)'
+        : 'Encrypt the report';
+      const create = engagement.form ? engagement.form.querySelector('button[type="submit"]') : null;
+      if (create) create.disabled = !counts.findings;
+      if (counts.findings && err.textContent === 'There are no findings to put in a report.') err.textContent = '';
+    };
+    includeSubs.addEventListener('change', refreshScope);
 
     const pending = showDialog({
       title: 'Build pentest report',
       sensitive: true, // it counts findings of unlocked encrypted notes and holds client details: any lock closes and empties it
       initialFocus: '#pt-client',
       body: [
-        h('p', { role: 'status' }, info),
+        infoEl,
+        h('label', { class: 'check' }, includeSubs, 'Include subfolders'),
         labels.client, labels.engagement, labels.tester, labels.from, labels.to, labels.scope, labels.lang,
-        h('label', { class: 'check' }, encrypt, forced
-          ? 'Encrypt the report (always on: it holds findings from encrypted notes)'
-          : 'Encrypt the report'),
+        h('label', { class: 'check' }, encrypt, encryptText),
         err,
       ],
       actions: [{ label: 'Cancel', value: null }, { label: 'Create report', submit: true, className: 'btn-primary' }],
@@ -6567,7 +7287,7 @@
           from: from.value, to: to.value, scope: scope.value, lang: lang.value,
         });
         if (!res.ok) return refuse(res.field, res.message);
-        return { details: res.details, encrypt: forced || encrypt.checked === true };
+        return { details: res.details, encrypt: forced || encrypt.checked === true, includeSubfolders: includeSubs.checked === true };
       },
     });
     // The page checks the fields itself and shows its own messages; the browser's built-in bubble would replace them.
@@ -6578,17 +7298,17 @@
     }
     const res = await pending;
     if (!res) {
-      if (lockedSince()) toast(PENTEST_LOCKED_MSG, 'error');
+      if (lockedSince(includeSubs.checked === true)) toast(PENTEST_LOCKED_MSG, 'error');
       return;
     }
-    if (lockedSince()) { toast(PENTEST_LOCKED_MSG, 'error'); return; }
+    if (lockedSince(res.includeSubfolders)) { toast(PENTEST_LOCKED_MSG, 'error'); return; }
     // Only the language is remembered. Client, tester and scope stay in local variables until they are in the report.
     if (S.settings.reportLanguage !== res.details.lang) {
       S.settings.reportLanguage = res.details.lang;
       saveSettings();
     }
-    const build = (plan) => pentest.buildReport({ details: res.details, lang: res.details.lang, now: new Date(), notes: pentestSources(folder, plan) });
-    const folderNotes = () => S.notes.filter((n) => n.folder === folder && !isScript(n));
+    const build = (plan) => pentest.buildReport({ details: res.details, lang: res.details.lang, now: new Date(), notes: pentestSources(folder, plan, res.includeSubfolders) });
+    const folderNotes = () => S.notes.filter((n) => folders.matchesFolder(n.folder, folder, res.includeSubfolders) && !isScript(n));
 
     if (!res.encrypt) {
       // A plain report takes images from plain notes only: nothing of an encrypted note reaches it, text or picture.
@@ -6620,7 +7340,7 @@
       sensitive: true, // any lock closes it: the notes it would read are locking
       plain: () => {
         if (over) return null;
-        if (lockedSince()) { stale = true; return null; }
+        if (lockedSince(res.includeSubfolders)) { stale = true; return null; }
         // The report is encrypted, so it may take images from the unlocked encrypted notes as well as the plain ones.
         const plan = reportPlan(folderNotes().filter((n) => !isLocked(n)));
         const rep = build(plan);
@@ -6638,7 +7358,7 @@
     over = true;
     const imagesLeft = picks.left;
     picks = { kept: [], left: 0 };
-    if (stale || (!ok && lockedSince())) { sealed = null; toast(PENTEST_LOCKED_MSG, 'error'); return; }
+    if (stale || (!ok && lockedSince(res.includeSubfolders))) { sealed = null; toast(PENTEST_LOCKED_MSG, 'error'); return; }
     if (failed) { toast(failed, 'error'); return; }
     if (changed) { toast(PENTEST_CHANGED_MSG, 'error'); return; }
     if (!ok || !sealed || !made) { sealed = null; return; }
@@ -7615,9 +8335,156 @@
 
   function setTheme(theme) {
     if (!store.THEMES.includes(theme)) return; // allow-list: the value comes from the UI
+    if (theme === store.CUSTOM_THEME && !store.validCustomTheme(S.settings.customTheme)) {
+      // No colours chosen yet: the editor opens, and the theme changes only when it is saved.
+      applySettings(); // the menu goes back to the theme in use
+      customThemeDialog();
+      return;
+    }
     S.settings.theme = theme;
     saveSettings();
   }
+
+  /**
+   * Custom theme…: the nine colours CyberPad is built on, each with a colour picker and a #rrggbb field, Start from
+   * a built-in theme, Reset (back to how the dialog opened), the contrast check (it warns, it never blocks), and the
+   * theme as one line of text to copy or paste. While it is open the app behind it shows the colours being tried
+   * (themeDraft); they are saved, and the theme set to Custom, only by "Save and use". Every colour that reaches
+   * the screen or the settings went through the store's validator: upper-case digits are accepted and stored in
+   * lower case, anything else is refused. It holds colours only, never note text.
+   */
+  async function customThemeDialog() {
+    if (appLocked()) return;
+    const gen = M.gen;
+    const first = store.validCustomTheme(S.settings.customTheme) || themeCore.builtIn(screenTheme()) || themeCore.builtIn(store.DEFAULT_SETTINGS.theme);
+    let colours = [...first];
+    const pickers = [];
+    const fields = [];
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const warnings = h('ul', { class: 'ct-warnings', hidden: true });
+    const verdict = h('p', { class: 'ct-ok', role: 'status' });
+    const share = h('input', { type: 'text', class: 'ct-line', id: 'ct-share', 'aria-label': 'This theme as one line of text' });
+    share.readOnly = true;
+    const paste = h('input', { type: 'text', class: 'ct-line', id: 'ct-paste', maxlength: 200, autocomplete: 'off', placeholder: `${themeCore.LINE_PREFIX}…`, 'aria-label': 'Paste a theme line here' });
+    paste.spellcheck = false;
+
+    /** Shows `colours` on the app behind the dialog (the live preview), in the share line and in the contrast check. */
+    const preview = () => {
+      themeDraft = store.validCustomTheme(colours);
+      applyTheme();
+      syncHostTheme();
+      share.value = themeCore.formatLine(colours) || '';
+      const low = themeCore.contrastWarnings(colours);
+      warnings.replaceChildren(...low.map((w) => h('li', null, `${w.label}: its contrast with the background is ${w.ratio.toFixed(2)}:1, below ${w.min}:1.`)));
+      warnings.hidden = low.length === 0;
+      verdict.className = low.length ? 'muted' : 'ct-ok';
+      verdict.textContent = low.length
+        ? 'This is a warning only: you can save the theme as it is.'
+        : 'Contrast check passed: text, dim text and the three accents can be read on the background.';
+    };
+    /** Replaces all nine colours (Start from, Reset, a pasted line). Only a valid set is taken. */
+    const setAll = (next) => {
+      const valid = store.validCustomTheme(next);
+      if (!valid) return false;
+      colours = valid;
+      colours.forEach((c, i) => { pickers[i].value = c; fields[i].value = c; fields[i].setAttribute('aria-invalid', 'false'); });
+      err.textContent = '';
+      preview();
+      return true;
+    };
+
+    const rows = themeCore.TOKENS.map((token, i) => {
+      const label = themeCore.LABELS[i];
+      const picker = h('input', { type: 'color', id: `ct-${token}`, value: colours[i] });
+      const field = h('input', { type: 'text', class: 'ct-hex', maxlength: 7, autocomplete: 'off', value: colours[i], 'aria-label': `${label}, as #rrggbb`, 'aria-invalid': 'false' });
+      field.spellcheck = false;
+      picker.addEventListener('input', () => {
+        const c = themeCore.parseColour(picker.value);
+        if (c === null) return;
+        colours[i] = c;
+        field.value = c;
+        field.setAttribute('aria-invalid', 'false');
+        preview();
+      });
+      field.addEventListener('input', () => {
+        const c = themeCore.parseColour(field.value);
+        field.setAttribute('aria-invalid', String(c === null));
+        if (c === null) return; // not a colour (yet): nothing changes until it is one
+        colours[i] = c;
+        picker.value = c;
+        preview();
+      });
+      pickers.push(picker);
+      fields.push(field);
+      return h('div', { class: 'ct-row' }, h('label', { for: `ct-${token}` }, label), picker, field);
+    });
+
+    const from = h('select', { id: 'ct-from', 'aria-label': 'Start from a built-in theme' },
+      h('option', { value: '' }, 'Start from…'),
+      themeCore.BUILT_IN_NAMES.map((name) => h('option', { value: name }, THEME_NAMES[name])));
+    from.addEventListener('change', () => {
+      const base = themeCore.builtIn(from.value); // an allow-list: any other value gives null
+      from.value = '';
+      if (base) setAll(base);
+    });
+    const reset = h('button', { type: 'button', class: 'chip' }, 'Reset');
+    reset.addEventListener('click', () => { setAll(first); });
+    const copy = h('button', { type: 'button', class: 'chip' }, 'Copy');
+    copy.addEventListener('click', () => { copyText(share.value, NOT_FROM_NOTE); });
+    const usePasted = () => {
+      const got = themeCore.parseLine(paste.value);
+      paste.setAttribute('aria-invalid', String(got === null));
+      if (got === null) {
+        err.textContent = `That is not a theme line. It is exactly "${themeCore.LINE_PREFIX}" followed by nine colours such as #1a2b3c with commas between them, and nothing else.`;
+        return;
+      }
+      paste.value = '';
+      setAll(got);
+    };
+    const apply = h('button', { type: 'button', class: 'chip' }, 'Use pasted line');
+    apply.addEventListener('click', () => { usePasted(); });
+    paste.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault(); // Enter here uses the line; it does not save the dialog
+      usePasted();
+    });
+
+    preview();
+    const res = await showDialog({
+      title: 'Custom theme',
+      className: 'wide custom-theme',
+      initialFocus: '#ct-void',
+      body: [
+        h('p', null, 'Your own colours for CyberPad. The app behind this dialog shows them as you choose; nothing is saved until you press "Save and use". Whether the theme counts as light or dark (scroll bars, the CRT effect, the title bar in the desktop app) follows the background colour.'),
+        h('div', { class: 'ct-grid' }, rows),
+        h('div', { class: 'ct-tools' }, from, reset),
+        warnings,
+        verdict,
+        h('div', { class: 'ct-tools' }, h('label', { for: 'ct-share' }, 'Share'), share, copy),
+        h('div', { class: 'ct-tools' }, h('label', { for: 'ct-paste' }, 'Paste'), paste, apply),
+        err,
+      ],
+      actions: [
+        { label: 'Cancel', value: null },
+        { label: 'Save and use', submit: true, className: 'btn-primary' },
+      ],
+      onSubmit: () => {
+        if (fields.some((f) => themeCore.parseColour(f.value) === null)) {
+          err.textContent = 'Each colour is # and six hex digits, for example #1a2b3c.';
+          return undefined;
+        }
+        return store.validCustomTheme(colours) || undefined;
+      },
+    });
+    themeDraft = null; // whatever happened, the colours being tried are no longer on screen
+    const final = res && gen === M.gen && !appLocked() ? store.validCustomTheme(res) : null;
+    if (!final) { applyTheme(); syncHostTheme(); return; }
+    S.settings.customTheme = final;
+    S.settings.theme = store.CUSTOM_THEME;
+    saveSettings();
+    toast('Custom theme saved and in use.');
+  }
+
 
   function toggleCrt() { S.settings.crt = !S.settings.crt; saveSettings(); }
 
@@ -7632,6 +8499,15 @@
     S.settings.arrows = !S.settings.arrows;
     saveSettings();
     toast(S.settings.arrows ? 'Arrow replacement on.' : 'Arrow replacement off.');
+  }
+
+  /** Formulas on or off. Off: `$...$` and `$$` blocks are shown as they are written, as before formulas existed. */
+  function toggleMath() {
+    S.settings.math = !S.settings.math;
+    saveSettings();
+    ref.shown = null; // the same text is drawn differently now: the reference pane must not keep its drawing
+    renderPreview();
+    toast(S.settings.math ? 'Math formulas on.' : 'Math formulas off.');
   }
 
   function toggleBoot() {
@@ -7730,10 +8606,11 @@
     });
   }
 
-  function confirmDialog(title, message, confirmLabel, danger = false) {
+  function confirmDialog(title, message, confirmLabel, danger = false, { sensitive = false } = {}) {
     return showDialog({
       title,
       className: danger ? 'danger' : '',
+      sensitive,
       body: [h('p', null, message)],
       actions: [
         { label: 'Cancel', value: false },
@@ -7779,12 +8656,44 @@
     toast('Version restored. The text it replaced is in the history too.');
   }
 
-  function showAbout() {
-    showDialog({
+  /** The version where it always shows: the status bar (a button that opens About) and the unlock screen. Not state. */
+  function showVersion() {
+    els.stVersion.textContent = about.versionLabel(APP_VERSION);
+    els.stVersion.hidden = false;
+    els.masterVersion.textContent = `CyberPad ${about.versionLabel(APP_VERSION)}`;
+  }
+
+  async function showAbout() {
+    const res = await showDialog({
       title: 'About CyberPad',
       body: [
-        h('p', null, S.host.version ? `CyberPad ${S.host.version}` : 'CyberPad'),
-        h('p', null, `Notes are saved in ${S.host.dataDir || 'the data folder'}`),
+        about.versionLines(APP_VERSION, S.host.version, platform.isDesktop).map((line) => h('p', null, line)),
+        h('p', null, platform.isDesktop
+          ? `Notes are saved in ${S.host.dataDir || 'the data folder'}`
+          : 'Notes are saved in this browser, on this device only.'),
+      ],
+      actions: [
+        { label: 'Check for updates…', value: 'updates' },
+        { label: 'Close', value: null, className: 'btn-primary' },
+      ],
+    });
+    if (res === 'updates') checkForUpdates();
+  }
+
+  /**
+   * Check for updates: a dialog with the installed version and one ordinary link to the releases page. CyberPad
+   * makes no request and reads no answer; the link's address is a fixed constant of about.js, and it opens
+   * the way every external link of a note does (a new tab; the default browser in the desktop app).
+   */
+  function checkForUpdates() {
+    return showDialog({
+      title: 'Check for updates',
+      initialFocus: '.update-link',
+      body: [
+        h('p', null, `Installed version: ${about.validVersion(APP_VERSION) || 'unknown'}.`),
+        h('p', null, 'CyberPad makes no network request of its own and does not read the answer. The link below is an ordinary link: it opens the releases page in your browser, where you can compare the latest version with the one installed.'),
+        h('p', null, h('a', { class: 'update-link', href: about.RELEASES_URL, target: '_blank', rel: 'noopener noreferrer' }, 'Open the releases page')),
+        h('p', { class: 'muted' }, about.RELEASES_URL),
       ],
       actions: [{ label: 'Close', value: null, className: 'btn-primary' }],
     });
@@ -7801,6 +8710,8 @@
       ['Ctrl /', 'Comment or uncomment lines (script notes)'], ['Ctrl Shift D', 'Duplicate the line or selected lines'],
       ['Alt ↑ / Alt ↓', 'Move the line or selected lines'], ['Ctrl G', 'Go to line (next match while the find bar is open)'],
       ['Paste a URL on a selection', 'Make a link'], ['Alt F10', 'Format toolbar (when text is selected)'],
+      ['↑ / ↓ / ← / →', 'Move through the folder tree (Right opens, Left closes or goes to parent)'],
+      ['Home / End / Enter', 'First / last row in the folder tree; open note or toggle folder'],
       ['Delete', 'Delete the focused note in the list'], ['Ctrl Z', 'Undo the last delete (in the note list)'],
     ];
     if (platform.isDesktop) {
@@ -7938,18 +8849,21 @@
     if (printForced) { printForced = false; if (!paneLayout().preview) renderPreview(); }
   }
 
+  /** The text of a backup: the notes and the user's templates. Never the bin, never the settings. */
+  const backupText = () => store.makeBackup(S.notes, undefined, S.templates);
+
   async function exportBackup() {
     if (masterOn()) {
       const ok = await confirmDialog('Export a backup in plain text?',
-        'A master passphrase is set, but this backup is a plain-text file: anyone who can open it can read your notes (notes with their own passphrase stay encrypted). "Export encrypted backup" protects all of it.',
+        'A master passphrase is set, but this backup is a plain-text file: anyone who can open it can read your notes and templates (notes with their own passphrase stay encrypted). "Export encrypted backup" protects all of it.',
         'Export plain text', true);
       if (!ok || appLocked()) return;
     }
     const gen = M.gen;
     await flushSeals();
     if (gen !== M.gen || appLocked()) return; // locked while the last notes were being sealed: nothing is exported
-    const saved = await exportOut('backup', `cyberpad-backup-${T.ymd(new Date())}.json`, store.makeBackup(S.notes), 'application/json;charset=utf-8');
-    if (saved) toast(`Saved ${saved}. Backup of ${plural(S.notes.length, 'note')} exported. Encrypted notes stay encrypted, the rest is plain text. Use "Export encrypted backup" to protect all of it.`);
+    const saved = await exportOut('backup', `cyberpad-backup-${T.ymd(new Date())}.json`, backupText(), 'application/json;charset=utf-8');
+    if (saved) toast(`Saved ${saved}. Backup of ${plural(S.notes.length, 'note')}${S.templates.length ? ` and ${plural(S.templates.length, 'template')}` : ''} exported. Encrypted notes stay encrypted, the rest is plain text. Use "Export encrypted backup" to protect all of it.`);
   }
 
   async function exportEncryptedBackup() {
@@ -7979,7 +8893,7 @@
         try {
           const keyInfo = await vault.createKey(fields.pass1.value);
           if (gen !== M.gen || appLocked()) return null; // the notes are gone from the page: an empty backup is not made
-          const text = store.makeEncryptedBackup(await vault.seal(keyInfo, store.makeBackup(S.notes), 'backup'));
+          const text = store.makeEncryptedBackup(await vault.seal(keyInfo, backupText(), 'backup'));
           if (gen !== M.gen || appLocked()) return null;
           if (text.length > store.LIMITS.backupBytes) {
             err.textContent = 'This backup would be larger than the 50 MB import limit, so it could not be restored. Nothing was exported.';
@@ -8066,6 +8980,7 @@
     let lastId = null;
     let count = 0;
     let textNotes = 0;
+    let templatesAdded = 0;
     for (const file of files.slice(0, 20)) {
       try {
         const ext = store.checkImportFile(file.name, file.size);
@@ -8074,7 +8989,7 @@
         const type = store.fileTypeOf(ext);
         if (ext === 'json') {
           // Resolves false when the page was locked or cleared while the backup's images were being re-encoded.
-          const mergeIn = async (all, invalid) => {
+          const mergeIn = async (all, invalid, theirTemplates) => {
             // The backup's images were validated like stored ones. That is not enough to keep them: each image of
             // a plain note is decoded and encoded again, as an added image is (reencodeImported).
             const pictures = all.reduce((sum, n) => sum + (n.cipher ? 0 : imagesOf(n).length), 0);
@@ -8089,7 +9004,12 @@
             count += merged.added;
             if (merged.added) lastId = S.notes[S.notes.length - 1].id;
             const lost = invalid + checked.failed + fitted.dropped;
+            // The backup's templates join the ones held: a name that exists already (or that a built-in has) is skipped and counted.
+            const tm = templates.merge(S.templates, theirTemplates, SLASH_NAMES);
+            if (tm.added) { S.templates = tm.templates; templatesAdded += tm.added; }
             toast(`Imported ${merged.added} note${merged.added === 1 ? '' : 's'} from ${file.name}${merged.skipped ? `; ${merged.skipped} skipped because the note limit was reached` : ''}.`
+              + (tm.added ? ` ${plural(tm.added, 'template')} added.` : '')
+              + (tm.skipped ? ` ${plural(tm.skipped, 'template')} skipped (a template or a quick insert with that name exists already, or the limit of ${templates.LIMITS.count} was reached).` : '')
               + (checked.kept ? ` ${plural(checked.kept, 'picture')} checked and re-encoded.` : '')
               + (checked.pending ? ` ${plural(checked.pending, 'picture')} of encrypted notes will be checked when the note is first unlocked, and ${checked.pending === 1 ? 'is' : 'are'} not shown before that.` : '')
               + (lost ? ` ${plural(lost, 'picture')} could not be kept (damaged, not a plain PNG or JPEG, or over the limits for images) and ${lost === 1 ? 'was' : 'were'} left out.` : ''), lost ? 'error' : 'info');
@@ -8108,7 +9028,7 @@
               if (!(err instanceof store.StoreError)) throw err;
               throw new store.StoreError('The backup decrypted, but its contents are not a valid CyberPad backup.');
             }
-            if (!(await mergeIn(incoming, stats.dropped))) return;
+            if (!(await mergeIn(incoming, stats.dropped, stats.templates))) return;
             continue;
           }
           let parsed = null;
@@ -8122,7 +9042,7 @@
             // Any other JSON (or text that does not parse) is an ordinary file: it becomes a JSON note below.
           }
           if (parsed) {
-            if (!(await mergeIn(parsed, stats.dropped))) return;
+            if (!(await mergeIn(parsed, stats.dropped, stats.templates))) return;
             continue;
           }
         }
@@ -8139,7 +9059,7 @@
         toast(`${file.name}: ${err.message}`, 'error');
       }
     }
-    if (!count || gone()) return;
+    if ((!count && !templatesAdded) || gone()) return;
     persistNow();
     S.meta.clear();
     renderAll();
@@ -9184,13 +10104,20 @@
       if (b) openNote(b.dataset.open);
     });
 
+    els.noteList.addEventListener('focusin', (e) => {
+      if (isFlatList() || !treeRows.length) return;
+      const item = e.target instanceof Element ? e.target.closest('[role="treeitem"]') : null;
+      if (!item || !els.noteList.contains(item)) return;
+      const row = treeRows.find((r) => r.el === item);
+      if (row) setRovingFocus(row, { focus: false });
+    });
     els.noteList.addEventListener('click', (e) => {
       const t = e.target instanceof Element ? e.target : null;
       if (!t) return;
       const del = t.closest('.note-del');
       if (del) { const n = noteById(del.dataset.id); if (n) deleteNote(n); return; }
       const head = t.closest('.folder-head');
-      if (head) { toggleFolder(head.dataset.folder); return; }
+      if (head) { toggleFolder(head.dataset.folder, { focus: true }); return; }
       const b = t.closest('.note-item');
       if (b) openNote(b.dataset.id);
     });
@@ -9200,7 +10127,27 @@
         undoDelete(undefined, { fromList: true });
         return;
       }
-      if (e.key !== 'Delete' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (!isFlatList() && treeRows.length) {
+        if (e.target instanceof Element && e.target.closest('button')) return;
+        const item = e.target instanceof Element ? e.target.closest('[role="treeitem"]') : null;
+        if (!item || !els.noteList.contains(item)) return;
+        const idx = treeRows.findIndex((r) => r.el === item);
+        const act = folders.treeKeyAction(treeRows, idx, e.key);
+        if (!act) return;
+        e.preventDefault();
+        if (act.type === 'focus') setRovingFocus(treeRows[act.index], { focus: true });
+        else if (act.type === 'expand') setFolderOpen(act.path, true, { focus: true });
+        else if (act.type === 'collapse') setFolderOpen(act.path, false, { focus: true });
+        else if (act.type === 'toggle') toggleFolder(act.path, { focus: true });
+        else if (act.type === 'open') {
+          const readOnly = paneLayout().view === 'preview';
+          openNote(act.id, { focus: !readOnly });
+          if (readOnly) focusTreeKey({ kind: 'note', id: act.id });
+        } else if (act.type === 'delete') { const n = noteById(act.id); if (n) deleteNote(n); }
+        return;
+      }
+      if (e.key !== 'Delete') return;
       const b = e.target instanceof Element ? e.target.closest('.note-item') : null;
       const n = b ? noteById(b.dataset.id) : null;
       if (n) { e.preventDefault(); deleteNote(n); }
@@ -9232,6 +10179,7 @@
     els.btnCrt.addEventListener('click', toggleCrt);
     els.btnSound.addEventListener('click', toggleSound);
     els.btnPalette.addEventListener('click', () => openPalette());
+    els.stVersion.addEventListener('click', () => { showAbout(); });
     document.querySelectorAll('.segmented [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
     wireRef();
 
@@ -9404,6 +10352,7 @@
       clearClipboardNow();
     }
     wireMasterScreen();
+    showVersion(); // before anything is read: the unlock screen shows it too
     // Before the notes are read: a change made by another tab from now on is never missed, also on the unlock screen.
     if (!platform.isDesktop) window.addEventListener('storage', (e) => { onStorageEvent(e); });
     // With a master passphrase, load() shows only the unlock screen and waits there: nothing below runs before it opens.

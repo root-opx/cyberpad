@@ -141,7 +141,7 @@
         .replace(/^\s*>\s?/, '')
         .replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/, '')
         .trim();
-      if (t && !/^(`{3,}|~{3,}|[-*_]{3,})$/.test(t)) return t.length > 80 ? `${t.slice(0, 79)}…` : t;
+      if (t && !/^(`{3,}|~{3,}|[-*_]{3,}|\$\$)$/.test(t)) return t.length > 80 ? `${t.slice(0, 79)}…` : t;
     }
     return 'Untitled';
   }
@@ -306,8 +306,108 @@
     return countChar(text.slice(lineStart, caret), '`') % 2 === 1;
   }
 
-  /** The range to replace after `typed` went in just before `caret`, or null. */
-  function arrowReplacement(text, caret, typed) {
+  const MATH_LINE_MAX = 5000; // as markdown.js: a longer line has no formulas in it
+  const NOT_MATH_START = '#?!@*';
+
+  /** True when the line [ls, le) is `$$` (with optional surrounding whitespace) and short enough. */
+  function isMathFenceSpan(text, ls, le) {
+    if (le - ls >= 200) return false;
+    let i = ls;
+    let j = le;
+    while (i < j && isSpaceCh(text[i])) i++;
+    while (j > i && isSpaceCh(text[j - 1])) j--;
+    return j - i === 2 && text[i] === '$' && text[i + 1] === '$';
+  }
+
+  /**
+   * Tracks fenced code blocks on [ls, le) in place: up to 3 leading spaces and 3+ of ` or ~; a closing fence
+   * must use the same character, be at least as long, and have only whitespace after it.
+   */
+  function scanCodeFence(text, ls, le, state) {
+    let p = ls;
+    let spaces = 0;
+    while (p < le && spaces < 3 && text[p] === ' ') { p++; spaces++; }
+    if (p + 3 > le) return;
+    const ch = text[p];
+    if (ch !== '`' && ch !== '~') return;
+    let q = p;
+    while (q < le && text[q] === ch) q++;
+    const len = q - p;
+    if (len < 3) return;
+    if (state.ch === '') {
+      state.ch = ch;
+      state.len = len;
+    } else if (ch === state.ch && len >= state.len) {
+      while (q < le && isSpaceCh(text[q])) q++;
+      if (q === le) { state.ch = ''; state.len = 0; }
+    }
+  }
+
+  /**
+   * True when the caret sits inside a formula, read the way markdown.js reads them: between a `$$` line and the
+   * `$$` line that closes it, after the `$$` that starts a one-line block, or after a `$` that opens a formula on
+   * this line and has not been closed yet. Used to leave `->` alone while a formula is typed.
+   */
+  function inMathAt(text, caret) {
+    if (typeof text !== 'string' || !Number.isSafeInteger(caret) || caret < 0 || caret > text.length) return false;
+    const lineStart = text.lastIndexOf('\n', caret - 1) + 1;
+    if (text.includes('$$')) {
+      const fence = { ch: '', len: 0 };
+      let open = false;
+      let ls = 0;
+      while (ls < lineStart) {
+        const nl = text.indexOf('\n', ls);
+        const le = nl === -1 ? text.length : nl;
+        if (!open) scanCodeFence(text, ls, le, fence);
+        if (fence.ch === '' && isMathFenceSpan(text, ls, le)) open = !open;
+        ls = le + 1;
+      }
+      if (fence.ch !== '') return false; // code, not a formula: inCodeAt answers for it
+      if (open) {
+        // A `$$` block is a formula only when it is closed further down (and not on the closing `$$` line itself).
+        const nl = text.indexOf('\n', caret);
+        if (nl < 0 || isMathFenceSpan(text, lineStart, nl)) return false;
+        let pos = nl + 1;
+        while (pos <= text.length) {
+          const next = text.indexOf('\n', pos);
+          const end = next === -1 ? text.length : next;
+          if (isMathFenceSpan(text, pos, end)) return true;
+          if (next === -1) break;
+          pos = next + 1;
+        }
+        return false;
+      }
+    }
+    if (caret - lineStart > MATH_LINE_MAX) return false;
+    const before = text.slice(lineStart, caret);
+    if (!before.includes('$')) return false;
+    const lead = before.trimStart();
+    if (lead.startsWith('$$') && lead[2] !== '$') return !lead.slice(2).includes('$$');
+    let inside = false;
+    for (let i = 0; i < before.length; i++) {
+      const c = before[i];
+      if (c === '\\') { i++; continue; }
+      if (c === '`') {
+        inside = false; // inline math never crosses a backtick
+        if (i + 2 < before.length && before[i + 1] !== '`') {
+          const end = before.indexOf('`', i + 1);
+          if (end > i + 1) { i = end; continue; }
+          return false; // unclosed inline code span
+        }
+        continue;
+      }
+      if (c !== '$') continue;
+      if (before[i + 1] === '$') { while (before[i + 1] === '$') i++; continue; }
+      const prev = i > 0 ? before[i - 1] : '';
+      const next = i + 1 < before.length ? before[i + 1] : '';
+      if (inside) { if (prev && !/\s/.test(prev)) inside = false; }
+      else if (next && !/[\s\d]/.test(next) && !NOT_MATH_START.includes(next) && !/[\p{L}\p{N}]/u.test(prev)) inside = true;
+    }
+    return inside;
+  }
+
+  /** The range to replace after `typed` went in just before `caret`, or null. `math` false: formulas are switched off. */
+  function arrowReplacement(text, caret, typed, math = true) {
     if (typeof text !== 'string' || typeof typed !== 'string' || !Number.isSafeInteger(caret) || caret < 2 || caret > text.length) return null;
     const a = text[caret - 2];
     const b = text[caret - 3];
@@ -317,7 +417,7 @@
       else if (a === '←') insert = '↔';
       else if (a === '=' && !['=', '<', '>', '!'].includes(b)) insert = '⇒';
     } else if (typed === '-' && a === '<' && b !== '<') insert = '←';
-    if (insert === null || inCodeAt(text, caret)) return null;
+    if (insert === null || inCodeAt(text, caret) || (math !== false && inMathAt(text, caret))) return null;
     return { start: caret - 2, end: caret, insert };
   }
 
@@ -357,6 +457,7 @@
     { name: 'h3', desc: 'Small heading', expand: () => '### ' },
     { name: 'quote', desc: 'Quote block', expand: () => '> ' },
     { name: 'code', desc: 'Code block', expand: () => ({ text: '```\n\n```', caret: 4 }) },
+    { name: 'math', desc: 'Formula block', expand: () => ({ text: '$$\n\n$$', caret: 3, block: true }) },
     { name: 'table', desc: 'Two-column table', expand: () => {
       const text = '| Column | Column |\n| --- | --- |\n|  |  |';
       return { text, caret: text.lastIndexOf('|  |') + 2 };
@@ -946,7 +1047,7 @@
     TransformError, TRANSFORMS, SLASH,
     toggleWrap, toggleLinePrefix, makeLink,
     ymd, hm, utcStamp, isoWeek, stats, position, deriveTitle, extractTags, extractWikiLinks, headings,
-    inCodeAt, arrowReplacement, credentialsTemplate, listContinuation, isTask, toggleTask, numberStats, slugify, expandSlash, fuzzyScore, relativeTime,
+    inCodeAt, inMathAt, arrowReplacement, credentialsTemplate, listContinuation, isTask, toggleTask, numberStats, slugify, expandSlash, fuzzyScore, relativeTime,
     PALETTE_SECTIONS, sectionOf, paletteSections, paletteScore,
   };
 });

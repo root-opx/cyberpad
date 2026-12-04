@@ -6,15 +6,15 @@
 (function (root, factory) {
   'use strict';
   const deps = typeof module === 'object' && module.exports
-    ? { images: require('./images.js') }
-    : { images: root.NP.images };
+    ? { images: require('./images.js'), templates: require('./templates.js'), theme: require('./theme.js'), folders: require('./folders.js') }
+    : { images: root.NP.images, templates: root.NP.templates, theme: root.NP.theme, folders: root.NP.folders };
   const mod = factory(deps);
   if (typeof module === 'object' && module.exports) module.exports = mod;
   else (root.NP = root.NP || {}).store = mod;
 })(typeof self !== 'undefined' ? self : this, function (deps) {
   'use strict';
 
-  const { images } = deps;
+  const { images, templates: tpl, theme: themeCore, folders } = deps;
 
   const STORAGE_KEY = 'cyberpad.v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['neonpad.v1']); // migrated on first load
@@ -29,8 +29,10 @@
     historyIntervalMs: 60000,
     importBytes: 2 * 1024 * 1024,
     backupBytes: 50 * 1024 * 1024,
-    folderName: 40,
-    folders: 100,
+    folderName: folders.LIMITS.segment,
+    folderDepth: folders.LIMITS.depth,
+    folderPath: folders.LIMITS.path,
+    folders: folders.LIMITS.folders,
     vaultChars: 64 * 1024 * 1024, // the stored text of a vault envelope (the desktop's own limit for notes.json)
     trash: 200,                             // notes in the bin
     trashMs: 30 * 24 * 60 * 60 * 1000,      // how long a note stays in the bin, at least
@@ -46,9 +48,14 @@
   const VAULT_DATA_MIN = 24;                     // the 16-byte AES-GCM tag alone
   const MASTER_MIN_PASSPHRASE = 12;
 
-  // THEMES: the values a setting can hold, in picker order. SCREEN_THEMES: what data-theme can hold ('system' never).
-  const THEMES = Object.freeze(['system', 'light', 'dark', 'neon', 'amber', 'terminal']);
+  // THEMES: the values a setting can hold, in picker order. SCREEN_THEMES: the built-in themes data-theme can hold
+  // ('system' never), which are also the five names the desktop host knows. 'custom' is the user's own nine colours
+  // (settings.customTheme): it is a setting only together with valid colours, and the host is told light or dark.
+  const THEMES = Object.freeze(['system', 'light', 'dark', 'neon', 'amber', 'terminal', 'custom']);
   const SCREEN_THEMES = Object.freeze(['light', 'dark', 'neon', 'amber', 'terminal']);
+  const CUSTOM_THEME = 'custom';
+  /** The Custom theme's colours, validated: exactly nine "#rrggbb" (lower case), or null. Rejected, never repaired. */
+  const validCustomTheme = (v) => themeCore.validateColours(v);
   const THEME_ALIASES = Object.freeze({ phosphor: 'terminal' }); // renamed themes
   // The theme to show for a setting. Unknown values give the default.
   function resolveTheme(setting, prefersDark) {
@@ -135,6 +142,7 @@
     arrows: true,
     lineNumbers: 'script',
     syntaxColors: true,
+    math: true,
     selectionToolbar: true,
     reportLanguage: 'en',
     textWidth: TEXT_WIDTH_DEFAULT,
@@ -212,10 +220,6 @@
   // eslint-disable-next-line no-control-regex
   const BAD_FILE_NAME_RE = /[\u0000-\u001f\u007f/\\]/;
 
-  // eslint-disable-next-line no-control-regex
-  const BAD_FOLDER_RE = /[\p{Cc}/\\]/u; // every control character, C0 and C1
-  const BLANK_LOOKING_RE = /[ㅤᅟᅠﾠ⠀]/g; // draw nothing, but are letters or symbols
-
   class StoreError extends Error {}
 
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -259,13 +263,9 @@
     return { linkId: f.linkId, name: f.name, format: f.format };
   }
 
-  /** A folder name: trimmed, inner whitespace collapsed to one space; '' when anything is wrong with it. */
+  /** A folder path (1 to 5 segments joined by '/'): each segment trimmed and tidied; '' when anything is wrong. */
   function cleanFolder(value) {
-    if (typeof value !== 'string' || value.length > LIMITS.folderName * 8 || BAD_FOLDER_RE.test(value)) return '';
-    const name = value.trim().replace(/\s+/g, ' ');
-    if (name.length > LIMITS.folderName) return '';
-    if (/\p{Cf}/u.test(name)) return ''; // zero-width and direction-control characters can disguise a name
-    return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name.replace(BLANK_LOOKING_RE, '')) ? name : ''; // a name of invisible characters is no name
+    return folders.cleanPath(value);
   }
 
   /** A language id from LANGS, else ''. Allow-list lookup: '__proto__' and the like never match. */
@@ -347,7 +347,7 @@
       updated,
       history: cipher ? [] : validateHistory(n.history),
       file: validateFile(n.file, cipher !== null),
-      folder: cleanFolder(n.folder),
+      folder: folders.isValidPath(n.folder) ? n.folder : '',
       lang: cleanLang(n.lang),
     };
     if (imgs.length) note.images = imgs; // a note without images has no such field, as before images existed
@@ -361,7 +361,7 @@
     if (!Array.isArray(list)) return [];
     const seen = new Set();
     const links = new Set();
-    const folders = new Set();
+    const folderSet = new Set();
     const out = [];
     for (const raw of list.slice(0, LIMITS.notes)) {
       const n = validateNote(raw, now, stats);
@@ -372,10 +372,11 @@
         if (links.has(n.file.linkId)) n.file = null;
         else links.add(n.file.linkId);
       }
-      // At most LIMITS.folders distinct folder names; a note with a further name goes to the top level.
-      if (n.folder && !folders.has(n.folder)) {
-        if (folders.size >= LIMITS.folders) n.folder = '';
-        else folders.add(n.folder);
+      // At most LIMITS.folders distinct folders counting every level; a note that would push past the limit goes to the top level.
+      if (n.folder) {
+        const added = folders.ancestors(n.folder).filter((p) => !folderSet.has(p));
+        if (folderSet.size + added.length > LIMITS.folders) n.folder = '';
+        else for (const p of added) folderSet.add(p);
       }
       out.push(n);
     }
@@ -605,7 +606,7 @@
     if (!Array.isArray(v)) return [];
     const out = new Set();
     for (const x of v.slice(0, LIMITS.folders * 4)) {
-      if (typeof x === 'string' && cleanFolder(x) === x) out.add(x);
+      if (typeof x === 'string' && folders.isValidPath(x)) out.add(x);
       if (out.size >= LIMITS.folders) break;
     }
     return [...out];
@@ -634,8 +635,12 @@
     if (!isObj(s)) return defaultSettings();
     const bool = (v, def) => (typeof v === 'boolean' ? v : def);
     const theme = Object.prototype.hasOwnProperty.call(THEME_ALIASES, s.theme) ? THEME_ALIASES[s.theme] : s.theme;
+    // The Custom theme's colours are kept only when all nine are valid, and written only then: settings without
+    // them are exactly what they were. Custom without valid colours is not a theme: the default applies.
+    const customTheme = Object.prototype.hasOwnProperty.call(s, 'customTheme') ? validCustomTheme(s.customTheme) : null;
+    const themeOk = THEMES.includes(theme) && (theme !== CUSTOM_THEME || customTheme !== null);
     return {
-      theme: THEMES.includes(theme) ? theme : d.theme,
+      theme: themeOk ? theme : d.theme,
       crt: bool(s.crt, d.crt),
       sound: bool(s.sound, d.sound),
       view: VIEWS.includes(s.view) ? s.view : d.view,
@@ -647,6 +652,7 @@
       arrows: bool(s.arrows, d.arrows),
       lineNumbers: LINE_NUMBERS.includes(s.lineNumbers) ? s.lineNumbers : d.lineNumbers,
       syntaxColors: bool(s.syntaxColors, d.syntaxColors),
+      math: bool(s.math, d.math),
       selectionToolbar: bool(s.selectionToolbar, d.selectionToolbar),
       reportLanguage: REPORT_LANGUAGES.includes(s.reportLanguage) ? s.reportLanguage : d.reportLanguage,
       textWidth: validTextWidth(s.textWidth),
@@ -654,6 +660,7 @@
       splitRatio: validSplitRatio(s.splitRatio),
       flagPrefixes: validateFlagPrefixes(s.flagPrefixes),
       collapsedFolders: validateCollapsed(s.collapsedFolders),
+      ...(customTheme ? { customTheme } : {}),
     };
   }
 
@@ -679,6 +686,10 @@
     // How many images of the notes could not be kept (not valid, over 200 in a note, past the total): a number
     // only, and only when there is something to say, so a state that loses nothing reads exactly as before.
     if (dropped > 0) state.imagesDropped = dropped;
+    // The user's templates: each validated on its own (js/core/templates.js). Only when there are some, so a state
+    // without templates reads exactly as before.
+    const templates = hasOwn(raw, 'templates') ? tpl.validateTemplates(raw.templates) : [];
+    if (templates.length) state.templates = templates;
     return state;
   }
 
@@ -874,12 +885,17 @@
     return { state: emptyState(), source: 'none', unreadable };
   }
 
-  /** The text of a state. `trash` (the bin) is written only when it holds something, so a state without one is unchanged. */
-  function serialize({ notes, settings, activeId, trash }) {
+  /**
+   * The text of a state. `trash` (the bin) and `templates` are written only when they hold something, so a state
+   * without them is unchanged.
+   */
+  function serialize({ notes, settings, activeId, trash, templates }) {
     const out = { v: SCHEMA, activeId, settings, notes: notes.map(storedNote) };
     if (Array.isArray(trash) && trash.length) {
       out.trash = capTrash(trash).map(storedTrashEntry); // never more than the limit, whatever the caller holds
     }
+    const kept = tpl.validateTemplates(templates); // only valid ones, never more than the limit
+    if (kept.length) out.templates = kept;
     return JSON.stringify(out);
   }
 
@@ -899,7 +915,9 @@
     return [...history, { t: now, body: prevBody }].slice(-LIMITS.history);
   }
 
-  function makeBackup(notes, now = Date.now()) {
+  /** `templates` (the user's templates) join the backup only when there are some: a backup without them is unchanged. */
+  function makeBackup(notes, now = Date.now(), templates = null) {
+    const kept = tpl.validateTemplates(templates);
     return JSON.stringify({
       app: BACKUP_APP,
       v: SCHEMA,
@@ -917,10 +935,14 @@
         if (imgs.length && n.cipher && n.imagesPending === true) out.imagesPending = true;
         return out;
       }),
+      ...(kept.length ? { templates: kept } : {}),
     }, null, 2);
   }
 
-  /** `stats`, when given, gets `dropped`: how many images of the backup's notes were not valid or over the limits. */
+  /**
+   * `stats`, when given, gets `dropped`: how many images of the backup's notes were not valid or over the limits,
+   * and `templates`: the backup's templates, validated (an empty list when it has none).
+   */
   function parseBackup(text, now = Date.now(), stats = null) {
     let raw;
     try { raw = JSON.parse(text); } catch (err) {
@@ -934,7 +956,10 @@
     const count = { dropped: 0 };
     const notes = validateNotes(raw.notes, now, count).map((n) => ({ ...n, file: null }));
     count.dropped += capImages(notes, []); // a backup on its own never holds more images than the total limit
-    if (isObj(stats)) stats.dropped = count.dropped;
+    if (isObj(stats)) {
+      stats.dropped = count.dropped;
+      stats.templates = hasOwn(raw, 'templates') ? tpl.validateTemplates(raw.templates) : [];
+    }
     return notes;
   }
 
@@ -963,27 +988,27 @@
     return cipher;
   }
 
-  /** The folders in use with their note counts: sorted by name (case-insensitive), ties by plain order. */
+  /** The folders in use (all levels) with note counts including subfolders: sorted segment-by-segment, ignoring case. */
   function folderList(notes) {
-    const counts = new Map();
-    for (const n of notes) {
-      if (n && typeof n.folder === 'string' && n.folder) counts.set(n.folder, (counts.get(n.folder) || 0) + 1);
-    }
-    return [...counts].map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return folders.folderList(notes);
   }
 
   /** Merge imported notes, giving fresh ids to any that collide. */
   function mergeNotes(existing, incoming) {
     const ids = new Set(existing.map((n) => n.id));
     const room = Math.max(0, LIMITS.notes - existing.length);
-    // Folders in use, existing notes first: an imported note may not bring the total past LIMITS.folders.
-    const folders = new Set(existing.map((n) => n.folder).filter(Boolean));
+    // Folders in use (counting every level), existing notes first: an imported note may not bring the total past LIMITS.folders.
+    const folderSet = folders.allFolderPaths(existing);
     const added = incoming.slice(0, room).map((raw) => {
       const n = { ...raw, file: null }; // an imported note is never linked to a file
-      if (n.folder && !folders.has(n.folder)) {
-        if (folders.size >= LIMITS.folders) n.folder = '';
-        else folders.add(n.folder);
+      if (n.folder) {
+        if (!folders.isValidPath(n.folder)) {
+          n.folder = '';
+        } else {
+          const extra = folders.ancestors(n.folder).filter((p) => !folderSet.has(p));
+          if (folderSet.size + extra.length > LIMITS.folders) n.folder = '';
+          else for (const p of extra) folderSet.add(p);
+        }
       }
       if (!ids.has(n.id)) { ids.add(n.id); return n; }
       const copy = { ...n, id: newId() };
@@ -1022,7 +1047,7 @@
   }
 
   return {
-    STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
+    STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, CUSTOM_THEME, validCustomTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
     newId, cleanFolder, folderList, validateEnvelope, validateImages, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
     VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
     validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,

@@ -842,3 +842,79 @@ test('performance: the fence pre-scan over 2,000,000 characters before the selec
   const ms = bestOf(3, () => assert.ok(T.toggleWrap(t2, blank.length, t2.length, '**')));
   assert.ok(ms < 200, `${ms} ms`);
 });
+
+// ---- math: inMathAt, arrowReplacement, /math and deriveTitle ----
+
+test('inMathAt detects inline formulas, one-line $$ and closed $$ blocks without false positives', () => {
+  // Inline formulas
+  assert.equal(T.inMathAt('$x ', 3), true);
+  assert.equal(T.inMathAt('see $x + ', 9), true);
+  assert.equal(T.inMathAt('$x$ and ', 8), false);
+  assert.equal(T.inMathAt('\\$x ', 4), false);
+  assert.equal(T.inMathAt('Costs $5 ', 9), false);
+  assert.equal(T.inMathAt('exit $? ', 8), false);
+  assert.equal(T.inMathAt('foo$x ', 6), false);
+  assert.equal(T.inMathAt('a $$ b ', 7), false);
+  assert.equal(T.inMathAt('`$` and ', 8), false);
+  assert.equal(T.inMathAt('`a$` and ', 9), false);
+  assert.equal(T.inMathAt('$5 and `$` ', 11), false);
+  assert.equal(T.inMathAt('`$` and $x ', 11), true);
+  assert.equal(T.inMathAt('$a`$ and `x$` ', 14), false);
+  assert.equal(T.inMathAt('$a` and `x$` ', 13), false);
+  assert.equal(T.inMathAt('$a` ', 4), false);
+  // One-line $$ block (and $$$ is not a math block)
+  assert.equal(T.inMathAt('$$ x ', 5), true);
+  assert.equal(T.inMathAt('  $$ x ', 7), true);
+  assert.equal(T.inMathAt('$$ x $$ ', 8), false);
+  assert.equal(T.inMathAt('$$$ x ', 6), false);
+  // Multi-line $$ block (only when closed below, not on the closing fence line, and not inside code fences)
+  assert.equal(T.inMathAt('$$\nx \n$$', 5), true);
+  assert.equal(T.inMathAt('$$\nx ', 5), false);
+  assert.equal(T.inMathAt('$$\nx\n$$\n\n$$\ny\n$$', 7), false);
+  assert.equal(T.inMathAt('```\n$$\nx \n$$\n```', 9), false);
+  assert.equal(T.inMathAt('```\n~~~\n$$\nx \n$$\n```', 13), false); // ~~~ must not close a ``` fence
+  assert.equal(T.inMathAt('````\n```\n$$\nx \n$$\n````', 14), false); // 3 backticks must not close a 4-backtick fence
+  assert.equal(T.inMathAt('```\n```info\n$$\nx \n$$\n```', 17), false); // trailing text is not a closing fence
+  assert.equal(T.inMathAt('$$\n```\nx \n$$', 9), true);
+  // Bad arguments and lines over the inline limit
+  assert.equal(T.inMathAt(null, 0), false);
+  assert.equal(T.inMathAt('$x', -1), false);
+  assert.equal(T.inMathAt('$x', 99), false);
+  assert.equal(T.inMathAt(`$${'x'.repeat(5001)}`, 5002), false);
+  // Large-note performance (zero-allocation scan and fast-path when no $$ is present)
+  const bigPlain = `${'ordinary line of text\n'.repeat(100000)}a -`;
+  const msPlain = bestOf(3, () => assert.equal(T.inMathAt(bigPlain, bigPlain.length), false));
+  assert.ok(msPlain < 50, `inMathAt without $$ took ${msPlain} ms`);
+  const bigMath = `$$\nx^2\n$$\n${'ordinary line of text\n'.repeat(100000)}a -`;
+  const msMath = bestOf(3, () => assert.equal(T.inMathAt(bigMath, bigMath.length), false));
+  assert.ok(msMath < 100, `inMathAt with $$ took ${msMath} ms`);
+});
+
+test('arrowReplacement stays off inside math when math is on, and fires when math is off', () => {
+  const typeWith = (before, ch, after = '', math = true) => T.arrowReplacement(before + ch + after, before.length + 1, ch, math);
+  // Inline math
+  assert.equal(typeWith('$x -', '>'), null);
+  assert.equal(typeWith('$x =', '>'), null);
+  assert.equal(typeWith('$x <', '-'), null);
+  assert.deepEqual(typeWith('$x -', '>', '', false), { start: 3, end: 5, insert: '→' });
+  // Closed inline math, prices, escaped dollars, $$$ and inline code with $: arrows still work
+  assert.deepEqual(typeWith('$x$ -', '>'), { start: 4, end: 6, insert: '→' });
+  assert.deepEqual(typeWith('Costs $5 -', '>'), { start: 9, end: 11, insert: '→' });
+  assert.deepEqual(typeWith('\\$x -', '>'), { start: 4, end: 6, insert: '→' });
+  assert.deepEqual(typeWith('`$` -', '>'), { start: 4, end: 6, insert: '→' });
+  assert.deepEqual(typeWith('$$$ x -', '>'), { start: 6, end: 8, insert: '→' });
+  // Block math ($$ ... $$ and one-line $$)
+  assert.equal(typeWith('$$\nx -', '>', '\n$$'), null);
+  assert.deepEqual(typeWith('$$\nx -', '>', '\n$$', false), { start: 5, end: 7, insert: '→' });
+  assert.equal(typeWith('$$ x -', '>'), null);
+  assert.deepEqual(typeWith('$$ x -', '>', '', false), { start: 5, end: 7, insert: '→' });
+  // Fenced ```math block: off regardless of the math setting (it is a fenced block either way)
+  assert.equal(typeWith('```math\nx -', '>', '\n```', true), null);
+  assert.equal(typeWith('```math\nx -', '>', '\n```', false), null);
+});
+
+test('/math quick insert and deriveTitle with $$ blocks', () => {
+  assert.deepEqual(T.expandSlash('math', {}), { text: '$$\n\n$$', caret: 3, block: true });
+  assert.ok(T.SLASH.some((c) => c.name === 'math' && c.desc === 'Formula block'));
+  assert.equal(T.deriveTitle('$$\nE = mc^2\n$$'), 'E = mc^2');
+});

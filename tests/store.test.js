@@ -58,8 +58,9 @@ test('settings are allow-listed', () => {
   assert.deepEqual(s, { ...store.DEFAULT_SETTINGS, theme: 'amber' });
 });
 
-test('themes: six settings, five screen themes, resolveTheme', () => {
-  assert.deepEqual([...store.THEMES], ['system', 'light', 'dark', 'neon', 'amber', 'terminal']);
+test('themes: seven settings (Custom is the last), five screen themes, resolveTheme', () => {
+  assert.deepEqual([...store.THEMES], ['system', 'light', 'dark', 'neon', 'amber', 'terminal', 'custom']);
+  assert.equal(store.CUSTOM_THEME, 'custom');
   assert.deepEqual([...store.SCREEN_THEMES], ['light', 'dark', 'neon', 'amber', 'terminal']);
   for (const t of ['light', 'dark', 'neon', 'amber', 'terminal']) {
     assert.equal(store.resolveTheme(t, true), t);
@@ -73,8 +74,10 @@ test('themes: six settings, five screen themes, resolveTheme', () => {
   }
 });
 
-test('validateSettings accepts the six themes and falls back for an unknown one', () => {
-  for (const t of store.THEMES) assert.equal(store.validateState({ v: 1, settings: { theme: t } }).settings.theme, t);
+test('validateSettings accepts the six built-in themes and falls back for an unknown one', () => {
+  for (const t of store.THEMES.filter((x) => x !== 'custom')) assert.equal(store.validateState({ v: 1, settings: { theme: t } }).settings.theme, t);
+  // Custom is a theme only together with nine valid colours (tests/theme.test.js).
+  assert.equal(store.validateState({ v: 1, settings: { theme: 'custom' } }).settings.theme, 'neon');
   assert.equal(store.validateState({ v: 1, settings: { theme: 'solarized' } }).settings.theme, 'neon');
 });
 
@@ -274,10 +277,12 @@ test('validateNotes keeps a duplicate link id only on the first note', () => {
   assert.equal(notes[1].file, null);
 });
 
-test('cleanFolder accepts a tidy name and rejects everything else', () => {
+test('cleanFolder accepts a tidy path (up to 5 levels) and rejects everything else', () => {
   assert.equal(store.cleanFolder('  Client   work '), 'Client work');
   assert.equal(store.cleanFolder('a'.repeat(40)), 'a'.repeat(40));
-  for (const bad of ['', '   ', 'a'.repeat(41), 'a/b', 'a\\b', 'a\u0008b', 'a\nb', '\u200b', '\u200b\u200d', '\u2060 \ufeff', '\u0085', 'a\u0000b', 'a\u007fb', 7, null, undefined, {}, ['x'], true]) {
+  assert.equal(store.cleanFolder('Acme / Web / Findings'), 'Acme/Web/Findings');
+  assert.equal(store.cleanFolder('A/B/C/D/E'), 'A/B/C/D/E');
+  for (const bad of ['', '   ', 'a'.repeat(41), 'a//b', '/a', 'a/', 'a/b/c/d/e/f', 'a\\b', 'a\u0008b', 'a\nb', '\u200b', '\u200b\u200d', '\u2060 \ufeff', '\u0085', 'a\u0000b', 'a\u007fb', 7, null, undefined, {}, ['x'], true]) {
     assert.equal(store.cleanFolder(bad), '');
   }
   assert.equal(store.cleanFolder('__proto__'), '__proto__');
@@ -316,8 +321,8 @@ test('data written before folders existed loads with no folder', () => {
 
 test('bad folder values are dropped, the note is kept', () => {
   const mk = (i, folder) => ({ id: String(i).padStart(32, '0'), body: 'x', created: 1, updated: 1, folder });
-  const notes = store.validateNotes([mk(1, 'a/b'), mk(2, 5), mk(3, 'x'.repeat(5000)), mk(4, 'line\nbreak'), mk(5, 'Fine')], 10);
-  assert.deepEqual(notes.map((n) => n.folder), ['', '', '', '', 'Fine']);
+  const notes = store.validateNotes([mk(1, 'a//b'), mk(2, 5), mk(3, 'x'.repeat(5000)), mk(4, 'line\nbreak'), mk(5, '  Untrimmed  '), mk(6, 'a/b/c/d/e/f'), mk(7, 'Acme/Web'), mk(8, 'Fine')], 10);
+  assert.deepEqual(notes.map((n) => n.folder), ['', '', '', '', '', '', 'Acme/Web', 'Fine']);
 });
 
 test('at most 100 distinct folders survive validation', () => {
@@ -336,17 +341,17 @@ test('folderList counts and sorts, ignoring case', () => {
 });
 
 test('collapsedFolders and arrows settings are validated', () => {
-  const s = store.validateSettings({ arrows: false, collapsedFolders: ['A', 'A', 'b/c', 9, ' x', 'B'] });
+  const s = store.validateSettings({ arrows: false, collapsedFolders: ['A', 'A', 'b/c', 'b//c', '/d', 9, ' x', '', 'B'] });
   assert.equal(s.arrows, false);
-  assert.deepEqual(s.collapsedFolders, ['A', 'B']);
+  assert.deepEqual(s.collapsedFolders, ['A', 'b/c', 'B']);
   assert.deepEqual(store.validateSettings({ arrows: 'no', collapsedFolders: 'A' }).collapsedFolders, []);
   assert.equal(store.validateSettings({ arrows: 'no' }).arrows, true);
 });
 
-test('cleanFolder rejects C1 controls and names made only of blank-looking letters', () => {
-  for (const bad of ['a\u0085b', 'ㅤ', '⠀ ㅤ', ' ᅟᅠﾠ ']) assert.equal(store.cleanFolder(bad), '');
-  assert.equal(store.cleanFolder('AㅤB'), 'AㅤB');
-  assert.equal(store.cleanFolder('⠀x'), '⠀x');
+test('cleanFolder rejects C1 controls and blank-looking or invisible characters anywhere', () => {
+  for (const bad of ['a\u0085b', 'ㅤ', '⠀ ㅤ', ' ᅟᅠﾠ ', 'AㅤB', '⠀x', 'A\u034fB', 'A\ufffcB', 'A\ufe0fB', 'A\u{e0100}B']) {
+    assert.equal(store.cleanFolder(bad), '', JSON.stringify(bad));
+  }
 });
 
 test('cleanFolder collapses a no-break space like other whitespace', () => {
@@ -584,6 +589,16 @@ test('new settings: syntaxColors and selectionToolbar are booleans defaulting to
     const s = store.validateState({ v: 1, settings: { syntaxColors: bad, selectionToolbar: bad } }).settings;
     assert.equal(s.syntaxColors, true, JSON.stringify(bad));
     assert.equal(s.selectionToolbar, true, JSON.stringify(bad));
+  }
+});
+
+test('the math setting is a boolean defaulting to true; anything else is refused, not repaired', () => {
+  assert.equal(store.DEFAULT_SETTINGS.math, true);
+  assert.equal(store.validateState({ v: 1, settings: {} }).settings.math, true);
+  assert.equal(store.validateState({ v: 1, settings: { math: false } }).settings.math, false);
+  assert.equal(store.validateState({ v: 1, settings: { math: true } }).settings.math, true);
+  for (const bad of ['false', 0, 1, null, 'off', [], {}]) {
+    assert.equal(store.validateState({ v: 1, settings: { math: bad } }).settings.math, true, JSON.stringify(bad));
   }
 });
 
@@ -1110,13 +1125,14 @@ test('the bin: a note that would need any repair is dropped, not repaired', () =
     assert.equal(kept(without), 0, `no ${field}`);
     assert.equal(kept(Object.assign(Object.create({ [field]: base[field] }), without)), 0, `${field} only inherited`);
   }
+  assert.equal(kept({ ...base, folder: 'Acme/Web/Findings' }), 1, 'a valid nested folder path survives the bin');
   const repaired = [
     { body: 5 }, { body: null },
     { pinned: 'yes' }, { pinned: 1 },
     { created: 'now' }, { created: -1 }, { updated: null }, { updated: 1.5 },
     { history: null }, { history: [{ t: 'now', body: 1 }, { t: 5, body: 'old' }] }, { history: new Array(25).fill({ t: 5, body: 'v' }) },
     { file: { linkId: 'b'.repeat(32), name: 'y.md', format: 'md' } }, { file: 'x' }, { file: 0 },
-    { folder: 'a/b' }, { folder: '  Work  ' }, { folder: 7 }, { folder: 'x'.repeat(41) },
+    { folder: 'a//b' }, { folder: 'a/b/c/d/e/f' }, { folder: '  Work  ' }, { folder: 7 }, { folder: 'x'.repeat(41) },
     { lang: '__proto__' }, { lang: 'cobol' }, { lang: null },
     { cipher: ENV }, // with plain text and history next to it
     { cipher: ENV, body: 'leak', history: [] },
@@ -1126,7 +1142,7 @@ test('the bin: a note that would need any repair is dropped, not repaired', () =
   ];
   for (const change of repaired) assert.equal(kept({ ...base, ...change }), 0, JSON.stringify(change).slice(0, 60));
   // For comparison: as a stored note, the same input is repaired and kept.
-  assert.ok(store.validateNote({ ...base, pinned: 'yes', folder: 'a/b', lang: 'cobol' }, NOW));
+  assert.ok(store.validateNote({ ...base, pinned: 'yes', folder: 'a//b', lang: 'cobol' }, NOW));
 });
 
 test('the bin: no entry is dropped on load for its date, whatever the clock says', () => {
