@@ -199,6 +199,11 @@
 
   const titleOf = (n) => metaOf(n).title;
 
+  /** The title of an editable note from a given body text (e.g. without a typed /name trigger). */
+  function titleFromBody(note, body) {
+    return isScript(note) ? scriptTitle(body) : T.deriveTitle(IM.titleSource(body));
+  }
+
   function sortedNotes() {
     return [...S.notes].sort((a, b) => (b.pinned - a.pinned) || (b.updated - a.updated));
   }
@@ -569,6 +574,8 @@
     await Promise.all([...S.sealing.values()]);
   }
 
+  let lockGen = 0; // incremented on every lockAll so loops behind sensitive dialogs stop instead of reopening
+
   async function lockAll(reason) {
     if (!S.keys.size) {
       if (!reason) toast('No encrypted notes are unlocked.');
@@ -580,6 +587,7 @@
     // its follow-up action must not run against a locked note: cancel it.
     // A dialog that lists text from encrypted notes (flags found in all notes) is marked sensitive and closes on any lock.
     // A sensitive dialog closes on any lock. Any other closes when the active note (the one now locking) is encrypted.
+    lockGen += 1;
     if (finishCurrentDialog && (dialogSensitive || (n && n.cipher && S.keys.has(n.id)))) finishCurrentDialog(null);
     if (els.palette.open) closePalette();
     S.keys.clear();
@@ -5440,16 +5448,8 @@
 
   /** Inserts a slash expansion. Block templates always start on a line of their own. */
   function insertExpansion(ex, start, end) {
-    let { text, caret: at } = ex;
-    const v = els.editor.value;
-    if (ex.block && start > 0 && v[start - 1] !== '\n') {
-      while (start > 0 && (v[start - 1] === ' ' || v[start - 1] === '\t')) start--; // no trailing spaces left behind
-      if (start > 0 && v[start - 1] !== '\n') {
-        text = `\n${text}`;
-        at += 1;
-      }
-    }
-    replaceRange(start, end, text, start + at);
+    const p = templates.place(els.editor.value, ex, start, end);
+    replaceRange(p.start, p.end, p.text, p.caret);
   }
 
   /** texttools expands every quick insert except the two CTF templates, which need ctf.js (loaded after it). */
@@ -5478,7 +5478,7 @@
       const from = sl.start;
       const to = els.editor.selectionStart;
       closeSlash();
-      insertTemplate(cmd.name, from, to);
+      insertTemplate(cmd.name, from, to, { fromSlash: true });
       return;
     }
     const ex = expandSlashHere(cmd.name, slashCtx());
@@ -5508,20 +5508,26 @@
    * the note's title is read only when the template asks for it, and never from a note that is not open for editing.
    * Returns false when there is nothing to insert into or no such template.
    */
-  function insertTemplate(name, start = els.editor.selectionStart, end = els.editor.selectionEnd) {
+  function insertTemplate(name, start = els.editor.selectionStart, end = els.editor.selectionEnd, { fromSlash = false } = {}) {
     const note = active();
     const tpl = templates.find(S.templates, name);
     if (appLocked() || !isEditable(note) || els.editor.hidden || !tpl) return false;
+    if (paneLayout().view === 'preview') {
+      toast('Switch to Write or Split layout to insert a template.');
+      return false;
+    }
+    const v = els.editor.value;
     const now = new Date();
     const ex = templates.expand(tpl.text, {
       date: T.ymd(now), time: T.hm(now), utc: T.utcStamp(now),
-      title: templates.uses(tpl.text, 'title') ? titleOf(note) : '',
+      title: templates.uses(tpl.text, 'title') ? titleFromBody(note, fromSlash ? v.slice(0, start) + v.slice(end) : v) : '',
     });
-    if (els.editor.value.length - (end - start) + ex.text.length + 1 > store.LIMITS.body) {
+    const p = templates.place(v, { text: ex.text, caret: ex.caret, block: templates.isBlock(tpl) }, start, end);
+    if (p.length > store.LIMITS.body) {
       toast('The result would be too long for one note.', 'error');
       return true;
     }
-    insertExpansion({ text: ex.text, caret: ex.caret, block: templates.isBlock(tpl) }, start, end);
+    replaceRange(p.start, p.end, p.text, p.caret);
     return true;
   }
 
@@ -5569,7 +5575,7 @@
         // A textarea hands its text over with plain line ends; nothing else about it is changed before it is checked.
         const candidate = { name: name.value, desc: desc.value, text: text.value };
         const others = S.templates.filter((t) => t !== orig).map((t) => t.name);
-        const why = templates.problem(candidate, { reserved: SLASH_NAMES, taken: others, full: !orig && S.templates.length >= templates.LIMITS.count });
+        const why = templates.problem(candidate, { reserved: SLASH_NAMES, taken: others, keep: orig ? orig.name : null, full: !orig && S.templates.length >= templates.LIMITS.count });
         if (why) { err.textContent = why; return undefined; }
         return templates.validateTemplate(candidate) || undefined;
       },
@@ -5592,6 +5598,7 @@
     for (let round = 0; round < TEMPLATE_ROUNDS; round++) {
       if (appLocked()) return;
       const gen = M.gen;
+      const lgen = lockGen;
       let picked = null; // { op, name }
       const pick = (op, name = null) => {
         if (appLocked()) return;
@@ -5603,7 +5610,8 @@
         b.addEventListener('click', () => pick(op, name));
         return b;
       };
-      const canInsert = isEditable(active()) && !els.editor.hidden;
+      const canSave = isEditable(active()) && !els.editor.hidden;
+      const canInsert = canSave && paneLayout().view !== 'preview';
       const full = S.templates.length >= templates.LIMITS.count;
       const list = h('ul', { class: 'tpl-list' });
       for (const t of S.templates) {
@@ -5618,7 +5626,7 @@
       const add = button('New template', 'btn', 'new');
       const fromNote = button('Save this note as a template', 'btn', 'from-note');
       add.disabled = full;
-      fromNote.disabled = full || !canInsert;
+      fromNote.disabled = full || !canSave;
       const res = await showDialog({
         title: 'Templates',
         className: 'wide templates',
@@ -5632,11 +5640,15 @@
         ],
         actions: [{ label: 'Close', value: null, className: 'btn-primary' }],
       });
-      if (res !== 'row' || !picked || gen !== M.gen || appLocked()) return;
+      if (res !== 'row' || !picked || gen !== M.gen || lgen !== lockGen || appLocked()) return;
       const { op, name } = picked;
       const tpl = name === null ? null : templates.find(S.templates, name);
       if (op === 'insert') { insertTemplate(name); return; }
-      if (op === 'new') { await editTemplateDialog(null); continue; }
+      if (op === 'new') {
+        await editTemplateDialog(null);
+        if (gen !== M.gen || lgen !== lockGen || appLocked()) return;
+        continue;
+      }
       if (op === 'from-note') {
         const note = active();
         const source = templateSourceText();
@@ -5647,13 +5659,18 @@
           continue;
         }
         await editTemplateDialog(null, source, !!(note && note.cipher));
+        if (gen !== M.gen || lgen !== lockGen || appLocked()) return;
         continue;
       }
       if (!tpl) continue;
-      if (op === 'edit') { await editTemplateDialog(tpl); continue; }
+      if (op === 'edit') {
+        await editTemplateDialog(tpl);
+        if (gen !== M.gen || lgen !== lockGen || appLocked()) return;
+        continue;
+      }
       if (op === 'delete') {
-        const ok = await confirmDialog(`Delete the template /${tpl.name}?`, 'Its text is removed from CyberPad. Notes it was inserted into keep their text. This cannot be undone.', 'Delete template', true);
-        if (gen !== M.gen || appLocked()) return;
+        const ok = await confirmDialog(`Delete the template /${tpl.name}?`, 'Its text is removed from CyberPad. Notes it was inserted into keep their text. This cannot be undone.', 'Delete template', true, { sensitive: true });
+        if (gen !== M.gen || lgen !== lockGen || appLocked()) return;
         if (ok && S.templates.includes(tpl)) {
           S.templates = S.templates.filter((t) => t !== tpl);
           persistNow();
@@ -8142,10 +8159,11 @@
     });
   }
 
-  function confirmDialog(title, message, confirmLabel, danger = false) {
+  function confirmDialog(title, message, confirmLabel, danger = false, { sensitive = false } = {}) {
     return showDialog({
       title,
       className: danger ? 'danger' : '',
+      sensitive,
       body: [h('p', null, message)],
       actions: [
         { label: 'Cancel', value: false },
@@ -8388,7 +8406,7 @@
   async function exportBackup() {
     if (masterOn()) {
       const ok = await confirmDialog('Export a backup in plain text?',
-        'A master passphrase is set, but this backup is a plain-text file: anyone who can open it can read your notes (notes with their own passphrase stay encrypted). "Export encrypted backup" protects all of it.',
+        'A master passphrase is set, but this backup is a plain-text file: anyone who can open it can read your notes and templates (notes with their own passphrase stay encrypted). "Export encrypted backup" protects all of it.',
         'Export plain text', true);
       if (!ok || appLocked()) return;
     }

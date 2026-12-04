@@ -47,6 +47,7 @@ test('a template is rebuilt from its own valid fields, or refused whole', () => 
     null, undefined, 'recon', 7, [], [good()],
     good({ name: 'Recon' }), good({ name: 'a' }), good({ name: 12 }),
     good({ desc: 'x'.repeat(61) }), good({ desc: 'two\nlines' }), good({ desc: 'tab\there' }), good({ desc: 5 }), good({ desc: null }),
+    good({ desc: 'zero\u200bwidth' }), good({ desc: 'bidi\u202eoverride' }), good({ desc: 'bom\ufeffmark' }), good({ desc: 'lone\ud83dsurrogate' }),
     good({ text: '' }), good({ text: 'x'.repeat(20001) }), good({ text: 'nul\u0000' }), good({ text: ['x'] }), good({ text: null }),
     { name: 'recon' }, { text: 'x' }, { desc: 'd', text: 'x' },
   ];
@@ -56,6 +57,35 @@ test('a template is rebuilt from its own valid fields, or refused whole', () => 
   assert.equal(tpl.validateTemplate(good({ name: 'RECON' })), null);
   assert.deepEqual(tpl.validateTemplate(good({ text: 'x'.repeat(20000) })).text.length, 20000);
   assert.deepEqual(tpl.validateTemplate(good({ desc: 'd'.repeat(60) })).desc.length, 60);
+  assert.deepEqual(tpl.validateTemplate(good({ desc: 'Résumé — checklist ✓ 🔥' })).desc, 'Résumé — checklist ✓ 🔥');
+});
+
+test('descriptions refuse control, invisible, direction-override and broken-surrogate characters everywhere', () => {
+  const invisible = [
+    '\u0000', '\n', '\r', '\t', '\u007f', '\u0085',
+    '\u2028', '\u2029',
+    '\u00ad', '\u061c', '\u200b', '\u200c', '\u200d', '\u200e', '\u200f',
+    '\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
+    '\u2060', '\u2066', '\u2067', '\u2068', '\u2069', '\ufeff',
+    '\ud83d', '\udc00',
+  ];
+  for (const ch of invisible) {
+    const desc = `ok${ch}text`;
+    const cp = ch.codePointAt(0).toString(16);
+    assert.equal(tpl.validDesc(desc), false, `validDesc U+${cp}`);
+    assert.equal(tpl.validateTemplate(good({ desc })), null, `validateTemplate U+${cp}`);
+    assert.match(tpl.problem(good({ desc })), /one line/, `problem U+${cp}`);
+  }
+  // Rejected on load and backup import, never silently stripped or repaired.
+  const raw = JSON.parse(store.serialize({ notes: [store.createNote('hi', 1700000000000, 'aaaaaaaa-1111')], settings: store.validateSettings(null), activeId: 'aaaaaaaa-1111', trash: [] }));
+  const badList = [good({ name: 'zwsp', desc: 'a\u200bb' }), good({ name: 'rlo', desc: 'a\u202eb' }), good({ name: 'kept', desc: 'Clean description' })];
+  const state = store.validateState({ ...raw, templates: badList });
+  assert.deepEqual(state.templates, [good({ name: 'kept', desc: 'Clean description' })]);
+  const bak = JSON.parse(store.makeBackup([store.createNote('hi', 1700000000000, 'aaaaaaaa-1111')], 1700000000000, [good({ name: 'kept' })]));
+  bak.templates = badList;
+  const stats = {};
+  store.parseBackup(JSON.stringify(bak), 1700000000000, stats);
+  assert.deepEqual(stats.templates, [good({ name: 'kept', desc: 'Clean description' })]);
 });
 
 test('inherited fields do not count, and a polluting key changes nothing', () => {
@@ -108,9 +138,20 @@ test('the dialog check gives a reason for each refusal', () => {
   assert.match(p(good(), { full: true }), /30 templates already/);
   assert.match(p(null), /not a template/);
   // Whatever the check accepts, the validator accepts, and the other way round.
-  for (const c of [good(), good({ name: 'ab' }), good({ desc: '' }), good({ name: 'Recon' }), good({ text: '' }), good({ desc: 'a\tb' })]) {
+  for (const c of [good(), good({ name: 'ab' }), good({ desc: '' }), good({ name: 'Recon' }), good({ text: '' }), good({ desc: 'a\tb' }), good({ desc: 'a\u202eb' })]) {
     assert.equal(p(c) === null, tpl.validateTemplate(c) !== null, JSON.stringify(c));
   }
+});
+
+test('editing a template whose name later became a built-in allows keeping that name, but not creating or renaming to a built-in', () => {
+  const p = (c, o) => tpl.problem(c, o);
+  assert.ok(RESERVED.includes('math') && RESERVED.includes('date'));
+  assert.equal(p(good({ name: 'math', desc: 'Updated', text: 'new text' }), { reserved: RESERVED, taken: ['other'], keep: 'math' }), null);
+  assert.match(p(good({ name: 'math' }), { reserved: RESERVED, keep: null }), /built-in quick insert/, 'new template refused');
+  assert.match(p(good({ name: 'math' }), { reserved: RESERVED, keep: 'recon' }), /built-in quick insert/, 'renaming another template to a built-in refused');
+  assert.match(p(good({ name: 'date' }), { reserved: RESERVED, keep: 'math' }), /built-in quick insert/, 'renaming to a different built-in refused');
+  assert.match(p(good({ name: 'math' }), { reserved: RESERVED, taken: ['math'], keep: 'math' }), /already have a template/, 'duplicate check still runs');
+  assert.equal(p(good({ name: 'my-math' }), { reserved: RESERVED, keep: 'math' }), null, 'renaming away from built-in allowed');
 });
 
 test('placeholders are replaced once, from left to right, and nothing else is touched', () => {
@@ -144,16 +185,69 @@ test('a value is never read again: a title that looks like a placeholder stays t
   assert.equal(tpl.expand('{{ti{{cursor}}tle}}', { title: 'X' }).text, '{{title}}', 'what removing a cursor mark leaves is not looked at again');
 });
 
-test('values that are not strings count as empty, inherited ones are not read, and the title is cut at 200 characters', () => {
+test('values that are not strings count as empty, inherited ones are not read, and the title is cut at 200 code points', () => {
+  const wellFormed = (s) => !/[\ud800-\udfff]/.test(s.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ''));
   assert.equal(tpl.expand('[{{date}}][{{time}}][{{utc}}][{{title}}]', { date: 5, time: null, utc: {}, title: ['x'] }).text, '[][][][]');
   assert.equal(tpl.expand('[{{date}}]', undefined).text, '[]');
   assert.equal(tpl.expand('[{{date}}]', Object.create({ date: 'inherited' })).text, '[]');
   assert.equal(tpl.expand('{{title}}', { title: 'x'.repeat(5000) }).text.length, 200);
+  // An emoji spanning UTF-16 offset 200 is kept whole, never split into a lone surrogate.
+  const atBoundary = tpl.expand('{{title}}', { title: `${'a'.repeat(199)}🔥after` }).text;
+  assert.equal(atBoundary, `${'a'.repeat(199)}🔥`);
+  assert.equal(Array.from(atBoundary).length, 200);
+  assert.equal(wellFormed(atBoundary), true);
+  const allEmoji = tpl.expand('{{title}}', { title: '🔥'.repeat(250) }).text;
+  assert.equal(allEmoji, '🔥'.repeat(200));
+  assert.equal(Array.from(allEmoji).length, 200);
+  assert.equal(wellFormed(allEmoji), true);
   assert.deepEqual(tpl.expand(null, {}), { text: '', caret: 0 });
   assert.deepEqual(tpl.expand(undefined, {}), { text: '', caret: 0 });
   // The largest template full of titles stays bounded.
   const big = tpl.expand('{{title}}'.repeat(2222), { title: 'x'.repeat(5000) });
   assert.equal(big.text.length, 2222 * 200);
+});
+
+test('place computes the exact insertion range, text, caret and final note length', () => {
+  const apply = (body, p) => body.slice(0, p.start) + p.text + body.slice(p.end);
+  const MAX = store.LIMITS.body;
+  // Inline template landing at exactly LIMITS.body fits; LIMITS.body + 1 does not.
+  const nearInline = 'x'.repeat(MAX - 5);
+  const pFit = tpl.place(nearInline, { text: 'hello', caret: 5, block: false }, 0, 0);
+  assert.equal(pFit.length, MAX);
+  assert.equal(apply(nearInline, pFit).length, MAX);
+  assert.equal(tpl.place(nearInline, { text: 'hello!', caret: 6, block: false }, 0, 0).length, MAX + 1);
+  // Block template at start of note or right after a newline adds no leading newline.
+  const nearBlock = 'x'.repeat(MAX - 6);
+  const pStart = tpl.place(nearBlock, { text: 'aa\nbbb', caret: 2, block: true }, 0, 0);
+  assert.equal(pStart.length, MAX);
+  assert.equal(pStart.text, 'aa\nbbb');
+  assert.equal(pStart.caret, 2);
+  const afterNl = `\n${'x'.repeat(MAX - 7)}`;
+  const pNl = tpl.place(afterNl, { text: 'aa\nbbb', caret: 2, block: true }, 1, 1);
+  assert.equal(pNl.length, MAX);
+  assert.equal(pNl.text, 'aa\nbbb');
+  // Block template mid-line adds one leading newline: exact at MAX fits, MAX + 1 does not.
+  const midLine = `abc${'x'.repeat(MAX - 10)}`;
+  const pMid = tpl.place(midLine, { text: 'aa\nbbb', caret: 2, block: true }, 3, 3);
+  assert.equal(pMid.text, '\naa\nbbb');
+  assert.equal(pMid.caret, 6);
+  assert.equal(pMid.length, MAX);
+  assert.equal(apply(midLine, pMid).length, MAX);
+  assert.equal(tpl.place(`abc${'x'.repeat(MAX - 9)}`, { text: 'aa\nbbb', caret: 2, block: true }, 3, 3).length, MAX + 1);
+  // Trailing spaces on a non-empty line are absorbed before the leading newline; spaces on an empty line add no newline.
+  const spNonEmpty = 'abc   /tpl';
+  const pSp1 = tpl.place(spNonEmpty, { text: 'a\nb', caret: 1, block: true }, 6, 10);
+  assert.equal(apply(spNonEmpty, pSp1), 'abc\na\nb');
+  assert.equal(pSp1.length, 7);
+  const spEmpty = '   /tpl';
+  const pSp2 = tpl.place(spEmpty, { text: 'a\nb', caret: 1, block: true }, 3, 7);
+  assert.equal(apply(spEmpty, pSp2), 'a\nb');
+  assert.equal(pSp2.length, 3);
+  // Replacing a slash range subtracts its length from the total.
+  const slashBody = `${'x'.repeat(MAX - 4)}/tpl`;
+  const pSlash = tpl.place(slashBody, { text: '1234', caret: 4, block: false }, MAX - 4, MAX);
+  assert.equal(pSlash.length, MAX);
+  assert.equal(apply(slashBody, pSlash).length, MAX);
 });
 
 test('uses and isBlock', () => {
@@ -275,25 +369,51 @@ test('the commands: Templates… in Insert, one command per template, none passe
   assert.doesNotMatch(app, /,\s*(templatesDialog|insertTemplate|editTemplateDialog)\s*[,)]/, 'an Event would become the first argument');
 });
 
-test('every dialog that shows template text is sensitive, and nothing goes on after a lock', () => {
+test('every template dialog (including delete confirmation) is sensitive, and nothing goes on after a lock', () => {
   const code = slice(app, '// ------------------------------------------------------------- templates', '// ---------------------------------------------------------- find/replace');
   const dialogs = code.split('await showDialog({').length - 1;
   assert.equal(dialogs, 2);
-  assert.equal(code.split('sensitive: true,').length - 1, dialogs);
-  assert.ok(code.split('gen !== M.gen || appLocked()').length - 1 >= 3, 'checked after every wait');
+  assert.equal(code.split('sensitive: true').length - 1, dialogs + 1, 'edit, list and delete confirmation are all sensitive');
+  assert.match(code, /confirmDialog\([\s\S]*?'Delete template', true, \{ sensitive: true \}\)/, 'delete confirmation closes on any lock');
+  const conf = slice(app, 'function confirmDialog(', 'async function showHistory()');
+  assert.match(conf, /\{ sensitive = false \} = \{\}/);
+  assert.match(conf, /sensitive,/);
+  const lockAll = slice(app, 'async function lockAll(reason) {', 'S.keys.clear();');
+  assert.match(lockAll, /lockGen \+= 1;/);
+  assert.match(lockAll, /if \(finishCurrentDialog && \(dialogSensitive \|\|/);
+  assert.ok(code.split('gen !== M.gen ||').length - 1 >= 6, 'checked after every wait');
+  assert.ok(code.split('lgen !== lockGen').length - 1 >= 5, 'per-note lock stops the templates loop instead of reopening');
+  assert.match(code, /keep: orig \? orig\.name : null/, 'editing a template whose name became a built-in allows keeping that name');
   assert.doesNotMatch(code, /innerHTML|insertAdjacentHTML|setAttribute\('style'|new RegExp|eval\(|Function\(/);
   assert.doesNotMatch(code, /console\./, 'template text never reaches a log');
   // The only toasts name a template or a length, never its text.
   for (const m of code.matchAll(/toast\(([^\n]*)/g)) assert.doesNotMatch(m[1], /\b(tpl|saved|t|orig|candidate)\.text\b(?!\.length)|\bsource\b(?!\.length)|\.desc\b/, m[1]);
 });
 
-test('inserting: an editable note only, the title read only when asked for, and the note limit kept', () => {
-  const ins = slice(app, 'function insertTemplate(name, start = els.editor.selectionStart, end = els.editor.selectionEnd) {', 'function templateSourceText() {');
+test('inserting: editable note only, Read layout explains why it stops, slash title strips /name, and exact note limit', () => {
+  const ins = slice(app, 'function insertTemplate(name, start = els.editor.selectionStart, end = els.editor.selectionEnd, { fromSlash = false } = {}) {', 'function templateSourceText() {');
   assert.match(ins, /if \(appLocked\(\) \|\| !isEditable\(note\) \|\| els\.editor\.hidden \|\| !tpl\) return false;/);
-  assert.ok(ins.indexOf('!isEditable(note)') < ins.indexOf('titleOf(note)'), 'a locked note is refused before its title could be read');
-  assert.match(ins, /title: templates\.uses\(tpl\.text, 'title'\) \? titleOf\(note\) : '',/);
-  assert.match(ins, /> store\.LIMITS\.body\) \{/);
-  assert.match(ins, /insertExpansion\(\{ text: ex\.text, caret: ex\.caret, block: templates\.isBlock\(tpl\) \}, start, end\);/);
+  assert.match(ins, /if \(paneLayout\(\)\.view === 'preview'\) \{\n\s+toast\('Switch to Write or Split layout to insert a template\.'\);\n\s+return false;\n\s+\}/);
+  assert.ok(ins.indexOf('!isEditable(note)') < ins.indexOf("paneLayout().view === 'preview'"), 'a locked note is refused before any toast');
+  assert.ok(ins.indexOf('!isEditable(note)') < ins.indexOf('titleFromBody('), 'a locked note is refused before its title could be read');
+  assert.match(ins, /title: templates\.uses\(tpl\.text, 'title'\) \? titleFromBody\(note, fromSlash \? v\.slice\(0, start\) \+ v\.slice\(end\) : v\) : '',/);
+  assert.match(ins, /const p = templates\.place\(v, \{ text: ex\.text, caret: ex\.caret, block: templates\.isBlock\(tpl\) \}, start, end\);/);
+  assert.match(ins, /if \(p\.length > store\.LIMITS\.body\) \{/);
+  assert.doesNotMatch(ins, /\+ 1 > store\.LIMITS\.body/, 'no off-by-one + 1');
+  assert.match(ins, /replaceRange\(p\.start, p\.end, p\.text, p\.caret\);/);
+  // Stripping the typed /name on line 1 gives the real title (Untitled on an empty note, or the rest of line 1).
+  assert.equal(T.deriveTitle('/recon'.slice(0, 0) + '/recon'.slice(6)), 'Untitled');
+  assert.equal(T.deriveTitle('# Acme /recon'.slice(0, 7) + '# Acme /recon'.slice(13)), 'Acme');
+  assert.equal(T.deriveTitle('/recon\n# Real Title'.slice(0, 0) + '/recon\n# Real Title'.slice(6)), 'Real Title');
+  // The Templates dialog also disables Insert in Read layout while keeping Save this note as a template.
+  const dlg = slice(app, 'async function templatesDialog() {', '// ---------------------------------------------------------- find/replace');
+  assert.match(dlg, /const canInsert = canSave && paneLayout\(\)\.view !== 'preview';/);
+});
+
+test('the plain-backup warning under a master passphrase mentions templates alongside notes', () => {
+  const exp = slice(app, 'async function exportBackup() {', 'async function exportEncryptedBackup() {');
+  assert.match(exp, /if \(masterOn\(\)\)/);
+  assert.match(exp, /can read your notes and templates/);
 });
 
 test('the slash menu lists them after the built-in ones, marked "yours", and a built-in name wins', () => {
@@ -304,6 +424,7 @@ test('the slash menu lists them after the built-in ones, marked "yours", and a b
   assert.match(sl, /c\.mine \? h\('span', \{ class: 'yours' \}, 'yours'\) : null/);
   const acc = slice(app, 'function acceptSlash(i) {', '// ------------------------------------------------------------- templates');
   assert.match(acc, /if \(cmd\.mine === true\) \{/);
+  assert.match(acc, /insertTemplate\(cmd\.name, from, to, \{ fromSlash: true \}\);/);
   assert.match(app, /const SLASH_NAMES = Object\.freeze\(T\.SLASH\.map\(\(c\) => c\.name\)\);/);
   // No built-in quick insert has a name a template could not also have typed: the wider pattern changes nothing for them.
   for (const name of RESERVED) assert.match(name, /^[a-z0-9]{1,12}$/, name);

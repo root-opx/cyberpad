@@ -18,8 +18,9 @@
 
   // Lower-case letters, digits and hyphens, starting with a letter: 2 to 20 characters.
   const NAME_RE = /^[a-z][a-z0-9-]{1,19}$/;
-  // A description is one line: no control characters (C0, C1) and no line or paragraph separator.
-  const BAD_DESC_RE = /[\p{Cc}\u2028\u2029]/u;
+  // A description is one line of plain text: no control characters (C0, C1), no invisible or direction-override
+  // format characters (\p{Cf}), no lone surrogates (\p{Cs}), and no line or paragraph separator.
+  const BAD_DESC_RE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
 
   const PLACEHOLDERS = Object.freeze(['date', 'time', 'utc', 'title', 'cursor']);
 
@@ -71,14 +72,15 @@
   /**
    * Why a template typed in the dialog cannot be saved, as a sentence for the user, or null when it can.
    * `reserved`: the names of the built-in quick inserts. `taken`: the names of the other templates.
-   * `full`: true when this would be one more template and there are 30 already.
+   * `keep`: the template's current name when editing it, so a template whose name later became a built-in can still
+   * be edited without forcing a rename. `full`: true when this would be one more template and there are 30 already.
    */
-  function problem(candidate, { reserved = [], taken = [], full = false } = {}) {
+  function problem(candidate, { reserved = [], taken = [], keep = null, full = false } = {}) {
     if (!isObj(candidate)) return 'That is not a template.';
     const { name, desc, text } = candidate;
     if (typeof name !== 'string' || name.length < LIMITS.nameMin || name.length > LIMITS.nameMax) return `The name needs ${LIMITS.nameMin} to ${LIMITS.nameMax} characters.`;
     if (!NAME_RE.test(name)) return 'The name can hold lower-case letters, digits and hyphens, and starts with a letter.';
-    if (has(reserved, name)) return `/${name} is a built-in quick insert. Choose another name.`;
+    if (has(reserved, name) && name !== keep) return `/${name} is a built-in quick insert. Choose another name.`;
     if (has(taken, name)) return `You already have a template named ${name}.`;
     if (typeof desc !== 'string' || desc.length > LIMITS.desc) return `The description can be up to ${LIMITS.desc} characters.`;
     if (BAD_DESC_RE.test(desc)) return 'The description is one line of plain text.';
@@ -117,10 +119,21 @@
   /** True when the text asks for that placeholder, so the caller can leave a value it does not need unread. */
   const uses = (text, token) => typeof text === 'string' && PLACEHOLDERS.includes(token) && text.includes(`{{${token}}}`);
 
+  /** The first `max` Unicode code points of `s`, so a surrogate pair (such as an emoji) is never split in half. */
+  function cutCodePoints(s, max) {
+    let i = 0;
+    let n = 0;
+    while (i < s.length && n < max) {
+      i += s.codePointAt(i) > 0xffff ? 2 : 1;
+      n++;
+    }
+    return s.slice(0, i);
+  }
+
   /**
    * The text to insert and where the cursor lands in it. One pass from left to right: `{{date}}`, `{{time}}`,
    * `{{utc}}` and `{{title}}` are replaced by the strings in `values` (anything that is not a string counts as
-   * empty; the title is cut at 200 characters), `{{cursor}}` is taken out and the first one is where the cursor
+   * empty; the title is cut at 200 code points), `{{cursor}}` is taken out and the first one is where the cursor
    * goes (the end of the text when there is none). Anything else in double braces is left as written, and what a
    * placeholder was replaced with is never looked at again.
    */
@@ -128,7 +141,7 @@
     if (typeof text !== 'string') return { text: '', caret: 0 };
     const v = isObj(values) ? values : {};
     const str = (k) => (hasOwn(v, k) && typeof v[k] === 'string' ? v[k] : '');
-    const fill = { date: str('date'), time: str('time'), utc: str('utc'), title: str('title').slice(0, LIMITS.title) };
+    const fill = { date: str('date'), time: str('time'), utc: str('utc'), title: cutCodePoints(str('title'), LIMITS.title) };
     let out = '';
     let caret = -1;
     let i = 0;
@@ -147,5 +160,26 @@
     return { text: out, caret: caret < 0 ? out.length : caret };
   }
 
-  return { LIMITS, PLACEHOLDERS, validName, validDesc, validText, validateTemplate, validateTemplates, problem, merge, find, isBlock, uses, expand };
+  /**
+   * Where an expansion `{ text, caret, block }` lands in `body` when replacing `[start, end]`, and the exact length
+   * the note would have afterwards. A block expansion starts on a line of its own (spaces or tabs before `start` on
+   * the same line are absorbed; if text remains on that line, a leading newline is added).
+   */
+  function place(body, ex, start, end) {
+    const v = typeof body === 'string' ? body : '';
+    let from = Math.max(0, Math.min(v.length, Number.isInteger(start) ? start : 0));
+    const to = Math.max(from, Math.min(v.length, Number.isInteger(end) ? end : from));
+    let text = ex && typeof ex.text === 'string' ? ex.text : '';
+    let caret = ex && Number.isInteger(ex.caret) ? ex.caret : text.length;
+    if (ex && ex.block && from > 0 && v[from - 1] !== '\n') {
+      while (from > 0 && (v[from - 1] === ' ' || v[from - 1] === '\t')) from--;
+      if (from > 0 && v[from - 1] !== '\n') {
+        text = `\n${text}`;
+        caret += 1;
+      }
+    }
+    return { start: from, end: to, text, caret: from + caret, length: v.length - (to - from) + text.length };
+  }
+
+  return { LIMITS, PLACEHOLDERS, validName, validDesc, validText, validateTemplate, validateTemplates, problem, merge, find, isBlock, uses, expand, place };
 });
