@@ -147,7 +147,8 @@ Then open http://localhost:8787.
 - **Browser version:** the file picker and the drop zone import the same types except `.cpnote`, up to 2 MB each, and a backup `.json` as before; a `.json` file that is not a CyberPad backup becomes a JSON note. **Export note as file** (palette, File section, for script notes) downloads the note with its language's extension.
 
 **Organising**
-- `[[Note title]]` links notes together. Clicking a missing link creates the note, and each note lists its backlinks.
+- `[[Note title]]` links notes together. Clicking a missing link creates the note, and each note lists its backlinks. Typing `[[` in a Markdown note opens an autocomplete popup with matching note titles and folder paths (`↑`/`↓`, `Enter`/`Tab` or click inserts `[[Title]]` as one undo step; `Esc` closes). Locked encrypted notes are never listed, and the popup does not open inside code or math.
+- **Back and forward note history:** `Alt+←` and `Alt+→` (also **Go back to previous note** and **Go forward to next note** in the palette under View) step back and forward through notes visited in the current session, skipping deleted or binned notes. History is session-only, never saved to storage, and cleared on any lock.
 - `#tags` show up in the sidebar for filtering. A new note inherits the active tag filter.
 - Pinned notes, full-text search with highlighted snippets, and a daily log (`Alt+T`). The note list shows at most 500 rows; when notes are left out, a last row says how many, and search finds them.
 - Version history: the app keeps a snapshot at most once a minute while you type, up to 20 per note, and you can restore any of them.
@@ -304,6 +305,7 @@ Encrypting notes one by one leaves the rest in plain text: the other notes, ever
 | `Alt+Z` | Zen mode |
 | `Alt+O` | Open a note beside the editor (reference pane) |
 | `F6` | Move between the editor and the reference pane |
+| `Alt+←` / `Alt+→` | Go back / forward in note history |
 | `Alt+L` | Lock encrypted notes, or all of CyberPad when a master passphrase is set |
 | `Delete` | Delete the focused note in the list |
 | `Ctrl+Z` in the note list | Undo the last delete |
@@ -675,6 +677,7 @@ js/core/            pure logic, also loaded by Node tests
   markdown.js       Markdown to syntax tree, URL allow-list
   mathtex.js        bounded LaTeX math reader (text to plain formula tree)
   texttools.js      stats, tags, links, transforms, slash commands, fuzzy match, palette sections, selection formatting
+  nav.js            [[wiki-link]] autocomplete trigger/ranking/replacement and bounded session-only Back/Forward note history
   vault.js          PBKDF2 + AES-GCM via Web Crypto
   images.js         images in notes: signatures, PNG and JPEG header readers, limits, entry validation, references, accounting, the blob address registry
   store.js          data model, validation, backup and import checks, the file-type table, the vault envelope

@@ -12,6 +12,7 @@
   const templates = window.NP.templates;
   const themeCore = window.NP.theme;
   const folders = window.NP.folders;
+  const nav = window.NP.nav;
   const { PlatformError } = window.NP.platformFactory;
   const platform = window.NP.platformFactory.createPlatform(window);
   const $ = (id) => document.getElementById(id);
@@ -27,7 +28,7 @@
     findRegex: $('find-regex'), findCount: $('find-count'),
     stSave: $('st-save'), stSaveText: $('st-save-text'), stPos: $('st-pos'), stWords: $('st-words'), stLang: $('st-lang'), stSel: $('st-sel'),
     stLock: $('st-lock'), stTimer: $('st-timer'), stClock: $('st-clock'),
-    slash: $('slash'), seltools: $('seltools'), statusbar: $('statusbar'), palette: $('palette'), paletteInput: $('palette-input'), paletteList: $('palette-list'),
+    slash: $('slash'), wikiMenu: $('wiki-menu'), seltools: $('seltools'), statusbar: $('statusbar'), palette: $('palette'), paletteInput: $('palette-input'), paletteList: $('palette-list'),
     paletteSections: $('palette-sections'), paletteStatus: $('palette-status'), paletteFoot: $('palette-foot'),
     modal: $('modal'), toasts: $('toasts'), boot: $('boot'), bootLog: $('boot-log'), dropzone: $('dropzone'),
     fileInput: $('file-input'), hashFileInput: $('hash-file-input'), wordmark: document.querySelector('.wordmark-text'),
@@ -129,8 +130,12 @@
     tabEscape: false,
     find: { case: false, regex: false, matches: [], idx: -1, capped: false },
     slash: { open: false, items: [], idx: 0, start: 0, query: '' },
+    wiki: { open: false, items: [], idx: 0, trigger: null },
     pal: { items: [], idx: 0 },
   };
+
+  // Session-only Back/Forward note history (never persisted; cleared on lock and wipe).
+  const navHistory = nav.createHistory(100);
 
   // The master passphrase (the whole stored state as one encrypted envelope). `keyInfo` is the one place the master
   // key lives: a non-extractable CryptoKey with its salt and iterations, null while no master passphrase is set and
@@ -491,6 +496,7 @@
     const empty = S.notes.length === 0;
     if (!S.notes.length) S.notes.push(store.createNote(welcomeText()));
     if (!active()) S.activeId = sortedNotes()[0].id;
+    if (S.activeId) navHistory.push(S.activeId);
     if (!loaded.storageOk) setTimeout(() => toast('This browser is blocking storage, so notes will be lost when you close the tab.', 'error'), 0);
 
     /** Sets unreadable copies aside and says so. Resolves { firstRun, resave }: what the first save has to do. */
@@ -591,6 +597,8 @@
     lockGen += 1;
     if (finishCurrentDialog && (dialogSensitive || (n && n.cipher && S.keys.has(n.id)))) finishCurrentDialog(null);
     if (els.palette.open) closePalette();
+    closeWiki();
+    navHistory.clear();
     S.keys.clear();
     S.plain.clear();
     S.imgPlain.clear(); // the decrypted images go with the text they belong to
@@ -1155,6 +1163,8 @@
       if (els.palette.open) { S.paletteSel = null; els.palette.close(); }
       closeSlash();
       hideSeltools();
+      closeWiki();
+      navHistory.clear();
       if (clip.pending) await clearClipboardNow();
       // A change of the master passphrase that is under way finishes first: its saves decide which key is in use.
       // If it did not go through, the user is told after the unlock (the dialog that would say so is closed).
@@ -1290,6 +1300,11 @@
     S.find.idx = -1;
     S.slash.items = [];
     S.slash.open = false;
+    S.wiki.items = [];
+    S.wiki.open = false;
+    S.wiki.idx = 0;
+    S.wiki.trigger = null;
+    navHistory.clear();
     S.pal.items = [];
     S.paletteSel = null;
     S.lastStateChars = 0;
@@ -1312,11 +1327,12 @@
     clearRows();
     hideSeltools();
     for (const el of [els.preview, els.refBody, els.backlinks, els.noteList, els.tagList, els.toasts, els.modal, els.paletteList,
-      els.paletteSections, els.slash, els.bootLog]) el.replaceChildren();
+      els.paletteSections, els.slash, els.wikiMenu, els.bootLog]) el.replaceChildren();
     for (const el of [els.search, els.findInput, els.replaceInput, els.paletteInput, els.unlockPass]) el.value = '';
     for (const el of [els.findCount, els.secretAlertText, els.filterLabel, els.stPos, els.stWords, els.stSel, els.stLang,
       els.stLock, els.unlockError, els.paletteStatus, els.refTitle]) el.textContent = '';
     els.slash.hidden = true;
+    els.wikiMenu.hidden = true;
     els.secretAlert.hidden = true;
     els.filterRow.hidden = true;
     els.findbar.hidden = true;
@@ -1452,6 +1468,8 @@
     saidImagesDropped(opened.state.imagesDropped);
     if (!S.notes.length) S.notes.push(store.createNote(''));
     if (!active()) S.activeId = sortedNotes()[0].id;
+    navHistory.clear();
+    if (S.activeId) navHistory.push(S.activeId);
     M.keyInfo = opened.keyInfo;
     M.ever = true;
     M.blob = null;
@@ -4686,11 +4704,34 @@
 
   // ---------------------------------------------------------- note actions
 
-  function openNote(id, { focus = true } = {}) {
+  const noteExists = (id) => Boolean(noteById(id));
+
+  function goBack() {
+    if (appLocked()) return false;
+    const id = navHistory.back(noteExists);
+    if (!id) return false;
+    openNote(id, { recordHistory: false });
+    return true;
+  }
+
+  function goForward() {
+    if (appLocked()) return false;
+    const id = navHistory.forward(noteExists);
+    if (!id) return false;
+    openNote(id, { recordHistory: false });
+    return true;
+  }
+
+  function openNote(id, { focus = true, recordHistory = true } = {}) {
     if (!noteById(id)) return;
     closeSlash();
+    closeWiki();
     hideSeltools();
     arrowMemo = null;
+    if (recordHistory !== false) {
+      if (S.activeId && noteById(S.activeId) && navHistory.current() !== S.activeId) navHistory.push(S.activeId);
+      navHistory.push(id);
+    }
     S.activeId = id;
     expandFolder(noteById(id).folder); // opening a note shows the folder it is in
     schedulePersist();
@@ -4827,6 +4868,7 @@
     if (blank && isUnusedBlank(blank)) {
       S.notes = S.notes.filter((n) => n.id !== blank.id);
       S.meta.delete(blank.id);
+      navHistory.remove(blank.id);
     }
     S.notes.splice(Math.min(p.index, S.notes.length), 0, note); // an encrypted note has no key in S.keys, so it returns locked
     S.query = '';
@@ -4887,6 +4929,7 @@
     S.sealTimers.delete(note.id);
     const index = S.notes.findIndex((n) => n.id === note.id);
     S.notes = S.notes.filter((n) => n.id !== note.id);
+    navHistory.remove(note.id);
     S.keys.delete(note.id);
     S.plain.delete(note.id);
     S.imgPlain.delete(note.id);
@@ -5000,6 +5043,7 @@
     if (blank) {
       S.notes = [];
       S.meta.delete(blank.id);
+      navHistory.remove(blank.id);
     }
     if (noteById(note.id)) note.id = store.newId(); // a note with this id came in meanwhile (an import)
     const said = [];
@@ -5320,6 +5364,7 @@
     scheduleListRefresh();
     scheduleSecretScan();
     updateSlash();
+    updateWiki();
     if (!els.findbar.hidden) scheduleFind();
   }
 
@@ -5346,6 +5391,19 @@
       }
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptSlash(sl.idx); return; }
       if (e.key === 'Escape') { e.preventDefault(); closeSlash(); return; }
+    }
+
+    const wk = S.wiki;
+    if (wk.open) {
+      const n = wk.items.length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        wk.idx = (wk.idx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+        renderWiki();
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); acceptWiki(wk.idx); return; }
+      if (e.key === 'Escape') { e.preventDefault(); closeWiki(); return; }
     }
 
     if (S.settings.sound && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat
@@ -5798,6 +5856,83 @@
     });
   }
 
+  // ------------------------------------------------ wiki-link autocomplete
+
+  function updateWiki() {
+    if (appLocked() || S.slash.open) { closeWiki(); return; }
+    const note = active();
+    if (!isEditable(note) || isScript(note) || paneLayout().view === 'preview') { closeWiki(); return; }
+    const ed = els.editor;
+    const s = ed.selectionStart;
+    if (ed.hidden || s !== ed.selectionEnd || document.activeElement !== ed) { closeWiki(); return; }
+    const trigger = nav.wikiTrigger(ed.value, s, S.settings.math);
+    if (!trigger) { closeWiki(); return; }
+    // Locked encrypted notes are passed as bare { locked: true } markers; their titles are never read or listed.
+    const entries = sortedNotes().map((n) => (isLocked(n)
+      ? { id: n.id, locked: true }
+      : { id: n.id, title: titleOf(n), folder: n.folder || '', locked: false }));
+    const items = nav.rankWikiCandidates(entries, trigger.query, note.id, 8);
+    if (!items.length) { closeWiki(); return; }
+    const wk = S.wiki;
+    if (!wk.open || !wk.trigger || wk.trigger.query !== trigger.query) wk.idx = 0;
+    else if (wk.idx >= items.length) wk.idx = 0;
+    Object.assign(wk, { open: true, items, trigger });
+    renderWiki();
+  }
+
+  function renderWiki() {
+    if (appLocked() || !S.wiki.open || !S.wiki.items.length) { closeWiki(); return; }
+    const wk = S.wiki;
+    els.wikiMenu.replaceChildren(...wk.items.map((c, i) => h('div', {
+      class: 'slash-item', role: 'option', 'data-idx': i, 'aria-selected': String(i === wk.idx), id: `wiki-opt-${i}`,
+    }, h('span', { class: 'name' }, c.title), c.folder ? h('span', { class: 'folder' }, c.folder) : null)));
+    closeSlash();
+    hideSeltools();
+    els.wikiMenu.hidden = false;
+    els.editor.setAttribute('aria-activedescendant', `wiki-opt-${wk.idx}`);
+    const c = caret.coords(els.editor, wk.trigger.start);
+    const r = els.editor.getBoundingClientRect();
+    const box = els.wikiMenu.getBoundingClientRect();
+    let top = r.top + c.top + c.height + 4;
+    if (top + box.height > window.innerHeight - 8) top = Math.max(8, r.top + c.top - box.height - 4);
+    const left = Math.min(Math.max(8, r.left + c.left), window.innerWidth - box.width - 8);
+    els.wikiMenu.style.top = `${top}px`;
+    els.wikiMenu.style.left = `${left}px`;
+    const sel = els.wikiMenu.querySelector('[aria-selected="true"]');
+    if (sel) sel.scrollIntoView({ block: 'nearest' });
+  }
+
+  function closeWiki() {
+    const was = S.wiki.open;
+    S.wiki.open = false;
+    S.wiki.items = [];
+    S.wiki.idx = 0;
+    S.wiki.trigger = null;
+    els.wikiMenu.hidden = true;
+    els.wikiMenu.replaceChildren();
+    if (was) els.editor.removeAttribute('aria-activedescendant');
+  }
+
+  function acceptWiki(i) {
+    if (appLocked()) { closeWiki(); return; }
+    const wk = S.wiki;
+    const item = wk.items[i];
+    const trigger = wk.trigger;
+    closeWiki();
+    if (!item || !trigger) return;
+    const note = active();
+    if (!isEditable(note) || isScript(note)) return;
+    const rep = nav.wikiReplacement(trigger, item.title);
+    if (!rep) return;
+    const v = els.editor.value;
+    if (v.length - (rep.end - rep.start) + rep.text.length > store.LIMITS.body) {
+      toast('The result would be too long for one note.', 'error');
+      return;
+    }
+    replaceRange(rep.start, rep.end, rep.text, rep.caret);
+    closeWiki();
+  }
+
   // ------------------------------------------------------------ slash menu
 
   function updateSlash() {
@@ -5830,6 +5965,7 @@
     els.slash.replaceChildren(...sl.items.map((c, i) => h('div', {
       class: 'slash-item', role: 'option', 'data-idx': i, 'aria-selected': String(i === sl.idx), id: `slash-${c.name}`,
     }, h('span', { class: 'name' }, `/${c.name}`), h('span', { class: 'desc' }, c.desc), c.mine ? h('span', { class: 'yours' }, 'yours') : null)));
+    closeWiki();
     hideSeltools();
     els.slash.hidden = false;
     els.editor.setAttribute('aria-activedescendant', `slash-${sl.items[sl.idx].name}`);
@@ -6263,6 +6399,8 @@
       C('View', refOpen() ? 'Open another note beside…' : 'Open a note beside…', () => openRefPicker(), 'Alt O', S.notes.length > 1),
       C('View', 'Swap the editor and the reference note', () => swapRef(), null, refOpen() && ref.id !== S.activeId),
       C('View', 'Close the reference note', () => closeRef({ focus: true }), null, refOpen()),
+      C('View', 'Go back to previous note', () => goBack(), 'Alt ←', navHistory.canBack(noteExists)),
+      C('View', 'Go forward to next note', () => goForward(), 'Alt →', navHistory.canForward(noteExists)),
       C('View', 'Show or hide note list', toggleSidebar, 'Ctrl B'),
       C('View', 'Zen mode', toggleZen, 'Alt Z'),
       ...store.THEMES.filter((t) => t !== S.settings.theme).map((t) => C('Theme', `Theme: ${THEME_NAMES[t]}`, () => setTheme(t))),
@@ -6410,6 +6548,7 @@
   /** `pick` ({ placeholder, run(id) }) turns the palette into a note chooser for one use: it lists notes only. */
   function openPalette(prefill = '', pick = null) {
     closeSlash();
+    closeWiki();
     hideSeltools();
     if (els.modal.open) return;
     if (!els.palette.open) {
@@ -8324,6 +8463,7 @@
     if (!store.VIEWS.includes(view)) return; // allow-list: the value comes from the UI
     if (refOpen()) { toast(VIEW_LOCKED_TIP); return; } // the reference pane is in the preview's place
     S.settings.view = view;
+    if (view === 'preview') { closeSlash(); closeWiki(); }
     saveSettings();
     renderPreview();
   }
@@ -8556,6 +8696,7 @@
     // Locked or locking: nothing opens, and whatever asked gets the answer of a cancelled dialog.
     if (appLocked()) return Promise.resolve(null);
     return new Promise((resolve) => {
+      closeWiki();
       hideSeltools();
       if (els.palette.open) { S.paletteSel = null; els.palette.close(); }
       if (finishCurrentDialog) finishCurrentDialog(null); // cancel a dialog that is still open
@@ -8705,7 +8846,8 @@
       ['Alt P', 'Pin or unpin note'], ['Ctrl S', 'Save now'], ['Ctrl E', 'Switch Write / Split / Read'], ['Ctrl B', 'Show or hide note list'],
       ['Ctrl F', 'Find'], ['Ctrl H', 'Find and replace'], ['F3 / Shift F3', 'Next / previous match'], ['Alt Z', 'Zen mode'],
       ['Alt O', 'Open a note beside the editor (reference note)'], ['F6', 'Move between the editor and the reference note'],
-      ['Alt L', 'Lock encrypted notes (all of CyberPad when a master passphrase is set)'], ['Alt I', 'Extract IOCs from the note or selection'], ['/', 'Quick inserts (at the start of a word)'], ['Tab after "="', 'Work out the sum on that line'],
+      ['Alt ← / Alt →', 'Go back / forward in note history'],
+      ['Alt L', 'Lock encrypted notes (all of CyberPad when a master passphrase is set)'], ['Alt I', 'Extract IOCs from the note or selection'], ['/', 'Quick inserts (at the start of a word)'], ['[[', 'Link to another note (autocomplete)'], ['Tab after "="', 'Work out the sum on that line'],
       ['Ctrl Enter', 'Make a task, or tick it'], ['Tab / Shift Tab', 'Indent / outdent'], ['Esc, then Tab', 'Move focus out of the editor'],
       ['Ctrl /', 'Comment or uncomment lines (script notes)'], ['Ctrl Shift D', 'Duplicate the line or selected lines'],
       ['Alt ↑ / Alt ↓', 'Move the line or selected lines'], ['Ctrl G', 'Go to line (next match while the find bar is open)'],
@@ -10040,6 +10182,12 @@
       if (focusSeltools()) e.preventDefault();
       return;
     }
+    if (e.altKey && !mod && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      if (e.key === 'ArrowLeft') goBack();
+      else goForward();
+      return;
+    }
     if (e.altKey && !mod && !e.shiftKey) {
       const actions = { KeyN: newNote, KeyT: openDaily, KeyP: togglePin, KeyZ: toggleZen, KeyI: showIocs };
       const fn = actions[e.code];
@@ -10057,8 +10205,11 @@
     wireRuler();
     wireDivider();
     ['keyup', 'mouseup', 'select', 'focus'].forEach((t) => ed.addEventListener(t, scheduleStatus));
-    ed.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ed) closeSlash(); }, 120));
-    ed.addEventListener('mousedown', () => { arrowMemo = null; closeSlash(); });
+    ed.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== ed) { closeSlash(); closeWiki(); } }, 120));
+    ed.addEventListener('mousedown', () => { arrowMemo = null; closeSlash(); closeWiki(); });
+    ed.addEventListener('keyup', (e) => {
+      if (S.wiki.open && ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) updateWiki();
+    });
     ed.addEventListener('input', onGutterInput);
     ed.addEventListener('beforeinput', onHlBeforeInput);
     ed.addEventListener('input', onHlInput); // after onGutterInput: the layer reuses the gutter's line count
@@ -10071,6 +10222,7 @@
       onHlScroll();
       if (performance.now() > selQuietUntil) hideSeltools();
       if (S.slash.open) renderSlash();
+      if (S.wiki.open) renderWiki();
       if (S.settings.view !== 'split') return;
       const max = ed.scrollHeight - ed.clientHeight;
       const pmax = els.previewPane.scrollHeight - els.previewPane.clientHeight;
@@ -10082,6 +10234,13 @@
       if (!item) return;
       e.preventDefault();
       acceptSlash(Number(item.dataset.idx));
+    });
+
+    els.wikiMenu.addEventListener('mousedown', (e) => {
+      const item = e.target.closest('.slash-item');
+      if (!item) return;
+      e.preventDefault();
+      acceptWiki(Number(item.dataset.idx));
     });
 
     els.preview.addEventListener('click', (e) => {
