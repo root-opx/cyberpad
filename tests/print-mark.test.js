@@ -17,3 +17,14 @@ test('a highlight prints as a highlight: fixed paper colours, kept when backgrou
   // On screen the rule is unchanged.
   assert.ok(css.includes('.preview mark { background: color-mix(in srgb, var(--warn) 30%, transparent); color: var(--ink); }'));
 });
+
+test('the print @page rule suppresses the browser URL footer while keeping margins and page numbers', () => {
+  const print = css.slice(css.indexOf('@media print {'), css.indexOf('/* ---------- CTF dialogs ---------- */'));
+  assert.match(print, /color-scheme:\s*light;/, 'dark screen themes do not paint dark @page margins');
+  const pageStart = print.indexOf('@page {');
+  assert.ok(pageStart !== -1, '@page rule present');
+  const pageBlock = print.slice(pageStart, print.indexOf('\n  }\n', pageStart) + 5);
+  assert.match(pageBlock, /margin:\s*18mm;/);
+  assert.match(pageBlock, /@bottom-left\s*\{\s*content:\s*"";\s*\}/);
+  assert.match(pageBlock, /@bottom-right\s*\{[^}]*counter\(page\)[^}]*counter\(pages\)/);
+});

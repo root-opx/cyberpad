@@ -1960,9 +1960,21 @@ button.sev:hover { box-shadow: 0 0 0 1px currentColor; }
   [data-theme] {
     --void: #fff; --panel: #f4f4f4; --raise: #ececec; --line: #b5b5b5; --ink: #111;
     --dim: #555; --hot: #a3004f; --cool: #00605c; --warn: #7a5600;
+    color-scheme: light;
   }
 
-  @page { margin: 18mm; }
+  /* Defining a bottom margin box replaces Chromium/WebView2's default bottom footer so the app's
+     virtual URL (https://cyberpad.example/index.html) never prints, while keeping page numbers. */
+  @page {
+    margin: 18mm;
+    @bottom-left { content: ""; }
+    @bottom-right {
+      content: counter(page) " / " counter(pages);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-size: 8.5pt;
+      color: #555;
+    }
+  }
 
   *, *::before, *::after { text-shadow: none !important; }
 
