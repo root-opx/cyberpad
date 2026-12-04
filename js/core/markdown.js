@@ -34,7 +34,6 @@
     fnCont: /^(?:\t| {2})/,
     ul: /^(\s*)([-*+])\s+(\[([ xX])\](?:\s+|$))?(.*)$/,
     ol: /^(\s*)(\d{1,9})[.)]\s+(\[([ xX])\](?:\s+|$))?(.*)$/,
-    tableSep: /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/,
   };
 
   const WS = /\s/;
@@ -465,8 +464,48 @@
     return s.split(/(?<!\\)\|/).slice(0, MAX_TABLE_COLUMNS).map((c) => c.trim().replace(/\\\|/g, '|'));
   }
 
+  /**
+   * True when `line` is a valid Markdown table alignment separator row.
+   * Written as an O(n) character scan (no backtracking regex quantifiers).
+   */
+  function isTableSep(line) {
+    const n = line.length;
+    let s = 0;
+    let e = n;
+    while (s < e && WS.test(line[s])) s++;
+    while (e > s && WS.test(line[e - 1])) e--;
+    if (s >= e) return false;
+
+    let dashes = 0;
+    for (let i = s; i < e; i++) {
+      const ch = line[i];
+      if (ch === '-') dashes++;
+      else if (ch !== '|' && ch !== ':' && ch !== ' ' && ch !== '\t' && ch !== '\r') return false;
+    }
+    if (dashes < 2) return false;
+
+    if (line[s] === '|') s++;
+    if (e > s && line[e - 1] === '|') e--;
+    if (s >= e) return false;
+
+    let i = s;
+    for (;;) {
+      while (i < e && WS.test(line[i])) i++;
+      if (i < e && line[i] === ':') i++;
+      let d = 0;
+      while (i < e && line[i] === '-') { d++; i++; }
+      if (d < 2) return false;
+      if (i < e && line[i] === ':') i++;
+      while (i < e && WS.test(line[i])) i++;
+      if (i === e) return true;
+      if (line[i] !== '|') return false;
+      i++;
+      if (i === e) return false;
+    }
+  }
+
   function isTableStart(lines, i) {
-    return lines[i].includes('|') && i + 1 < lines.length && lines[i + 1].includes('-') && RE.tableSep.test(lines[i + 1]);
+    return lines[i].includes('|') && i + 1 < lines.length && lines[i + 1].includes('-') && isTableSep(lines[i + 1]);
   }
 
   function startsBlock(lines, i, state) {

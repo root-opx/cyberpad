@@ -14,10 +14,8 @@
     maxCols: 50,
     maxRows: 2000,
     maxInput: 500000,
+    maxOutput: 1000000,
   });
-
-  const SEP_CELL_RE = /^:?-{2,}:?$/;
-  const SEP_LINE_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
   const isSpace = (c) => c === ' ' || c === '\t' || c === '\r';
 
@@ -79,6 +77,7 @@
         while (i < n && line[i] === '`') i++;
         const len = i - start;
         const list = byLen.get(len);
+        if (!list) continue;
         let p = ptr.get(len) || 0;
         while (p < list.length && runs[list[p]].start <= start) p++;
         ptr.set(len, p);
@@ -128,16 +127,45 @@
     return cells;
   }
 
-  /** True when `line` is a valid Markdown table alignment separator row (matching markdown.js). */
+  /**
+   * True when `line` is a valid Markdown table alignment separator row (matching markdown.js).
+   * Strictly O(n) character scan with zero backtracking regular expressions.
+   */
   function isSeparatorLine(line) {
-    if (typeof line !== 'string' || !line.includes('-')) return false;
-    if (!SEP_LINE_RE.test(line)) return false;
-    const cells = splitRowCells(line);
-    if (!cells.length) return false;
-    for (let i = 0; i < cells.length; i++) {
-      if (!SEP_CELL_RE.test(cells[i])) return false;
+    if (typeof line !== 'string') return false;
+    const n = line.length;
+    let s = 0;
+    let e = n;
+    while (s < e && isSpace(line[s])) s++;
+    while (e > s && isSpace(line[e - 1])) e--;
+    if (s >= e) return false;
+
+    let dashes = 0;
+    for (let i = s; i < e; i++) {
+      const ch = line[i];
+      if (ch === '-') dashes++;
+      else if (ch !== '|' && ch !== ':' && ch !== ' ' && ch !== '\t' && ch !== '\r') return false;
     }
-    return true;
+    if (dashes < 2) return false;
+
+    if (line[s] === '|') s++;
+    if (e > s && line[e - 1] === '|') e--;
+    if (s >= e) return false;
+
+    let i = s;
+    for (;;) {
+      while (i < e && isSpace(line[i])) i++;
+      if (i < e && line[i] === ':') i++;
+      let d = 0;
+      while (i < e && line[i] === '-') { d++; i++; }
+      if (d < 2) return false;
+      if (i < e && line[i] === ':') i++;
+      while (i < e && isSpace(line[i])) i++;
+      if (i === e) return true;
+      if (line[i] !== '|') return false;
+      i++;
+      if (i === e) return false;
+    }
   }
 
   /**
@@ -179,7 +207,11 @@
     if (ch !== '`' && ch !== '~') return false;
     let q = p;
     while (q < le && text[q] === ch) q++;
-    return q - p >= 3;
+    if (q - p < 3) return false;
+    if (ch === '`') {
+      for (let k = q; k < le; k++) if (text[k] === '`') return false;
+    }
+    return true;
   }
 
   function lineTextAt(text, ls, le) {
@@ -258,15 +290,17 @@
     }
     above.reverse();
 
-    // 3. Walk forwards across contiguous table-candidate lines, stopping before any fence or blank/non-table line.
+    // 3. Walk forwards independently across contiguous table-candidate lines, stopping before any fence or blank/non-table line.
     const below = [];
+    let belowHitCap = false;
     let nextPos = caretNl === -1 ? text.length + 1 : caretNl + 1;
-    while (nextPos <= text.length && above.length + 1 + below.length < maxScan) {
+    while (nextPos <= text.length) {
       const nl = text.indexOf('\n', nextPos);
       const le = nl === -1 ? text.length : nl;
       if (isFenceLine(text, nextPos, le)) break;
       const t = lineTextAt(text, nextPos, le);
       if (!t.trim() || (!t.includes('|') && !isSeparatorLine(t))) break;
+      if (below.length >= maxScan) { belowHitCap = true; break; }
       below.push({ start: nextPos, end: le, text: t });
       if (nl === -1) break;
       nextPos = nl + 1;
@@ -276,22 +310,28 @@
     const curIdx = above.length;
 
     // 4. Find the header + separator pair for the table containing curIdx.
-    // Matches markdown.js: a table starts at the first line `k` that contains `|` followed by a separator line `k + 1`.
+    // If an earlier table ends before curIdx (e.g. separated by a `---` rule), continue scanning forward.
     let tableStartIdx = -1;
-    for (let k = 0; k <= curIdx && k + 1 < cand.length; k++) {
+    let tableEndIdx = -1;
+    let k = 0;
+    while (k <= curIdx && k + 1 < cand.length) {
       if (cand[k].text.includes('|') && isSeparatorLine(cand[k + 1].text)) {
-        tableStartIdx = k;
-        break;
+        let endIdx = k + 1;
+        while (endIdx + 1 < cand.length && cand[endIdx + 1].text.includes('|')) {
+          endIdx++;
+        }
+        if (curIdx >= k && curIdx <= endIdx) {
+          tableStartIdx = k;
+          tableEndIdx = endIdx;
+          break;
+        }
+        k = endIdx + 1;
+        continue;
       }
+      k++;
     }
     if (tableStartIdx === -1) return null;
-
-    // Body rows after separator continue while non-blank and containing `|` (matching markdown.js).
-    let tableEndIdx = tableStartIdx + 1;
-    while (tableEndIdx + 1 < cand.length && cand[tableEndIdx + 1].text.includes('|')) {
-      tableEndIdx++;
-    }
-    if (curIdx < tableStartIdx || curIdx > tableEndIdx) return null;
+    if (belowHitCap && tableEndIdx === cand.length - 1) return null;
 
     const slice = cand.slice(tableStartIdx, tableEndIdx + 1);
     // Data rows (header + body, excluding separator) must not exceed LIMITS.maxRows.
@@ -307,10 +347,13 @@
 
     const rowIndex = curIdx - tableStartIdx;
     const colIndex = colIndexAt(slice[rowIndex].text, slice[rowIndex].start, caret, maxCols);
+    const start = slice[0].start;
+    const rawEnd = slice[slice.length - 1].end;
+    const end = rawEnd > start && text[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd;
 
     return {
-      start: slice[0].start,
-      end: slice[slice.length - 1].end,
+      start,
+      end,
       lines: slice.map((item) => item.text),
       rowIndex,
       colIndex,
@@ -352,13 +395,14 @@
     const rawBody = [];
     let maxSeen = Math.max(rawHeader.length, rawSep.length);
     for (let i = 2; i < lines.length; i++) {
+      if (!lines[i].trim() || !lines[i].includes('|')) return null;
       const cells = splitRowCells(lines[i]);
       if (cells.length > maxSeen) maxSeen = cells.length;
       rawBody.push(cells);
     }
 
-    const colCount = Math.min(LIMITS.maxCols, maxSeen);
-    if (colCount < 1) return null;
+    if (maxSeen < 1 || maxSeen > LIMITS.maxCols) return null;
+    const colCount = maxSeen;
 
     const norm = (row) => {
       const out = row.slice(0, colCount);
@@ -375,19 +419,33 @@
     return { header, aligns, body, colCount };
   }
 
-  /** Renders a parsed table `{ header, aligns, body }` into formatted lines and padded cell rows. */
-  function renderTableModel(model) {
+  /**
+   * Renders a parsed table `{ header, aligns, body }` into formatted lines and padded cell rows.
+   * Returns `null` before allocating padded strings if the output would exceed `LIMITS.maxOutput`.
+   */
+  function renderTableModel(model, eolLen = 1) {
     const { header, aligns, body } = model;
     const colCount = header.length;
     const widths = [];
+    let sumWidths = 0;
+    let extraSurrogates = 0;
     for (let c = 0; c < colCount; c++) {
-      let w = Math.max(minWidthForAlign(aligns[c]), codePointLength(header[c]));
+      const hdrLen = codePointLength(header[c]);
+      extraSurrogates += header[c].length - hdrLen;
+      let w = Math.max(minWidthForAlign(aligns[c]), hdrLen);
       for (let r = 0; r < body.length; r++) {
-        const len = codePointLength(body[r][c]);
+        const cell = body[r][c];
+        const len = codePointLength(cell);
+        extraSurrogates += cell.length - len;
         if (len > w) w = len;
       }
       widths.push(w);
+      sumWidths += w;
     }
+
+    const totalLines = body.length + 2;
+    const totalOutLen = totalLines * (sumWidths + 3 * colCount + 1) + extraSurrogates + (totalLines - 1) * eolLen;
+    if (totalOutLen > LIMITS.maxOutput) return null;
 
     const padRow = (cells) => {
       const padded = [];
@@ -443,7 +501,9 @@
     while (rawLines.length && !rawLines[rawLines.length - 1].trim()) rawLines.pop();
     const model = parseTableLines(rawLines);
     if (!model) return null;
-    return renderTableModel(model).lines.join(eol);
+    const rendered = renderTableModel(model, eol.length);
+    if (!rendered) return null;
+    return rendered.lines.join(eol);
   }
 
   function detectEol(text, start, end) {
@@ -460,7 +520,9 @@
     const nextPos = mutator(model, found);
     if (!nextPos) return null;
     const eol = detectEol(text, found.start, found.end);
-    const { lines, paddedRows } = renderTableModel(model);
+    const rendered = renderTableModel(model, eol.length);
+    if (!rendered) return null;
+    const { lines, paddedRows } = rendered;
     const outText = lines.join(eol);
     const nextCaret = caretForCell(found.start, lines, paddedRows, eol, nextPos.rowIndex, nextPos.colIndex);
     return { start: found.start, end: found.end, text: outText, caret: nextCaret };
@@ -519,6 +581,7 @@
   function detectDelimiter(raw) {
     const limit = Math.min(raw.length, 8192);
     let inQuotes = false;
+    let fieldStarted = false;
     let tabs = 0;
     let commas = 0;
     for (let i = 0; i < limit; i++) {
@@ -530,13 +593,19 @@
         }
         continue;
       }
-      if (ch === '"') { inQuotes = true; continue; }
-      if (ch === '\n' || ch === '\r') {
-        if (tabs > 0 || commas > 0) break;
+      if (!fieldStarted && ch === '"') {
+        inQuotes = true;
+        fieldStarted = true;
         continue;
       }
-      if (ch === '\t') tabs++;
-      else if (ch === ',') commas++;
+      if (ch === '\n' || ch === '\r') {
+        if (tabs > 0 || commas > 0) break;
+        fieldStarted = false;
+        continue;
+      }
+      if (ch === '\t') { tabs++; fieldStarted = false; continue; }
+      if (ch === ',') { commas++; fieldStarted = false; continue; }
+      fieldStarted = true;
     }
     return tabs > 0 && tabs >= commas ? '\t' : ',';
   }
@@ -550,7 +619,8 @@
     if (raw.length > LIMITS.maxInput) {
       return { ok: false, error: `Input is too large (maximum ${LIMITS.maxInput.toLocaleString('en-US')} characters).` };
     }
-    if (!raw.trim()) return { ok: false, error: 'Nothing to convert.' };
+    const src = raw.charCodeAt(0) === 0xFEFF ? raw.slice(1) : raw;
+    if (!src.trim()) return { ok: false, error: 'Nothing to convert.' };
 
     let delim;
     if (opts && Object.prototype.hasOwnProperty.call(opts, 'delimiter') && opts.delimiter !== undefined) {
@@ -559,7 +629,7 @@
       }
       delim = opts.delimiter;
     } else {
-      delim = detectDelimiter(raw);
+      delim = detectDelimiter(src);
     }
 
     const rows = [];
@@ -568,7 +638,7 @@
     let inQuotes = false;
     let fieldStarted = false;
     let i = 0;
-    const n = raw.length;
+    const n = src.length;
 
     const pushField = () => {
       row.push(field);
@@ -586,10 +656,10 @@
     };
 
     while (i < n) {
-      const ch = raw[i];
+      const ch = src[i];
       if (inQuotes) {
         if (ch === '"') {
-          if (i + 1 < n && raw[i + 1] === '"') {
+          if (i + 1 < n && src[i + 1] === '"') {
             field += '"';
             i += 2;
             continue;
@@ -619,7 +689,7 @@
       if (ch === '\r' || ch === '\n') {
         if (!pushField()) return { ok: false, error: `Too many columns (maximum ${LIMITS.maxCols}).` };
         if (!pushRow()) return { ok: false, error: `Too many rows (maximum ${LIMITS.maxRows.toLocaleString('en-US')}).` };
-        if (ch === '\r' && i + 1 < n && raw[i + 1] === '\n') i += 2;
+        if (ch === '\r' && i + 1 < n && src[i + 1] === '\n') i += 2;
         else i++;
         continue;
       }
@@ -651,9 +721,9 @@
     if (colCount < 1) return { ok: false, error: 'Nothing to convert.' };
 
     const sanitizeCell = (cell) => cell
-      .replace(/\r\n|\r|\n/g, ' ')
+      .replace(/\r\n|\r|\n|\u2028|\u2029/g, ' ')
       .trim()
-      .replace(/\|/g, '\\|');
+      .replace(/(\\*)\|/g, '$1$1\\|');
 
     const norm = (r) => {
       const out = [];
@@ -664,7 +734,9 @@
     const header = norm(rows[0]);
     const body = rows.slice(1).map(norm);
     const aligns = Array.from({ length: colCount }, () => 'none');
-    const text = renderTableModel({ header, aligns, body }).lines.join('\n');
+    const rendered = renderTableModel({ header, aligns, body }, 1);
+    if (!rendered) return { ok: false, error: 'Formatted table exceeds the maximum size.' };
+    const text = rendered.lines.join('\n');
 
     return { ok: true, text, rows: rows.length, cols: colCount };
   }

@@ -3757,7 +3757,15 @@
   function jumpFootnote(container, targetId) {
     if (!container || typeof targetId !== 'string' || !/^fn(?:ref)?-(?:preview|ref)-\d+(?:-\d+)?$/.test(targetId)) return;
     const el = document.getElementById(targetId);
-    if (el && container.contains(el)) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (!el || !container.contains(el)) return;
+    el.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'nearest' });
+    if (targetId.startsWith('fnref-')) {
+      const link = el.querySelector('a');
+      if (link) link.focus({ preventScroll: true });
+    } else {
+      el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
   }
 
   /**
@@ -7015,9 +7023,19 @@
 
   // ----------------------------------------------------------- table tools
 
+  const TABLE_OPS = Object.freeze({
+    formatAt: tables.formatAt,
+    addRowBelow: tables.addRowBelow,
+    deleteRow: tables.deleteRow,
+    addColumnRight: tables.addColumnRight,
+    deleteColumn: tables.deleteColumn,
+  });
+
   function runTableEdit(op) {
     const note = active();
     if (appLocked() || !isEditable(note) || isScript(note) || els.editor.hidden) return;
+    const fn = Object.prototype.hasOwnProperty.call(TABLE_OPS, op) ? TABLE_OPS[op] : null;
+    if (!fn) return;
     if (paneLayout().view === 'preview') {
       toast('Switch to Write or Split layout to edit a table.');
       return;
@@ -7025,17 +7043,21 @@
     const ed = els.editor;
     const value = ed.value;
     const pos = ed.selectionStart;
-    if (!tables.findTableAt(value, pos)) {
-      toast('Place the cursor inside a Markdown table first.');
-      return;
-    }
-    const res = tables[op](value, pos);
+    const res = fn(value, pos);
     if (!res) {
+      if (!tables.findTableAt(value, pos)) {
+        toast('Place the cursor inside a Markdown table first.');
+        return;
+      }
       if (op === 'deleteRow') toast('Cannot delete the header or separator row.');
       else if (op === 'deleteColumn') toast('Cannot delete the last remaining column.');
       else if (op === 'addColumnRight') toast(`Tables can have at most ${tables.LIMITS.maxCols} columns.`);
-      else if (op === 'addRowBelow') toast(`Tables can have at most ${tables.LIMITS.maxRows.toLocaleString()} rows.`);
+      else if (op === 'addRowBelow') toast(`Tables can have at most ${tables.LIMITS.maxRows.toLocaleString('en-US')} rows.`);
       else toast('Could not edit this table.');
+      return;
+    }
+    if (op === 'formatAt' && value.slice(res.start, res.end) === res.text) {
+      toast('Table is already formatted.');
       return;
     }
     const nextLen = value.length - (res.end - res.start) + res.text.length;
@@ -7086,9 +7108,11 @@
     const input = h('textarea', {
       id: 'csv-input',
       class: 'csv-input',
+      autocomplete: 'off',
       placeholder: 'Paste comma-separated (CSV) or tab-separated (TSV) rows…',
       maxlength: String(tables.LIMITS.maxInput),
     });
+    input.spellcheck = false;
     const delimSel = h('select', { id: 'csv-delim' },
       h('option', { value: 'auto' }, 'Auto-detect (CSV or TSV)'),
       h('option', { value: ',' }, 'Comma (CSV)'),
@@ -7101,7 +7125,7 @@
 
     const converted = await showDialog({
       title: 'Insert table from CSV/TSV',
-      className: 'csv-dialog',
+      className: 'wide csv-dialog',
       sensitive: true,
       initialFocus: '#csv-input',
       body: [

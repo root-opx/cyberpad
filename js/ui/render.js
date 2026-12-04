@@ -159,30 +159,35 @@
           h('code', null, b.text));
         return pre;
       }
-      case 'quote': return h('blockquote', null, b.children.map((c) => block(c, ctx)));
+      case 'quote': {
+        const nested = ctx.noTasks ? ctx : { ...ctx, noTasks: true };
+        return h('blockquote', null, b.children.map((c) => block(c, nested)));
+      }
       case 'callout': {
         const kind = typeof b.kind === 'string' && Object.prototype.hasOwnProperty.call(CALLOUT_LABELS, b.kind) ? b.kind : 'note';
         const label = CALLOUT_LABELS[kind];
+        const nested = ctx.noTasks ? ctx : { ...ctx, noTasks: true };
         return h('aside', { class: `callout callout-${kind}` },
           h('p', { class: 'callout-title' }, label),
-          ...(Array.isArray(b.children) ? b.children.map((c) => block(c, ctx)) : []));
+          ...(Array.isArray(b.children) ? b.children.map((c) => block(c, nested)) : []));
       }
       case 'footnotes': {
         if (!Array.isArray(b.items) || !b.items.length) return document.createTextNode('');
         const surf = surfaceOf(ctx);
+        const nested = ctx.noTasks ? ctx : { ...ctx, noTasks: true };
         const lis = [];
         for (const item of b.items) {
           const num = Number.isSafeInteger(item && item.num) && item.num >= 1 ? item.num : 0;
           if (!num) continue;
           const fnId = `fn-${surf}-${num}`;
           const backId = `fnref-${surf}-${num}`;
-          const rendered = Array.isArray(item.children) ? item.children.map((c) => block(c, ctx)) : [];
+          const rendered = Array.isArray(item.children) ? item.children.map((c) => block(c, nested)) : [];
           const backLink = h('a', {
             class: 'fn-back',
             href: `#${backId}`,
             'data-fn-target': backId,
             title: 'Back to text',
-            'aria-label': `Back to footnote ${num}`,
+            'aria-label': `Back to text for footnote ${num}`,
           }, '↩');
           const last = rendered[rendered.length - 1];
           if (last && last.tagName && last.tagName.toLowerCase() === 'p') {
@@ -204,13 +209,20 @@
           if (item.indent) li.style.marginLeft = `${item.indent * 1.25}rem`;
           if (item.task !== null) {
             li.className = item.task ? 'task done' : 'task';
-            const box = h('input', {
-              type: 'checkbox',
-              'data-line': item.line,
-              'aria-label': item.task ? 'Mark as not done' : 'Mark as done',
-              checked: item.task,
-              disabled: ctx.readOnly,
-            });
+            const box = ctx.noTasks
+              ? h('input', {
+                type: 'checkbox',
+                'aria-label': item.task ? 'Done' : 'Not done',
+                checked: item.task,
+                disabled: true,
+              })
+              : h('input', {
+                type: 'checkbox',
+                'data-line': item.line,
+                'aria-label': item.task ? 'Mark as not done' : 'Mark as done',
+                checked: item.task,
+                disabled: ctx.readOnly,
+              });
             li.append(box, h('span', { class: 'task-text' }, inlines(item.children, ctx)));
           } else {
             li.append(...inlines(item.children, ctx));

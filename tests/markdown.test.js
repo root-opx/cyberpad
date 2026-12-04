@@ -741,4 +741,52 @@ test('render.js renders callouts and surface-scoped footnotes safely with zero i
   assert.ok(!collectAttrs(previewFrag).includes('style'));
   assert.ok(!collectAttrs(refFrag).includes('style'));
   assert.doesNotMatch(renderSrc, /\.innerHTML|\.outerHTML|insertAdjacentHTML|setAttribute\('style'/);
+
+  // Footnote back-link has descriptive aria-label.
+  const backLinks = [];
+  walk(previewFrag, (n) => { if (n.attrs && n.attrs.class === 'fn-back') backLinks.push(n); });
+  assert.equal(backLinks.length, 1);
+  assert.equal(backLinks[0].attrs['aria-label'], 'Back to text for footnote 1');
+
+  // Task checkboxes inside footnotes, callouts, and blockquotes are disabled with no data-line,
+  // while top-level list task checkboxes remain interactive with exact data-line.
+  const taskDoc = [
+    '- [ ] top task',
+    '',
+    '> - [ ] quote task',
+    '',
+    '> [!NOTE]',
+    '> - [x] callout task',
+    '',
+    'Ref[^t]',
+    '',
+    '[^t]:',
+    '  - [ ] footnote task',
+  ].join('\n');
+  const taskFrag = renderMarkdown(parse(taskDoc), ctxPreview);
+  const boxes = [];
+  walk(taskFrag, (n) => { if (n.tagName === 'INPUT' && n.attrs.type === 'checkbox') boxes.push(n); });
+  assert.equal(boxes.length, 4);
+  // 0: top-level task -> interactive (has data-line, not disabled)
+  assert.equal(boxes[0].attrs['data-line'], '0');
+  assert.equal(boxes[0].attrs.disabled, undefined);
+  // 1: blockquote, 2: callout, 3: footnote -> disabled, no data-line
+  for (const idx of [1, 2, 3]) {
+    assert.equal(boxes[idx].attrs['data-line'], undefined, `box ${idx} must have no data-line`);
+    assert.equal(boxes[idx].attrs.disabled, '', `box ${idx} must be disabled`);
+  }
+});
+
+test('tables: separator check stays linear time on adversarial ReDoS lines', () => {
+  const inputs = [
+    `| a | b |\n--${' '.repeat(60000)}!\n| 1 | 2 |`,
+    `| a | b |\n${' '.repeat(60000)}--!\n| 1 | 2 |`,
+  ];
+  for (const src of inputs) {
+    const t0 = process.hrtime.bigint();
+    const ast = parse(src);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 200, `tableSep took ${ms} ms`);
+    assert.ok(!ast.some((b) => b.type === 'table'));
+  }
 });

@@ -12,7 +12,7 @@ const applyEdit = (text, ed) => text.slice(0, ed.start) + ed.text + text.slice(e
 
 test('LIMITS are frozen and match the specification', () => {
   assert.equal(Object.isFrozen(tables.LIMITS), true);
-  assert.deepEqual({ ...tables.LIMITS }, { maxCols: 50, maxRows: 2000, maxInput: 500000 });
+  assert.deepEqual({ ...tables.LIMITS }, { maxCols: 50, maxRows: 2000, maxInput: 500000, maxOutput: 1000000 });
 });
 
 // ---- splitRowCells -------------------------------------------------------
@@ -23,6 +23,9 @@ test('splitRowCells: trims outer pipes and cells, keeps code-span and escaped pi
   assert.deepEqual(tables.splitRowCells('| `a|b` | ``c|d`` | e \\| f |'), ['`a|b`', '``c|d``', 'e \\| f']);
   assert.deepEqual(tables.splitRowCells('| trailing\\\\|next |'), ['trailing\\\\', 'next']);
   assert.deepEqual(tables.splitRowCells('| unclosed `tick | next |'), ['unclosed `tick', 'next']);
+  // Escaped multi-backtick runs never crash findPipeOffsets
+  assert.deepEqual(tables.splitRowCells('| \\`` |'), ['\\``']);
+  assert.deepEqual(tables.splitRowCells('| \\``a|b` | c |'), ['\\``a|b`', 'c']);
   assert.deepEqual(tables.splitRowCells('|  |  |'), ['', '']);
   assert.deepEqual(tables.splitRowCells(''), []);
   assert.deepEqual(tables.splitRowCells('   '), []);
@@ -142,6 +145,72 @@ test('findTableAt: respects fence length, CRLF, limits, and invalid inputs', () 
   for (const [t, c] of [[null, 0], [undefined, 0], [123, 0], ['| a |\n| --- |', -1], ['| a |\n| --- |', 999], ['| a |\n| --- |', 1.5]]) {
     assert.equal(tables.findTableAt(t, c), null);
   }
+});
+
+test('findTableAt: regression tests for --- rules, independent scan windows, CRLF trailing \\r, and inline triple-backtick rows', () => {
+  // Table preceded directly by --- rule and two tables separated by ---
+  const sepByRule = [
+    '| A | B |',
+    '| --- | --- |',
+    '| 1 | 2 |',
+    '---',
+    '| C | D |',
+    '| --- | --- |',
+    '| 3 | 4 |',
+  ].join('\n');
+  const second = tables.findTableAt(sepByRule, sepByRule.indexOf('3'));
+  assert.ok(second);
+  assert.deepEqual(second.lines, ['| C | D |', '| --- | --- |', '| 3 | 4 |']);
+  assert.equal(second.rowIndex, 2);
+  assert.equal(second.colIndex, 0);
+  assert.equal(tables.findTableAt(sepByRule, sepByRule.indexOf('\n---\n') + 2), null);
+
+  // Independent above/below scan: 100 non-table pipe lines above a 2000-row table still finds all 2000 rows
+  const noiseAbove = Array.from({ length: 100 }, (_, i) => `noise ${i} | x`);
+  const exactTable = ['| H1 | H2 |', '| --- | --- |', ...Array.from({ length: 1999 }, (_, i) => `| ${i} | v |`)];
+  const combined = [...noiseAbove, ...exactTable].join('\n');
+  const foundExact = tables.findTableAt(combined, combined.indexOf('| H1 |'));
+  assert.ok(foundExact);
+  assert.equal(foundExact.lines.length, 2001);
+
+  // Over-limit table (2006 rows) with caret at header is rejected cleanly (belowHitCap)
+  const overTable = ['| H1 | H2 |', '| --- | --- |', ...Array.from({ length: 2005 }, (_, i) => `| ${i} | v |`)].join('\n');
+  assert.equal(tables.findTableAt(overTable, 2), null);
+
+  // CRLF table edit preserves the trailing \r\n on the last line
+  const crlf = '| A | B |\r\n| -- | -- |\r\n| 1 | 2 |\r\nNext line';
+  const ed = tables.formatAt(crlf, crlf.indexOf('1'));
+  assert.ok(ed);
+  const nextCrlf = applyEdit(crlf, ed);
+  assert.equal(nextCrlf, '| A   | B   |\r\n| --- | --- |\r\n| 1   | 2   |\r\nNext line');
+
+  // Inline triple-backtick code span at start of row is NOT mistaken for a closing/opening code fence
+  const tripleTick = '```a``` | B\n--- | ---\n1 | 2';
+  const fTick = tables.findTableAt(tripleTick, tripleTick.indexOf('B'));
+  assert.ok(fTick);
+  assert.equal(fTick.rowIndex, 0);
+  assert.equal(fTick.colIndex, 1);
+  assert.equal(fTick.lines.length, 3);
+});
+
+test('separator line check stays linear time on adversarial ReDoS strings and formatTable rejects >50 cols or interior blank lines', () => {
+  const hostileA = `--${' '.repeat(60000)}!`;
+  const hostileB = `${' '.repeat(60000)}--!`;
+  for (const badSep of [hostileA, hostileB]) {
+    const doc = `| a | b |\n${badSep}\n| 1 | 2 |`;
+    const t0 = process.hrtime.bigint();
+    assert.equal(tables.findTableAt(doc, 2), null);
+    assert.equal(tables.formatTable(doc), null);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 200, `ReDoS check took ${ms} ms`);
+  }
+
+  // >50 columns rejected (not silently truncated)
+  const cols51 = `| ${Array.from({ length: 51 }, (_, i) => `c${i}`).join(' | ')} |\n| ${Array.from({ length: 51 }, () => '---').join(' | ')} |`;
+  assert.equal(tables.formatTable(cols51), null);
+
+  // Interior blank line rejected
+  assert.equal(tables.formatTable('| a | b |\n| --- | --- |\n\n| 1 | 2 |'), null);
 });
 
 // ---- formatTable & formatAt ----------------------------------------------
@@ -351,6 +420,44 @@ test('fromDelimited: enforces limits and rejects bad inputs cleanly', () => {
   const rOk = tables.fromDelimited(okTall);
   assert.equal(rOk.ok, true);
   assert.equal(rOk.rows, 2000);
+
+  // Quadratic output amplification guard (maxOutput = 1,000,000)
+  const ampRows = [`${'x'.repeat(1000)},b`, ...Array.from({ length: 1999 }, () => 'a,b')].join('\n');
+  assert.ok(ampRows.length < tables.LIMITS.maxInput);
+  const rAmp = tables.fromDelimited(ampRows);
+  assert.equal(rAmp.ok, false);
+  assert.equal(rAmp.error, 'Formatted table exceeds the maximum size.');
+
+  const ampTable = `| ${'x'.repeat(1000)} | b |\n| --- | --- |\n${Array.from({ length: 1200 }, () => '| a | b |').join('\n')}`;
+  assert.equal(tables.formatTable(ampTable), null);
+  assert.equal(tables.formatAt(ampTable, 2), null);
+});
+
+test('fromDelimited: BOM stripping, backslash-before-pipe escaping, U+2028/U+2029, and TSV inch marks', () => {
+  // Leading UTF-8 BOM stripped cleanly for both CSV and TSV
+  const bomCsv = '\uFEFFName,Val\nA,1';
+  const rBom = tables.fromDelimited(bomCsv);
+  assert.equal(rBom.ok, true);
+  assert.ok(!rBom.text.includes('\uFEFF'));
+  assert.equal(rBom.text, '| Name | Val |\n| ---- | --- |\n| A    | 1   |');
+
+  // Backslash immediately before pipe round-trips cleanly without splitting cells
+  const bsPipe = 'Col1,Col2\nfoo\\|bar,ok\na\u2028b\u2029c,done';
+  const rBs = tables.fromDelimited(bsPipe);
+  assert.equal(rBs.ok, true);
+  assert.ok(!rBs.text.includes('\u2028') && !rBs.text.includes('\u2029'));
+  const lines = rBs.text.split('\n');
+  assert.equal(tables.splitRowCells(lines[2]).length, 2, 'splitRowCells keeps 2 columns for foo\\|bar');
+  const [parsed] = markdown.parse(rBs.text);
+  assert.equal(parsed.rows[0].length, 2, 'markdown.js keeps 2 columns for foo\\|bar');
+  assert.equal(parsed.rows[1][0][0].value, 'a b c');
+
+  // Mid-field quote (inch mark) in TSV does not break TSV auto-detection
+  const tsvInch = '12" pipe\tA,B\n6" tube\tC,D';
+  const rTsv = tables.fromDelimited(tsvInch);
+  assert.equal(rTsv.ok, true);
+  assert.equal(rTsv.cols, 2);
+  assert.equal(rTsv.text, '| 12" pipe | A,B |\n| -------- | --- |\n| 6" tube  | C,D |');
 });
 
 // ---- static security & wiring checks -------------------------------------
@@ -393,8 +500,23 @@ test('app.js registers all table & CSV/TSV palette commands via arrow functions 
   const b = app.indexOf('// -------------------------------------------------------- security tools');
   assert.ok(a > 0 && b > a);
   const tblCode = app.slice(a, b);
+  assert.match(tblCode, /const TABLE_OPS = Object\.freeze\(/);
+  assert.doesNotMatch(tblCode, /tables\[op\]/, 'uses explicit allow-list instead of dynamic dispatch');
+  assert.match(tblCode, /value\.slice\(res\.start, res\.end\) === res\.text/);
+  assert.match(tblCode, /Table is already formatted\./);
+  assert.match(tblCode, /autocomplete: 'off'/);
+  assert.match(tblCode, /input\.spellcheck = false;/);
+  assert.match(tblCode, /className: 'wide csv-dialog'/);
   assert.match(tblCode, /sensitive: true/);
   assert.match(tblCode, /input\.value = '';/);
   assert.match(tblCode, /gen !== M\.gen \|\| lgen !== lockGen \|\| appLocked\(\)/);
   assert.doesNotMatch(tblCode, /innerHTML|outerHTML|insertAdjacentHTML|setAttribute\('style'|console\./);
+
+  // jumpFootnote respects reducedMotion and moves keyboard focus
+  const jStart = app.indexOf('function jumpFootnote(');
+  const jEnd = app.indexOf('function renderCtx(', jStart);
+  assert.ok(jStart > 0 && jEnd > jStart);
+  const jCode = app.slice(jStart, jEnd);
+  assert.match(jCode, /reducedMotion\.matches \? 'auto' : 'smooth'/);
+  assert.match(jCode, /focus\(\{ preventScroll: true \}\)/);
 });
