@@ -4,6 +4,7 @@
 
   const { calc, markdown, text: T, codeedit, vault, store, secops, cvss, netcalc, dom, caret, sound, renderMarkdown } = window.NP;
   const { h } = dom;
+  const { workspace, workspaceUI, directory, directoryUI, printUI } = window.NP;
   const highlight = window.NP.highlight;
   const ctf = window.NP.ctf;
   const pentest = window.NP.pentest;
@@ -25,8 +26,8 @@
     editor: $('editor'), editorPane: document.querySelector('.pane-editor'), preview: $('preview'), previewPane: document.querySelector('.pane-preview'), backlinks: $('backlinks'),
     lockscreen: $('lockscreen'), unlockForm: $('unlock-form'), unlockPass: $('unlock-pass'), unlockError: $('unlock-error'), unlockBtn: $('unlock-btn'),
     search: $('search'), noteList: $('note-list'), tagList: $('tag-list'), filterRow: $('filter-row'), filterLabel: $('filter-label'),
-    btnClearFilter: $('btn-clear-filter'), btnNew: $('btn-new'), btnSidebar: $('btn-sidebar'), themeSelect: $('theme-select'),
-    btnCrt: $('btn-crt'), btnSound: $('btn-sound'), btnPalette: $('btn-palette'),
+    btnClearFilter: $('btn-clear-filter'), btnNew: $('btn-new'), btnSidebar: $('btn-sidebar'),
+    btnPalette: $('btn-palette'),
     findbar: $('findbar'), findInput: $('find-input'), replaceInput: $('replace-input'), findCase: $('find-case'),
     findRegex: $('find-regex'), findCount: $('find-count'),
     stSave: $('st-save'), stSaveText: $('st-save-text'), stPos: $('st-pos'), stWords: $('st-words'), stLang: $('st-lang'), stSel: $('st-sel'),
@@ -207,7 +208,8 @@
     return m;
   }
 
-  const titleOf = (n) => metaOf(n).title;
+  const browserLinks = new Map(); // session only, never part of a saved note or backup
+  const titleOf = (n) => (!n.cipher && !n.body && (n.file?.name || browserLinks.get(n.id)?.file.name)) || metaOf(n).title;
 
   /** The title of an editable note from a given body text (e.g. without a typed /name trigger). */
   function titleFromBody(note, body) {
@@ -773,7 +775,10 @@
     if (ok) {
       persistNow();
       renderAll();
-      if (plainFile) noticePlainFileLeft(note, plainFile);
+      if (browserLinks.delete(note.id)) {
+        renderBrowserFile();
+        toast('Note encrypted. The original file still contains plain text.');
+      } else if (plainFile) noticePlainFileLeft(note, plainFile);
       else toast('Note encrypted. Only the encrypted copy is saved.');
     }
   }
@@ -1162,6 +1167,8 @@
     try {
       emptyRef(); // the reference pane's text goes first, and nothing is drawn into it while locking
       imageUrls.releaseAll(); // no blob address outlives the lock, whichever way it ends (reload, cleared page, held)
+      clearWorkspace();
+      clearPaletteResults();
       if (finishCurrentDialog) finishCurrentDialog(null);
       if (els.modal.open) els.modal.close();
       if (els.palette.open) { S.paletteSel = null; els.palette.close(); }
@@ -1311,6 +1318,7 @@
     if (wikiPosRaf) { cancelAnimationFrame(wikiPosRaf); wikiPosRaf = 0; }
     navHistory.clear();
     S.pal.items = [];
+    clearWorkspace();
     S.paletteSel = null;
     S.lastStateChars = 0;
     arrowMemo = null;
@@ -1922,6 +1930,12 @@
     }
   }
 
+  function applyPreviewFont(value) {
+    const family = store.validPreviewFont(value);
+    if (family) document.documentElement.style.setProperty('--preview-font', '"' + family + '", var(--ui)');
+    else document.documentElement.style.removeProperty('--preview-font');
+  }
+
   function applySettings() {
     const s = S.settings;
     applyTheme();
@@ -1940,9 +1954,15 @@
       b.setAttribute('aria-disabled', String(lay.viewLocked));
       b.title = lay.viewLocked ? VIEW_LOCKED_TIP : VIEW_TIPS[b.dataset.view] || '';
     });
-    els.themeSelect.value = s.theme;
-    els.btnCrt.setAttribute('aria-pressed', String(s.crt));
-    els.btnSound.setAttribute('aria-pressed', String(s.sound));
+    document.documentElement.style.setProperty('--fs-editor', s.editorSize + 'px');
+    els.app.classList.toggle('compact-notes', s.compactSidebar);
+    document.body.classList.toggle('no-hints', !s.keyboardHints);
+    els.editorPane.classList.toggle('highlight-line', s.highlightLine);
+    applyPreviewFont(s.previewFont);
+    document.body.classList.toggle('large-preview', s.largePreview);
+    $('btn-sync').hidden = !lay.preview || lay.view !== 'split';
+    $('btn-sync').setAttribute('aria-pressed', String(s.syncScroll));
+    $('btn-outline').setAttribute('aria-expanded', String(!$('outline').hidden));
     els.btnSidebar.setAttribute('aria-expanded', String(narrow.matches ? els.app.classList.contains('sidebar-open') : s.sidebar));
     syncHostTheme();
     const rulerChanged = syncRuler();
@@ -2395,6 +2415,8 @@
 
   function clearRows() {
     els.gutter.replaceChildren();
+    els.editor.style.removeProperty('--line-top');
+    els.editor.style.removeProperty('--line-height');
     g.pool = [];
     g.rowN = [];
   }
@@ -2515,6 +2537,7 @@
     const st = ed.scrollTop;
     const view = ed.clientHeight;
     const gut = els.gutter;
+    let currentTop = null;
     let used = 0;
     const put = (n, y) => {
       let row = g.pool[used];
@@ -2526,6 +2549,7 @@
       }
       if (g.rowN[used] !== n) { row.textContent = String(n); g.rowN[used] = n; }
       row.classList.toggle('cur', n === g.caret);
+      if (n === g.caret) currentTop = y;
       row.style.top = `${y}px`;
       used++;
     };
@@ -2544,6 +2568,13 @@
       for (let k = Math.max(0, lo - GUTTER_OVERSCAN); k < n && tops[k] <= v0 + view + lh * GUTTER_OVERSCAN; k++) put(k + 1, padTop + tops[k] - st);
     }
     while (g.pool.length > used) { g.pool.pop().remove(); g.rowN.pop(); }
+    // Position the highlight from the same measurements as the gutter, including wrapped Markdown.
+    if (currentTop === null) ed.style.removeProperty('--line-top');
+    else {
+      const height = g.wrapped && g.tops && g.caret < g.tops.length ? g.tops[g.caret] - g.tops[g.caret - 1] : lh;
+      ed.style.setProperty('--line-top', currentTop + 'px');
+      ed.style.setProperty('--line-height', height + 'px');
+    }
   }
 
   function onGutterInput() {
@@ -3052,7 +3083,7 @@
   /** One sidebar note row. In tree mode (`treeMeta` set) the `<li>` is a focusable WAI-ARIA `treeitem` and draggable. */
   function noteRow(n, q, grouped, treeMeta = null) {
     const m = metaOf(n);
-    const mark = n.pinned ? '◆' : n.cipher ? (isLocked(n) ? '▣' : '□') : isScript(n) ? '›' : '';
+    const mark = workspaceUI.icon(n.pinned ? 'pin' : n.cipher ? 'lock' : isScript(n) ? 'code' : 'note');
     const scriptMark = isScript(n) && (n.pinned || n.cipher); // the pin or lock takes the mark column; the title then carries the script sign
     const extra = [];
     if (q && m.body != null) {
@@ -3109,9 +3140,104 @@
     return li;
   }
 
+  // A tab is just a shortcut to a live note. Closing it never deletes or unlinks the note.
+  let tabIds = [];
+
+  function clearWorkspace() {
+    disk.reset();
+    browserLinks.clear();
+    renderBrowserFile();
+    applyPreviewFont('');
+    tabIds = [];
+    $('open-notes').replaceChildren();
+    $('outline').replaceChildren();
+    delete $('outline').dataset.id;
+    $('outline').hidden = true;
+  }
+
+  function renderTabs() {
+    renderBrowserFile();
+    $('btn-pdf').disabled = !isEditable(active());
+    tabIds = workspace.openTabs(tabIds, S.activeId, noteExists);
+    $('btn-history').disabled = !isEditable(active());
+    const tabs = $('open-notes');
+    const old = new Map(Array.from(tabs.children, (node) => [node.dataset.tab, node]));
+    for (const id of tabIds) {
+      const n = noteById(id);
+      const title = titleOf(n);
+      const symbol = n.cipher ? 'lock' : isScript(n) ? 'code' : 'note';
+      const current = id === S.activeId;
+      const closable = tabIds.length > 1;
+      const node = old.get(id);
+      old.delete(id);
+      if (node && node.firstChild.title === title && node.querySelector('use').getAttribute('href') === '#icon-' + symbol &&
+          node.firstChild.hasAttribute('aria-current') === current && (node.childElementCount > 1) === closable) continue;
+      const next = workspaceUI.tab({ id, title, symbol, current, closable });
+      if (node) node.replaceWith(next); else tabs.append(next);
+      if (current) next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    for (const node of old.values()) node.remove();
+  }
+
+  function changeTab(e) {
+    const tab = e.target.closest('[data-tab]');
+    if (!tab || appLocked()) return;
+    if (!e.target.closest('.tab-close')) { openNote(tab.dataset.tab); return; }
+    const next = workspace.closeTab(tabIds, S.activeId, tab.dataset.tab);
+    tabIds = next.ids;
+    if (next.active !== S.activeId) openNote(next.active);
+    else {
+      renderTabs();
+      $('open-notes').querySelector('[aria-current]')?.focus();
+    }
+  }
+
+  function toggleOutline() {
+    const el = $('outline');
+    el.hidden = !el.hidden;
+    $('btn-outline').setAttribute('aria-expanded', String(!el.hidden));
+    renderPreview();
+    refreshEditorLayout();
+    if (el.hidden) $('btn-outline').focus();
+    else el.querySelector('button')?.focus();
+  }
+
+  function jumpToHeading(line) {
+    if (refCoversEditor()) closeRef({ focus: false });
+    if (paneLayout().view === 'preview') setView('edit');
+    if (!$('outline').hidden && narrow.matches) toggleOutline();
+    gotoLine(line);
+  }
+
+  function renderOutline(note, blocks) {
+    const el = $('outline');
+    if (el.hidden || els.app.classList.contains('zen')) { el.replaceChildren(); return; }
+    if (!isEditable(note) || isScript(note)) {
+      el.replaceChildren(h('button', { type: 'button', class: 'outline-dismiss' }, 'Close outline'),
+        h('p', null, isScript(note) && isEditable(note) ? 'Outline is available for Markdown notes.' : 'Open an unlocked note to see its outline.'));
+      el.firstChild.addEventListener('click', toggleOutline);
+      return;
+    }
+    const body = bodyOf(note);
+    const links = Array.from(new Set(metaOf(note).links)).slice(0, 40).map(findNoteByTitle)
+      .filter(Boolean).map((n) => ({ id: n.id, title: titleOf(n) }));
+    const currentTask = el.contains(document.activeElement) && document.activeElement.dataset.task;
+    const top = el.scrollTop;
+    const sameNote = el.dataset.id === note.id;
+    el.dataset.id = note.id;
+    el.replaceChildren(...workspaceUI.outline({
+      headings: T.headings(body), tasks: workspace.outlineTasks(blocks, body), links,
+      jump: jumpToHeading, toggle: toggleTaskLine, close: toggleOutline,
+      open: (id) => { if (narrow.matches) toggleOutline(); openNote(id); },
+    }));
+    el.scrollTop = sameNote ? top : 0;
+    if (sameNote && currentTask) el.querySelector('[data-task="' + currentTask + '"]')?.focus({ preventScroll: true });
+  }
+
   function renderList() {
     if (appLocked()) return;
     renderRef(); // the reference pane follows its note: every change to a note comes through here or through renderPreview
+    renderTabs();
     dragId = null; // a drag cannot outlive the rows it started from
     const list = visibleNotes();
     const q = S.query.trim();
@@ -3801,8 +3927,14 @@
 
   function drawPreview(force) {
     const note = active();
+    // Parse once, even when both the outline and the preview use the same Markdown.
+    const preview = paneLayout().preview || force;
+    const outline = !$('outline').hidden && !els.app.classList.contains('zen');
+    const body = (preview || outline) && isEditable(note) ? bodyOf(note) : '';
+    const blocks = body && !isScript(note) ? markdown.parse(body, { math: S.settings.math }) : [];
+    renderOutline(note, blocks);
     // Write layout, or the reference pane in the preview's place: the preview holds nothing (printing forces it).
-    if ((!paneLayout().preview && !force) || !note) {
+    if (!preview || !note) {
       els.preview.replaceChildren();
       els.backlinks.replaceChildren();
       return;
@@ -3812,7 +3944,6 @@
       els.backlinks.replaceChildren();
       return;
     }
-    const body = bodyOf(note);
     if (isScript(note)) {
       // One code block, and a script note has no backlinks.
       els.preview.replaceChildren(body.trim()
@@ -3822,7 +3953,7 @@
       return;
     }
     const frag = body.trim()
-      ? renderMarkdown(markdown.parse(body, { math: S.settings.math }), renderCtx(false, note, 'preview'))
+      ? renderMarkdown(blocks, renderCtx(false, note, 'preview'))
       : h('p', { class: 'preview-empty' }, 'Nothing here yet. The preview fills in as you write.');
     els.preview.replaceChildren(frag);
     renderBacklinks(note);
@@ -4499,6 +4630,8 @@
         } else {
           toast('Image added. This note is linked to a file: the file gets the text only, the pictures stay in CyberPad.');
         }
+      } else if (first && browserLinks.has(note.id)) {
+        toast('Images stay in CyberPad. Saving to the workspace writes the text only.', 'info', redactAction);
       } else if (wasRedacted) {
         toast(made.asJpeg
           ? `Redacted image added as JPEG (${made.w} × ${made.h}, ${sizeText(made.bytes.length)}): as PNG it was over ${IM.LIMITS.imageBytes / 1048576} MB.`
@@ -5020,6 +5153,7 @@
   }
 
   function newNote() {
+    if (disk.active) return disk.createChild(true);
     const note = active();
     const folder = note ? note.folder : ''; // a new note joins the folder of the note that was open
     if (S.tag) addNote(`\n\n#${S.tag}`, 0, folder);
@@ -5065,7 +5199,7 @@
   const UNDO_MS = 10000;
 
   /** A note nobody has used: no text, language, encryption, pin, folder, file or history, and never changed. */
-  const isUnusedBlank = (n) => !n.body && !n.lang && !n.cipher && !n.pinned && !n.folder && !n.file && !n.history.length && n.updated === n.created;
+  const isUnusedBlank = (n) => !n.body && !n.lang && !n.cipher && !n.pinned && !n.folder && !n.file && !browserLinks.has(n.id) && !n.history.length && n.updated === n.created;
 
   /**
    * Makes the pending delete final. Only now is the host told to forget a linked file, and only when no note on the
@@ -5180,6 +5314,7 @@
     clearTimeout(S.sealTimers.get(note.id));
     S.sealTimers.delete(note.id);
     const index = S.notes.findIndex((n) => n.id === note.id);
+    browserLinks.delete(note.id);
     S.notes = S.notes.filter((n) => n.id !== note.id);
     navHistory.remove(note.id);
     S.keys.delete(note.id);
@@ -5201,6 +5336,7 @@
     } else { // another note was deleted: the open note's editor is left alone
       renderList();
       renderTags();
+      if (!$('outline').hidden) renderPreview();
       updateStatus();
     }
     const p = { note, index, link, blankId, binned, timer: 0, toastEl: null };
@@ -5349,6 +5485,7 @@
    * closes it. A row's button closes the dialog; after its question the bin opens again with fresh rows.
    */
   async function openBin() {
+    if (!S.trash.length) { toast('The recycle bin is empty.'); return; }
     let focus = null; // { id, remove }: the row button to focus when the bin opens again
     for (let round = 0; round < BIN_ROUNDS; round++) {
       if (appLocked() || !S.trash.length) return;
@@ -6656,12 +6793,15 @@
       C('Note', 'Remove unused images', () => removeUnusedImages(), null, S.notes.some((n) => imagesOf(n).length > 0)),
       C('File', 'Save', saveCommand, 'Ctrl S', platform.isDesktop && !!note),
       C('File', 'Save as file…', () => saveAsFileFor(active()), 'Ctrl Shift S', platform.isDesktop && !!note),
+      C('File', 'Open workspace…', disk.pick),
+      C('File', 'New folder in workspace…', () => disk.createChild(false)),
+      C('File', 'Save to workspace file', saveBrowserFile, 'Ctrl S', browserLinks.has(S.activeId)),
       C('File', 'Open file…', openFileCommand, 'Ctrl O', platform.isDesktop),
       C('File', 'Show file in folder', revealActive, null, platform.isDesktop && !!(note && note.file)),
       C('File', 'Unlink from file', unlinkActive, null, platform.isDesktop && !!(note && note.file)),
       C('File', 'Export note as Markdown', exportNote, null, editable),
       C('File', 'Export note as file', exportNoteFile, null, editable && isScript(note) && !platform.isDesktop),
-      C('File', 'Export note as PDF', exportPdf, null, editable),
+      C('File', 'Export note as PDF', exportPdf, 'Ctrl P', editable),
       C('File', 'Export backup of all notes', exportBackup),
       C('File', 'Export encrypted backup of all notes', exportEncryptedBackup),
       C('File', 'Import a file', () => els.fileInput.click()),
@@ -6696,6 +6836,9 @@
       C('View', 'Show or hide note list', toggleSidebar, 'Ctrl B'),
       C('View', 'Zen mode', toggleZen, 'Alt Z'),
       ...store.THEMES.filter((t) => t !== S.settings.theme).map((t) => C('Theme', `Theme: ${THEME_NAMES[t]}`, () => setTheme(t))),
+      C('View', $('outline').hidden ? 'Show note outline' : 'Hide note outline', toggleOutline),
+      C('Settings', 'Settings…', () => showSettings(), 'Ctrl ,'),
+      C('Settings', 'Markdown preview font…', () => showSettings('Preview')),
       C('Settings', 'Custom theme…', () => customThemeDialog()),
       C('Settings', S.settings.crt ? 'Turn off CRT effect' : 'Turn on CRT effect', toggleCrt),
       C('Settings', S.settings.sound ? 'Turn off typing sounds' : 'Turn on typing sounds', toggleSound),
@@ -6790,7 +6933,7 @@
   }
 
   function paletteItems(query) {
-    const q = query.trim();
+    let q = query.trim();
     const noteItems = (run) => sortedNotes().map((n) => ({ group: 'Notes', title: titleOf(n), keys: T.relativeTime(n.updated), run: () => run(n.id), id: n.id }));
     const pick = S.pal.pick;
     if (pick) {
@@ -6810,16 +6953,34 @@
       if (!isEditable(note) || isScript(note)) return [];
       const hq = q.slice(1).trim();
       return T.headings(els.editor.value)
-        .map((hd) => ({ group: 'Headings', title: `${'  '.repeat(hd.level - 1)}${hd.text}`, keys: `Ln ${hd.line + 1}`, run: () => gotoLine(hd.line), score: hq ? T.fuzzyScore(hq, hd.text) : 1 }))
-        .filter((i) => i.score > 0);
+        .map((hd) => ({ group: 'Headings', title: `${'  '.repeat(hd.level - 1)}${hd.text}`, keys: `Ln ${hd.line + 1}`, run: () => jumpToHeading(hd.line), score: hq ? T.fuzzyScore(hq, hd.text) : 1 }))
+        .filter((i) => i.score > 0)
+        .sort((a, b) => b.score - a.score);
+    }
+    if (q.startsWith('#')) {
+      const match = q.slice(1).trim().toLowerCase();
+      const tags = new Map();
+      for (const n of S.notes) for (const tag of metaOf(n).tags) {
+        if (tag.toLowerCase().includes(match)) tags.set(tag, (tags.get(tag) || 0) + 1);
+      }
+      return [...tags].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 60)
+        .map(([tag, count]) => ({ group: 'Tags', title: '#' + tag, keys: String(count), run: () => {
+          S.query = els.search.value = '';
+          if (!narrow.matches && !S.settings.sidebar) toggleSidebar();
+          S.tag = null;
+          setTag(tag);
+        } }));
     }
     const cmds = commandList();
+    const commandsOnly = q.startsWith('>');
+    if (commandsOnly) q = q.slice(1).trim();
+    if (commandsOnly && !q) return T.paletteSections(cmds).flatMap((s) => s.items);
     const notes = noteItems((id) => openNote(id));
     if (!q) {
       const browse = [...notes.filter((n) => n.id !== S.activeId).slice(0, 5).map((n) => ({ ...n, group: 'Recent notes' })), ...cmds];
       return T.paletteSections(browse).flatMap((s) => s.items);
     }
-    return [...cmds, ...notes]
+    return (commandsOnly ? cmds : [...cmds, ...notes])
       .map((i) => ({ ...i, score: T.paletteScore(q, i) }))
       .filter((i) => i.score > 0)
       .sort((a, b) => b.score - a.score)
@@ -6887,8 +7048,42 @@
     const ranges = paletteRanges(S.pal.items);
     if (!ranges.length) return;
     const cur = ranges.findIndex((r) => S.pal.idx >= r.start && S.pal.idx < r.end);
-    S.pal.idx = ranges[(cur + step + ranges.length) % ranges.length].start;
+    selectPaletteIndex(ranges[(cur + step + ranges.length) % ranges.length].start);
+  }
+
+  // Arrow keys usually only move two highlights. Rebuild the rows when crossing a section in the side layout.
+  function selectPaletteIndex(index) {
+    const prev = $('pal-' + S.pal.idx);
+    const next = $('pal-' + index);
+    S.pal.idx = index;
+    if (!prev || !next) { renderPalette(); return; }
+    prev.setAttribute('aria-selected', 'false');
+    next.setAttribute('aria-selected', 'true');
+    els.paletteInput.setAttribute('aria-activedescendant', next.id);
+    if (paletteMode() === 'browse' && T.sectionOf(S.pal.items[index].group) !== S.pal.section) {
+      announcePaletteSection(paletteRanges(S.pal.items).find((r) => index >= r.start && index < r.end));
+    }
+    const header = next.previousElementSibling;
+    if (header && header.classList.contains('palette-group')) header.scrollIntoView({ block: 'nearest' });
+    next.scrollIntoView({ block: 'nearest' });
+  }
+
+  function announcePaletteSection(current) {
+    const name = current ? current.name : null;
+    if (name !== S.pal.section) {
+      S.pal.section = name;
+      const n = current ? current.end - current.start : 0;
+      const noun = name === 'Recent notes' ? (n === 1 ? 'note' : 'notes') : (n === 1 ? 'command' : 'commands');
+      els.paletteStatus.textContent = current ? `${name}, ${n} ${noun}` : '';
+    }
+  }
+
+  function setPaletteLayout(sections) {
+    if (S.pal.pick) return;
+    S.settings.paletteSections = sections;
+    schedulePersist();
     renderPalette();
+    els.paletteInput.focus();
   }
 
   function renderPalette() {
@@ -6899,23 +7094,28 @@
     S.pal.idx = Math.min(S.pal.idx, Math.max(0, items.length - 1));
     const browse = mode === 'browse';
     const ranges = browse ? paletteRanges(items) : [];
-    const current = ranges.find((r) => S.pal.idx >= r.start && S.pal.idx < r.end) || null;
-    const shown = current ? items.slice(current.start, current.end) : items;
-    const offset = current ? current.start : 0;
+    const sections = browse && S.settings.paletteSections;
+    const { current, shown, offset } = workspace.paletteWindow(items, ranges, S.pal.idx, sections);
+    els.palette.classList.toggle('side', sections);
+    $('pal-list').parentElement.hidden = !browse;
+    $('pal-list').setAttribute('aria-pressed', String(!sections));
+    $('pal-side').setAttribute('aria-pressed', String(sections));
     const frag = document.createDocumentFragment();
     let group = null;
     shown.forEach((item, k) => {
       const i = offset + k;
-      if (mode === 'heading' && item.group !== group) {
-        group = item.group;
+      const category = T.sectionOf(item.group);
+      if ((mode === 'heading' || browse) && category !== group) {
+        group = category;
         frag.append(h('li', { class: 'palette-group', role: 'presentation' }, group));
       }
       frag.append(h('li', {
         class: 'palette-item', role: 'option', id: `pal-${i}`, 'data-idx': i, 'aria-selected': String(i === S.pal.idx),
       },
-      h('span', { class: 'label' }, item.title),
-      mode === 'filter' ? h('span', { class: 'hint' }, T.sectionOf(item.group)) : null,
-      item.keys ? h('kbd', null, item.keys) : null));
+      workspaceUI.paletteLabel(item, category, q),
+      mode === 'filter' ? h('span', { class: 'hint' }, category) : null,
+      item.keys && (item.id || category === 'Headings' || category === 'Tags' ?
+        h('span', { class: 'keys' }, item.keys) : h('span', { class: 'keys' }, item.keys.split(' ').map((key) => h('kbd', null, key))))));
     });
     if (!items.length) {
       frag.append(h('li', { class: 'palette-empty' }, mode === 'heading' ? 'This note has no headings. Start a line with # to make one.' : 'Nothing matches. Try another word.'));
@@ -6923,34 +7123,40 @@
     els.paletteList.replaceChildren(frag);
     els.paletteInput.setAttribute('aria-activedescendant', items.length ? `pal-${S.pal.idx}` : '');
 
-    els.paletteSections.hidden = !browse;
-    if (browse) {
+    els.paletteSections.hidden = !sections;
+    if (sections) {
       els.paletteSections.replaceChildren(...ranges.map((r) => h('button', {
         type: 'button', tabindex: '-1', class: 'palette-section', 'aria-pressed': String(r === current), 'data-start': r.start,
       },
-      r.name,
+      workspaceUI.sectionIcon(r.name), r.name,
       r.name === 'Recent notes' ? null : h('span', { class: 'count' }, String(r.end - r.start)))));
     } else {
       els.paletteSections.replaceChildren();
     }
 
-    const name = current ? current.name : null;
-    if (name !== S.pal.section) {
-      S.pal.section = name;
-      const n = current ? current.end - current.start : 0;
-      const noun = name === 'Recent notes' ? (n === 1 ? 'note' : 'notes') : (n === 1 ? 'command' : 'commands');
-      els.paletteStatus.textContent = current ? `${name}, ${n} ${noun}` : '';
-    }
+    announcePaletteSection(current);
 
-    els.paletteFoot.replaceChildren(...['↑ ↓ move', browse ? 'Tab next section' : null, mode === 'pick' ? 'Enter choose' : 'Enter run', 'Esc close']
-      .filter(Boolean).map((t) => h('span', null, t)));
+    const help = (key, text) => h('span', null, h('kbd', null, key), text);
+    const filters = [['>', 'Commands'], ['@', 'Headings'], ['#', 'Tags']];
+    els.paletteFoot.replaceChildren(help('↑ ↓', 'Move'), ...(browse ? [help('Tab', 'Section'),
+      ...filters.map(([prefix, label]) => h('button', { type: 'button', 'data-prefix': prefix }, h('kbd', null, prefix), label))] : []),
+      help('Enter', mode === 'pick' ? 'Choose' : 'Run'));
 
     const sel = els.paletteList.querySelector('[aria-selected="true"]');
-    if (sel) sel.scrollIntoView({ block: 'nearest' });
+    if (S.pal.idx === offset) els.paletteList.scrollTop = 0;
+    else if (sel) sel.scrollIntoView({ block: 'nearest' });
     if (browse) {
       const pressed = els.paletteSections.querySelector('[aria-pressed="true"]');
       if (pressed) pressed.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
+  }
+
+  function clearPaletteResults() {
+    S.pal.items = [];
+    els.paletteInput.value = '';
+    els.paletteStatus.textContent = '';
+    els.paletteList.replaceChildren();
+    els.paletteSections.replaceChildren();
   }
 
   // Chromium fires the dialog 'close' event a few hundred ms after close(), and
@@ -6961,6 +7167,7 @@
     S.paletteSel = null;
     S.pal.pick = null;
     els.palette.close();
+    clearPaletteResults();
     // The reference pane covers the editor (narrow screens): focus goes back to the pane, never to the hidden editor.
     if (refCoversEditor()) { if (!els.modal.open) els.refScroll.focus(); return; }
     if (sel && !els.modal.open && isEditable(active())) {
@@ -8886,6 +9093,44 @@
 
   // -------------------------------------------------------------- settings
 
+  function changePreference(key, value) {
+    if (appLocked()) return;
+    // Keep side effects such as clearing the clipboard timer in their original handlers.
+    const toggles = { sound: toggleSound, crt: toggleCrt, math: toggleMath, syntaxColors: toggleSyntaxColors,
+      selectionToolbar: toggleSelectionToolbar, clearClipboard: toggleClearClipboard, lockOnHide: toggleLockOnHide, ruler: toggleRuler };
+    if (key === 'theme') { setTheme(value); return; }
+    if (S.settings[key] === value) return;
+    if (toggles[key]) { toggles[key](); return; }
+    S.settings[key] = store.validateSettings({ ...S.settings, [key]: value })[key];
+    saveSettings();
+    if (key === 'editorSize' || key === 'lineNumbers') {
+      updateGutter();
+      updateHl();
+      refreshEditorLayout();
+    }
+  }
+
+  async function showSettings(initial = 'Appearance') {
+    if (appLocked() || els.modal.open) return;
+    const actions = {
+      custom: customThemeDialog, setMaster: setMasterPassphrase, changeMaster: changeMasterPassphrase,
+      removeMaster: removeMasterPassphrase, lock: () => lockNow(), shortcuts: showShortcuts,
+      hashFile: () => els.hashFileInput.click(), hash: hashSelection, cvss: () => cvssDialog(),
+      scan: () => showSecretFindings(false), subnet: subnetDialog,
+    };
+    const picker = $('theme-options').content.querySelector('select').cloneNode(true);
+    const panel = workspaceUI.preferences({
+      initial, settings: S.settings, themePicker: picker, change: changePreference, masterOn: masterOn(),
+      unlocked: S.keys.size > 0, editable: isEditable(active()), action: (id) => finishCurrentDialog(id),
+    });
+    const result = await showDialog({
+      title: 'Settings', className: 'wide preferences', body: [panel], sensitive: true,
+      initialFocus: '.pref-menu [aria-pressed="true"]',
+      actions: [{ label: 'Done', value: null, className: 'btn-primary' }],
+    });
+    if (result && actions[result] && !appLocked()) actions[result]();
+  }
+
   function saveSettings() {
     applySettings();
     schedulePersist();
@@ -9116,6 +9361,7 @@
     // Zen mode hides the reference pane (and empties it: see renderRef); leaving Zen mode shows it again.
     if (refOpen()) { applySettings(); renderPreview(); }
     else if (syncDivider()) refreshEditorLayout(); // Zen mode has no divider and equal halves
+    if (!refOpen() && !$('outline').hidden) renderPreview();
     if (isEditable(active())) els.editor.focus();
   }
 
@@ -9403,8 +9649,11 @@
 
   function showShortcuts() {
     const rows = [
-      ['Ctrl K', 'Command palette'], ['Ctrl K, then @', 'Jump to a heading'], ['Alt N', 'New note'], ['Alt T', 'Today’s log'],
-      ['Alt P', 'Pin or unpin note'], ['Ctrl S', 'Save now'], ['Ctrl E', 'Switch Write / Split / Read'], ['Ctrl B', 'Show or hide note list'],
+      ['Ctrl K', 'Command palette'], ['F2 in palette', 'Switch list / sections'], ['Ctrl ,', 'Settings'],
+      ['Ctrl K, then >', 'Commands only'], ['Ctrl K, then #', 'Filter by tag'],
+      ['Ctrl K, then @', 'Jump to a heading'], ['Alt N', 'New note'], ['Alt T', 'Today’s log'],
+      ['Alt P', 'Pin or unpin note'], ['Ctrl S', 'Save now'], ['Ctrl P', 'Print preview and PDF export'],
+      ['Ctrl E', 'Switch Write / Split / Read'], ['Ctrl B', 'Show or hide note list'],
       ['Ctrl F', 'Find'], ['Ctrl H', 'Find and replace'], ['F3 / Shift F3', 'Next / previous match'], ['Alt Z', 'Zen mode'],
       ['Alt O', 'Open a note beside the editor (reference note)'], ['F6', 'Move between the editor and the reference note'],
       ['Alt ← / Alt →', 'Go back / forward in note history'],
@@ -9502,12 +9751,28 @@
       if (!ok || appLocked()) return;
       if (active() !== note || !isEditable(note)) { toast('The note was locked. Unlock it and try again.', 'error'); return; }
     }
-    prepareForPrint();
-    // The pictures are drawn from blob addresses, which load a moment later: the print waits for them (two seconds at most).
-    await previewImagesReady();
-    if (appLocked() || active() !== note || !isEditable(note)) { afterPrint(); return; }
-    printing = true;
+    if (printing || preparingPrint || appLocked()) return;
+    const generation = lockGen;
+    const text = bodyOf(note);
+    if (!text.trim()) { toast('Write something before printing this note.'); return; }
+    const current = () => !appLocked() && generation === lockGen && active() === note && isEditable(note) && bodyOf(note) === text;
+    renderPreview(true);
+    let settings;
     try {
+      settings = await printUI.show(els.preview, showDialog);
+    } finally {
+      if (!paneLayout().preview) renderPreview();
+    }
+    if (!settings) return;
+    if (!current()) { if (!appLocked()) toast('The note changed. Open the preview again.'); return; }
+    preparingPrint = true;
+    try {
+      printUI.start(els.preview, settings);
+      prepareForPrint();
+      // Wait for blob-backed pictures before printing (two seconds at most).
+      await previewImagesReady();
+      if (!current()) { afterPrint(); return; }
+      printing = true;
       document.title = titleOf(note);
       toast('In the print dialog, choose Save as PDF.');
       window.print();
@@ -9516,6 +9781,8 @@
       afterPrint();
       toast('The print dialog could not be opened.', 'error');
       return;
+    } finally {
+      preparingPrint = false;
     }
     // Fallback for an engine that fires no afterprint: restore when the window next regains focus.
     // Only added when afterprint has not already run.
@@ -9531,6 +9798,7 @@
   let printForced = false;
   let printFocusCleanup = null;
   let printing = false;
+  let preparingPrint = false;
   function prepareForPrint() {
     closeSlash();
     closeWiki();
@@ -9544,6 +9812,7 @@
     renderPreview(true);
   }
   function afterPrint() {
+    printUI.clear(els.preview);
     printing = false;
     g.hold = false;
     updateGutter();
@@ -10007,7 +10276,10 @@
       if (ref.id === note.id) emptyRef(); // the note is locked again: its old text leaves the reference pane at once
       closeWiki();
       persistNow();
-      if (note.id === S.activeId) { closeSlash(); renderAll(); } else renderList();
+      if (note.id === S.activeId) { closeSlash(); renderAll(); } else {
+        renderList();
+        if (!$('outline').hidden) renderPreview();
+      }
     } else {
       if (text.length > store.LIMITS.body) throw new FL.FileLinkError('That file is too long for one note.');
       replaceNoteBody(note, text);
@@ -10201,7 +10473,7 @@
   function saveCommand() {
     const note = active();
     flushSeals().then(() => saveNow()).then((ok) => {
-      if (ok) toast('Saved.');
+      if (ok && S.settings.saveConfirmations) toast('Saved.');
       if (!note || !noteById(note.id)) return undefined;
       if (note.file) { requestWrite(note.id, true, false); return undefined; }
       return saveAsFileFor(note);
@@ -10396,6 +10668,83 @@
     await useFileVersion(id, linkId);
   }
 
+  // ---- local folder navigation and session-only browser links
+  function reportDiskError(error) {
+    if (platform.isDesktop) { reportFileError(error, 'Workspace'); return; }
+    const reason = error instanceof store.StoreError ? error.message
+      : error.name === 'NotAllowedError' ? 'Allow file access to use this workspace.'
+        : 'Could not access this item. Refresh the folder or choose it again.';
+    toast(reason, 'error');
+  }
+
+  const disk = directoryUI.create({
+    platform, locked: appLocked, showDialog, toast, report: reportDiskError, open: openDiskEntry,
+    canCreate: () => {
+      if (S.notes.length < store.LIMITS.notes) return true;
+      toast('Delete a note to make room before creating a file.', 'error');
+      return false;
+    },
+    reveal: () => {
+      if (els.app.classList.contains('zen')) toggleZen();
+      if (narrow.matches) setDrawer(true);
+      else if (!S.settings.sidebar) toggleSidebar();
+    },
+  });
+
+  async function openDiskEntry(entry, live) {
+    if (platform.isDesktop) {
+      if (files.opening) { toast('Please wait for the other file to open.'); return; }
+      return runOpen(entry.token, live);
+    }
+    for (const [id, link] of browserLinks) {
+      if (link.file.name !== entry.name || !await link.handle.isSameEntry(entry.handle)) continue;
+      if (!live()) return;
+      if (browserLinks.get(id) === link && noteById(id)) { openNote(id); return; }
+    }
+    const { body, lang, ...link } = await directory.readBrowserFile(entry.handle);
+    if (!live()) return;
+    S.tag = null;
+    const note = addNote(body, 0, '', lang);
+    if (!note) return;
+    browserLinks.set(note.id, link);
+    renderList();
+    toast('Opened ' + entry.name + '. Use Ctrl+S to write changes to this file.');
+  }
+
+  function renderBrowserFile() {
+    if (platform.isDesktop) return;
+    const bar = $('browser-file');
+    const link = browserLinks.get(S.activeId);
+    bar.hidden = !link;
+    const label = link ? link.file.name + ' · Ctrl+S saves to disk' : '';
+    if (bar.firstElementChild.textContent !== label) bar.firstElementChild.textContent = label;
+    $('save-browser-file').disabled = !!link?.saving;
+  }
+
+  async function saveBrowserFile() {
+    const note = active();
+    const link = browserLinks.get(S.activeId);
+    if (!link || link.saving || !note || note.cipher || appLocked()) return;
+    const text = note.body;
+    const valid = () => !appLocked() && !note.cipher && noteById(note.id) === note &&
+      browserLinks.get(note.id) === link && note.body === text;
+    link.saving = true;
+    renderBrowserFile();
+    try {
+      persistNow();
+      const saved = await directory.writeBrowserFile(link, text, valid);
+      if (!appLocked() && browserLinks.get(note.id) === link) {
+        if (saved) toast('Saved ' + link.file.name + '.' + (imagesOf(note).length ? ' Images stay in CyberPad.' : ''));
+        else toast('The note changed. Save again to update the file.', 'error');
+      }
+    } catch (error) {
+      if (!appLocked() && browserLinks.get(note.id) === link) reportDiskError(error);
+    } finally {
+      link.saving = false;
+      renderBrowserFile();
+    }
+  }
+
   // ---- opening
 
   function openFileCommand() {
@@ -10411,13 +10760,17 @@
     runOpen();
   }
 
-  async function runOpen() {
+  async function runOpen(token = null, live = () => true) {
     files.opening = true;
     try {
-      const res = await platform.openFile();
+      const res = await platform.openFile(token);
+      if (res.opened && !live()) {
+        if (!res.alreadyLinked) forgetHostLink(res.linkId);
+        return;
+      }
       if (res.opened) await adoptOpened(res);
     } catch (err) {
-      reportFileError(err, 'Not opened');
+      if (live()) reportFileError(err, 'Not opened');
     } finally {
       files.opening = false;
       setTimeout(drainOpens, 0);
@@ -10757,6 +11110,7 @@
     const k = e.key.toLowerCase();
     // Alt+L locks from anywhere: it is handled before the dialog and palette checks.
     if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyL') { e.preventDefault(); lockNow(); return; }
+    if (mod && !e.altKey && !e.shiftKey && k === 'p' && (els.modal.open || els.palette.open || appLocked())) { e.preventDefault(); return; }
     if (appLocked()) return; // the unlock screen has no shortcuts
     if (els.modal.open) return;
 
@@ -10767,9 +11121,12 @@
     }
     if (els.palette.open) return;
 
+    if (mod && !e.altKey && !e.shiftKey && k === ',') { e.preventDefault(); showSettings(); return; }
+    if (mod && !e.altKey && !e.shiftKey && k === 'p') { e.preventDefault(); exportPdf(); return; }
     if (mod && !e.altKey && k === 's') {
       e.preventDefault();
-      if (!platform.isDesktop) flushSeals().then(() => saveNow()).then((ok) => { if (ok) toast('Saved.'); });
+      if (browserLinks.has(S.activeId)) { saveBrowserFile(); return; }
+      if (!platform.isDesktop) flushSeals().then(() => saveNow()).then((ok) => { if (ok && S.settings.saveConfirmations) toast('Saved.'); });
       else if (e.shiftKey) saveAsFileFor(active());
       else saveCommand();
       return;
@@ -10848,7 +11205,7 @@
       if (performance.now() > selQuietUntil) hideSeltools();
       if (S.slash.open) renderSlash();
       if (S.wiki.open) scheduleWikiPosition();
-      if (S.settings.view !== 'split') return;
+      if (!S.settings.syncScroll || S.settings.view !== 'split') return;
       const max = ed.scrollHeight - ed.clientHeight;
       const pmax = els.previewPane.scrollHeight - els.previewPane.clientHeight;
       if (max > 0 && pmax > 0) els.previewPane.scrollTop = (ed.scrollTop / max) * pmax;
@@ -10947,7 +11304,7 @@
     });
     els.btnClearFilter.addEventListener('click', () => setTag(S.tag));
 
-    els.search.addEventListener('input', () => { S.query = els.search.value.slice(0, 200); renderList(); });
+    els.search.addEventListener('input', () => { disk.notes(); S.query = els.search.value.slice(0, 200); renderList(); });
     els.search.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         const first = visibleNotes()[0];
@@ -10960,11 +11317,30 @@
     });
 
     els.btnNew.addEventListener('click', newNote);
+    $('btn-pdf').addEventListener('click', exportPdf);
+    $('save-browser-file').addEventListener('click', saveBrowserFile);
+    $('detach-browser-file').addEventListener('click', () => {
+      browserLinks.delete(S.activeId);
+      renderList();
+      toast('Unlinked. Your note and the file both stay.');
+    });
     els.btnSidebar.addEventListener('click', toggleSidebar);
     els.scrim.addEventListener('click', () => setDrawer(false));
-    els.themeSelect.addEventListener('change', () => setTheme(els.themeSelect.value));
-    els.btnCrt.addEventListener('click', toggleCrt);
-    els.btnSound.addEventListener('click', toggleSound);
+    $('btn-settings').addEventListener('click', () => showSettings());
+    $('btn-tools').addEventListener('click', () => showSettings('Tools'));
+    $('tab-new').addEventListener('click', newNote);
+    $('open-notes').addEventListener('click', changeTab);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+      $('open-notes').querySelector('[aria-current]')?.parentElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }).observe($('open-notes'));
+    $('btn-history').addEventListener('click', showHistory);
+    $('btn-trash').addEventListener('click', () => openBin());
+    $('btn-zen').addEventListener('click', toggleZen);
+    $('btn-outline').addEventListener('click', toggleOutline);
+    $('outline').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); toggleOutline(); }
+    });
+    $('btn-sync').addEventListener('click', () => changePreference('syncScroll', !S.settings.syncScroll));
     els.btnPalette.addEventListener('click', () => openPalette());
     els.stVersion.addEventListener('click', () => { showAbout(); });
     document.querySelectorAll('.segmented [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
@@ -10996,12 +11372,22 @@
     $('find-close').addEventListener('click', closeFind);
 
     // palette
+    $('pal-close').addEventListener('click', closePalette);
+    $('pal-list').addEventListener('click', () => setPaletteLayout(false));
+    $('pal-side').addEventListener('click', () => setPaletteLayout(true));
+    els.paletteFoot.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-prefix]');
+      if (btn) openPalette(btn.dataset.prefix);
+    });
     els.paletteInput.addEventListener('input', () => { S.pal.idx = 0; renderPalette(); });
     els.paletteInput.addEventListener('keydown', (e) => {
       const n = S.pal.items.length;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (e.key === 'F2' && paletteMode() === 'browse') {
         e.preventDefault();
-        if (n) { S.pal.idx = (S.pal.idx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; renderPalette(); }
+        setPaletteLayout(!S.settings.paletteSections);
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (n) selectPaletteIndex((S.pal.idx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         runPaletteItem(S.pal.idx);
@@ -11032,6 +11418,8 @@
     // selection is still pending, so a late event never steals focus or moves the caret.
     els.palette.addEventListener('close', () => {
       if (!els.palette.open) S.pal.pick = null; // a late event of an earlier close must not end a chooser opened since
+      if (els.palette.open) return;
+      clearPaletteResults();
       const sel = S.paletteSel;
       S.paletteSel = null;
       if (refCoversEditor()) return; // closePalette has put focus in the pane; the hidden editor never gets it

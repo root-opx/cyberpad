@@ -106,6 +106,11 @@ public sealed partial class HostActions
         else chosen = await RunDialogAsync(AskForOpenPath, "Another dialog is already open.").ConfigureAwait(false);
         if (chosen is null) return null;
 
+        return await OpenChosenFileAsync(chosen).ConfigureAwait(false);
+    }
+
+    private async Task<FileOpenResult?> OpenChosenFileAsync(string chosen)
+    {
         // Queued paths (command line, pipe) are untrusted too: the same policy as a dialog result.
         if (!FilePathPolicy.TryNormalize(chosen, out var fullPath, out var format))
             throw new StoreException(FilePathPolicy.UnsupportedMessage);

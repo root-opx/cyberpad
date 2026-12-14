@@ -63,6 +63,13 @@
     return typeof setting === 'string' && SCREEN_THEMES.includes(setting) ? setting : 'neon';
   }
   const VIEWS = Object.freeze(['edit', 'split', 'preview']);
+
+  // A single installed font family, never a CSS expression, URL or list of fallbacks.
+  function validPreviewFont(value) {
+    if (typeof value !== 'string' || value.length > 80) return '';
+    const name = value.trim();
+    return /^[\p{L}\p{M}\p{N} ._'-]+(?: \([\p{L}\p{M}\p{N} ._'-]+\))?$/u.test(name) ? name : '';
+  }
   // Script-mode languages (same ids, same order as js/core/codeedit.js; a test checks it). '' is an ordinary Markdown note.
   const LANGS = Object.freeze(['bash', 'c', 'cpp', 'csharp', 'css', 'go', 'html', 'java', 'javascript', 'json', 'powershell', 'python', 'rust', 'sql', 'typescript', 'yaml',
     'batch', 'ruby', 'php', 'lua', 'perl', 'xml', 'ini', 'plain']);
@@ -131,8 +138,17 @@
 
   const DEFAULT_SETTINGS = Object.freeze({
     theme: 'neon',
-    crt: true,
+    crt: false,
     sound: false,
+    editorSize: 16,
+    compactSidebar: false,
+    keyboardHints: true,
+    highlightLine: true,
+    saveConfirmations: true,
+    previewFont: '',
+    largePreview: false,
+    syncScroll: true,
+    paletteSections: false,
     view: 'split',
     boot: true,
     sidebar: true,
@@ -643,6 +659,15 @@
       theme: themeOk ? theme : d.theme,
       crt: bool(s.crt, d.crt),
       sound: bool(s.sound, d.sound),
+      editorSize: Number.isInteger(s.editorSize) && s.editorSize >= 13 && s.editorSize <= 21 ? s.editorSize : d.editorSize,
+      compactSidebar: bool(s.compactSidebar, d.compactSidebar),
+      keyboardHints: bool(s.keyboardHints, d.keyboardHints),
+      highlightLine: bool(s.highlightLine, d.highlightLine),
+      saveConfirmations: bool(s.saveConfirmations, d.saveConfirmations),
+      previewFont: validPreviewFont(s.previewFont),
+      largePreview: bool(s.largePreview, d.largePreview),
+      syncScroll: bool(s.syncScroll, d.syncScroll),
+      paletteSections: bool(s.paletteSections, d.paletteSections),
       view: VIEWS.includes(s.view) ? s.view : d.view,
       boot: bool(s.boot, d.boot),
       sidebar: bool(s.sidebar, d.sidebar),
@@ -1048,6 +1073,7 @@
 
   return {
     STORAGE_KEY, LEGACY_STORAGE_KEYS, FILE_FORMATS, FILE_TYPES, IMPORT_EXTENSIONS, fileTypeOf, extensionsFor, defaultExtFor, SCHEMA, LIMITS, THEMES, SCREEN_THEMES, LANGS, LINE_NUMBERS, resolveTheme, CUSTOM_THEME, validCustomTheme, VIEWS, AUTOLOCK, REPORT_LANGUAGES, DEFAULT_SETTINGS, StoreError,
+    validPreviewFont,
     newId, cleanFolder, folderList, validateEnvelope, validateImages, validateNote, validateNotes, validateSettings, validateState, parseStored, pickState, serialize, createNote, addSnapshot,
     VAULT_APP, MASTER_MIN_PASSPHRASE, sealedChars, fitsSealed, claimsVaultText, isVaultEnvelope, validateVaultEnvelope, parseVaultEnvelope, makeVaultEnvelope, pickStored,
     validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,

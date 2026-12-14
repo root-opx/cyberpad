@@ -34,6 +34,8 @@ public sealed class MessageDispatcher
         ["relinkFile"] = new[] { "type", "id", "linkId", "format", "suggestedName", "text" },
         ["theme"] = new[] { "type", "id", "theme" },
         ["openFile"] = new[] { "type", "id" },
+        ["workspace"] = new[] { "type", "id", "action", "token", "name" },
+        ["openWorkspaceFile"] = new[] { "type", "id", "token" },
         ["writeFile"] = new[] { "type", "id", "linkId", "text", "force" },
         ["readFile"] = new[] { "type", "id", "linkId" },
         ["matchesLastWrite"] = new[] { "type", "id", "linkId", "text" },
@@ -51,6 +53,8 @@ public sealed class MessageDispatcher
 
     // Linked-file I/O may hit a slow network drive, so it has its own gate and never delays notes.json saves.
     private readonly SemaphoreSlim _fileGate = new(1, 1);
+    // Browsing, including time spent in the picker, must not stall linked-file autosaves.
+    private readonly SemaphoreSlim _workspaceGate = new(1, 1);
 
     private const string GenericFileFailure = "The file operation failed.";
 
@@ -229,10 +233,38 @@ public sealed class MessageDispatcher
                     }).ConfigureAwait(false);
                 }
 
-                case "openFile":
-                    return await RunFileAsync(type, id!, false, async () =>
+                case "workspace":
+                {
+                    var actionEl = root.GetProperty("action");
+                    var tokenEl = root.GetProperty("token");
+                    var nameEl = root.GetProperty("name");
+                    if (actionEl.ValueKind != JsonValueKind.String || tokenEl.ValueKind != JsonValueKind.String
+                        || nameEl.ValueKind != JsonValueKind.String) return Reject(type, id, "invalid workspace fields");
+                    var action = actionEl.GetString()!;
+                    var token = tokenEl.GetString()!;
+                    var name = nameEl.GetString()!;
+                    if (action is not ("choose" or "enter" or "up" or "refresh" or "folder" or "note" or "close")
+                        || (action is "choose" or "close" ? token != "" : !IsValidLinkId(token))
+                        || (action is "folder" or "note" ? !WorkspaceDirectory.ValidName(name) : name != "")
+                        || (action == "note" && !name.EndsWith(".md", StringComparison.OrdinalIgnoreCase)))
+                        return Reject(type, id, "invalid workspace action");
+                    return await RunFileAsync(type, id!, true, async () =>
                     {
-                        var r = await _actions.OpenFileAsync().ConfigureAwait(false);
+                        var listing = await _actions.WorkspaceAsync(action, token, name).ConfigureAwait(false);
+                        return Serialize(new { type = "workspaceListed", id, listing });
+                    }).ConfigureAwait(false);
+                }
+
+                case "openWorkspaceFile":
+                case "openFile":
+                {
+                    string? token = null;
+                    if (type == "openWorkspaceFile" && !TryReadLinkId(root.GetProperty("token"), out token))
+                        return Reject(type, id, "invalid entry");
+                    return await RunFileAsync(type, id!, token is not null, async () =>
+                    {
+                        var r = token is null ? await _actions.OpenFileAsync().ConfigureAwait(false)
+                            : await _actions.OpenWorkspaceFileAsync(token).ConfigureAwait(false);
                         return r is null
                             ? Serialize(new { type = "fileCancelled", id })
                             : Serialize(new
@@ -242,6 +274,7 @@ public sealed class MessageDispatcher
                             });
                     }).ConfigureAwait(false);
 
+                }
                 case "writeFile":
                 {
                     if (!TryReadLinkId(root.GetProperty("linkId"), out var linkId)) return Reject(type, id, "invalid linkId");
@@ -406,12 +439,13 @@ public sealed class MessageDispatcher
     /// </summary>
     private async Task<string?> RunFileAsync(string type, string id, bool gated, Func<Task<string>> action)
     {
+        var gate = type is "workspace" or "openWorkspaceFile" ? _workspaceGate : _fileGate;
         var held = false;
         try
         {
             if (gated)
             {
-                await _fileGate.WaitAsync().ConfigureAwait(false);
+                await gate.WaitAsync().ConfigureAwait(false);
                 held = true;
             }
             return await action().ConfigureAwait(false);
@@ -437,7 +471,7 @@ public sealed class MessageDispatcher
         }
         finally
         {
-            if (held) _fileGate.Release();
+            if (held) gate.Release();
         }
     }
 

@@ -348,9 +348,29 @@
       }, { timeout: false });
     }
 
-    async function openFile() {
+    async function workspace(action, token = '', name = '') {
       if (!isDesktop) throw noFiles();
-      return request('openFile', {}, (m, resolve, reject) => {
+      if (!['choose', 'enter', 'up', 'refresh', 'folder', 'note', 'close'].includes(action) ||
+          (['choose', 'close'].includes(action) ? token !== '' : !isLinkId(token)) ||
+          (['folder', 'note'].includes(action) ? !isFileName(name) || name.length > 120 : name !== '')) throw invalid('workspace');
+      return request('workspace', { action, token, name }, (m, resolve, reject) => {
+        if (m.type !== 'workspaceListed') { reject(unexpected()); return; }
+        const list = m.listing;
+        if (list === null && (action === 'choose' || action === 'close')) { resolve(null); return; }
+        if (!list || !isLinkId(list.token) || !Array.isArray(list.trail) || !list.trail.length ||
+            !list.trail.every(isFileName) || typeof list.truncated !== 'boolean' || !Array.isArray(list.entries) ||
+            list.entries.length > 1000 || !list.entries.every((e) => e && isLinkId(e.token) && isFileName(e.name) && typeof e.folder === 'boolean')) {
+          reject(unexpected());
+          return;
+        }
+        resolve(list);
+      }, { timeout: false });
+    }
+
+    async function openFile(token = null) {
+      if (!isDesktop) throw noFiles();
+      if (token !== null && !isLinkId(token)) throw invalid('entry');
+      const accept = (m, resolve, reject) => {
         if (m.type === 'fileOpened') {
           const link = linkOf(m);
           if (link && typeof m.text === 'string' && typeof m.alreadyLinked === 'boolean') {
@@ -358,7 +378,9 @@
           } else reject(unexpected());
         } else if (m.type === 'fileCancelled') resolve({ opened: false });
         else reject(unexpected());
-      }, { timeout: false });
+      };
+      return token === null ? request('openFile', {}, accept, { timeout: false })
+        : request('openWorkspaceFile', { token }, accept, { timeout: false });
     }
 
     async function writeFile(linkId, text, force) {
@@ -430,7 +452,7 @@
     }
 
     return { isDesktop, maxStateChars, loadState, saveState, peekState, removeLegacy, quarantine, quarantinedKeys, removeQuarantined, setHostTheme, exportFile, onFlushRequest,
-      saveAsFile, openFile, writeFile, readFile, matchesLastWrite, checkFiles, unlinkFile, revealFile, pruneLinks, onOpenRequested,
+      saveAsFile, openFile, workspace, writeFile, readFile, matchesLastWrite, checkFiles, unlinkFile, revealFile, pruneLinks, onOpenRequested,
     };
   }
 

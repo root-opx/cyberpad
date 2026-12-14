@@ -44,6 +44,77 @@ public sealed class HostFileActionsTests : IDisposable
 
     private string Doc(string name) => Path.Combine(_docs, name);
 
+    [Fact]
+    public async Task Workspace_CreatesNestedFiles_ReusesLinks_AndClosesOnlyTheListing()
+    {
+        _host.AskWorkspacePath = () => _docs;
+        File.WriteAllText(Doc("ignored.exe"), "not a note");
+        var root = (await _host.WorkspaceAsync("choose", "", ""))!;
+        Assert.Empty(root.Entries);
+        Assert.Equal("docs", Assert.Single(root.Trail));
+        var after = (await _host.WorkspaceAsync("folder", root.Token, "Progetto"))!;
+        var folder = Assert.Single(after.Entries);
+        Assert.True(folder.Folder);
+        Assert.True(Directory.Exists(Doc("Progetto")));
+        await Assert.ThrowsAsync<StoreException>(() => _host.OpenWorkspaceFileAsync(folder.Token));
+        await Assert.ThrowsAsync<StoreException>(() => _host.WorkspaceAsync("note", root.Token, "old.md"));
+        var sub = (await _host.WorkspaceAsync("enter", folder.Token, ""))!;
+        Assert.Equal(new[] { "docs", "Progetto" }, sub.Trail);
+        var created = (await _host.WorkspaceAsync("note", sub.Token, "Caffè.md"))!;
+        var child = Assert.Single(created.Entries);
+        var path = Path.Combine(Doc("Progetto"), child.Name);
+        Assert.Equal("", File.ReadAllText(path));
+        var opened = (await _host.OpenWorkspaceFileAsync(child.Token))!;
+        Assert.False(opened.AlreadyLinked);
+        Assert.Equal(child.Name, opened.Name);
+        await _host.WriteFileAsync(opened.LinkId, "# First", false);
+        Assert.Equal("# First", File.ReadAllText(path));
+        await Assert.ThrowsAsync<StoreException>(() => _host.WorkspaceAsync("note", created.Token, child.Name));
+        Assert.Equal("# First", File.ReadAllText(path));
+        var same = (await _host.OpenWorkspaceFileAsync(child.Token))!;
+        Assert.True(same.AlreadyLinked);
+        Assert.Equal(opened.LinkId, same.LinkId);
+        var back = (await _host.WorkspaceAsync("up", created.Token, ""))!;
+        await Assert.ThrowsAsync<StoreException>(() => _host.OpenWorkspaceFileAsync(child.Token));
+        await Assert.ThrowsAsync<StoreException>(() => _host.WorkspaceAsync("up", back.Token, ""));
+        Assert.Null(await _host.WorkspaceAsync("close", "", ""));
+        await Assert.ThrowsAsync<StoreException>(() => _host.WorkspaceAsync("refresh", back.Token, ""));
+        await _host.WriteFileAsync(opened.LinkId, "# Still open", false);
+        Assert.Equal("# Still open", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task Workspace_CancelKeepsTheFolder_ChangingItRevokesEntries_DataFolderIsExcluded()
+    {
+        _host.AskWorkspacePath = () => _root;
+        var listing = (await _host.WorkspaceAsync("choose", "", ""))!;
+        Assert.Equal("docs", Assert.Single(listing.Entries).Name);
+        _host.AskWorkspacePath = () => null;
+        Assert.Null(await _host.WorkspaceAsync("choose", "", ""));
+        var again = (await _host.WorkspaceAsync("refresh", listing.Token, ""))!;
+        _host.AskWorkspacePath = () => _data;
+        await Assert.ThrowsAsync<StoreException>(() => _host.WorkspaceAsync("choose", "", ""));
+        _host.AskWorkspacePath = () => _docs;
+        await _host.WorkspaceAsync("choose", "", "");
+        await Assert.ThrowsAsync<StoreException>(() => _host.WorkspaceAsync("enter", again.Entries[0].Token, ""));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("..")]
+    [InlineData("../bad")]
+    [InlineData(@"..\escape")]
+    [InlineData(@"C:\outside")]
+    [InlineData("bad:stream")]
+    [InlineData("bad.")]
+    [InlineData("bad ")]
+    [InlineData("NUL.md")]
+    [InlineData("COM1")]
+    [InlineData("aux .txt")]
+    [InlineData("bad\u202e.md")]
+    public void Workspace_RejectsInvalidChildNames(string name) => Assert.False(WorkspaceDirectory.ValidName(name));
+
+
     private async Task<FileLinkResult> SaveAs(string path, LinkFormat? format = null, string text = "hello", string? relink = null)
     {
         _host.AskSavePath = (_, _) => path;

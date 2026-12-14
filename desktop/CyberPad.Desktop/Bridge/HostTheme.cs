@@ -31,9 +31,9 @@ public static class HostThemes
     {
         HostTheme.Amber => new TitleBarColors(Rgb(0x1f1508), Rgb(0xffcc75), Rgb(0x4f3615)),
         HostTheme.Terminal => new TitleBarColors(Rgb(0x031203), Rgb(0x33ff66), Rgb(0x0d3d10)),
-        HostTheme.Light => new TitleBarColors(Rgb(0xf0f0ea), Rgb(0x1b1b1f), Rgb(0xbfbfb4)),
-        HostTheme.Dark => new TitleBarColors(Rgb(0x1c1f26), Rgb(0xe3e6ec), Rgb(0x3a404c)),
-        _ => new TitleBarColors(Rgb(0x191338), Rgb(0xece6ff), Rgb(0x362a72)),
+        HostTheme.Light => new TitleBarColors(Rgb(0xf3f5fa), Rgb(0x1d2336), Rgb(0xd6dbe7)),
+        HostTheme.Dark => new TitleBarColors(Rgb(0x191d24), Rgb(0xeef1f6), Rgb(0x313744)),
+        _ => new TitleBarColors(Rgb(0x161a2b), Rgb(0xeeedf9), Rgb(0x2b3249)),
     };
 
     /// <summary>
@@ -44,9 +44,9 @@ public static class HostThemes
     {
         HostTheme.Amber => Rgb(0x1a1106),
         HostTheme.Terminal => Rgb(0x010801),
-        HostTheme.Light => Rgb(0xfafaf7),
-        HostTheme.Dark => Rgb(0x16181d),
-        _ => Rgb(0x140f2e),
+        HostTheme.Light => Rgb(0xfcfcfe),
+        HostTheme.Dark => Rgb(0x14171c),
+        _ => Rgb(0x101320),
     };
 
     /// <summary>The Windows immersive dark mode flag: off for Light, on for every other theme.</summary>

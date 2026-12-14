@@ -8,6 +8,13 @@ namespace CyberPad.Desktop.Tests;
 internal sealed class FakeHostActions : IHostActions
 {
     public string Version => "1.0.0";
+    public WorkspaceListing? WorkspaceResult { get; set; }
+    public Task<WorkspaceListing?> WorkspaceAsync(string action, string token, string name)
+    {
+        Calls++;
+        return Task.FromResult(WorkspaceResult);
+    }
+    public Task<FileOpenResult?> OpenWorkspaceFileAsync(string token) => OpenFileAsync();
     public string DataDir => @"C:\data";
     public (string?, string?) LoadResult = ("m", "b");
     public string? Saved;

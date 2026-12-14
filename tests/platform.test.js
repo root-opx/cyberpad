@@ -232,6 +232,27 @@ test('saveAsFile posts saveAsFile or relinkFile and maps fileLinked/fileCancelle
   assert.deepEqual(await b, { linked: false });
 });
 
+test('workspace requests use only listing tokens, child names and typed replies', async () => {
+  const { fake, p } = desktop();
+  const entry = { token: 'b'.repeat(32), name: 'draft.md', folder: false };
+  const listing = { token: LK, trail: ['Project'], entries: [entry], truncated: false };
+  const choose = p.workspace('choose');
+  assert.deepEqual(fake.posted.at(-1), { type: 'workspace', id: lastId(fake), action: 'choose', token: '', name: '' });
+  fake.reply({ type: 'workspaceListed', id: lastId(fake), listing });
+  assert.deepEqual(await choose, listing);
+  const open = p.openFile(entry.token);
+  assert.deepEqual(fake.posted.at(-1), { type: 'openWorkspaceFile', id: lastId(fake), token: entry.token });
+  fake.reply({ type: 'fileOpened', id: lastId(fake), name: entry.name, format: 'md', text: 'a', alreadyLinked: false, linkId: LK });
+  assert.equal((await open).text, 'a');
+  const refresh = p.workspace('refresh', LK);
+  fake.reply({ type: 'workspaceListed', id: lastId(fake), listing: { ...listing, trail: ['some/path'] } });
+  await assert.rejects(refresh, /unexpected reply/);
+  const count = fake.posted.length;
+  await assert.rejects(p.workspace('folder', LK, '../dir'));
+  await assert.rejects(p.openFile('draft.md'));
+  assert.equal(fake.posted.length, count);
+});
+
 test('malformed host replies are rejected', async () => {
   const { fake, p } = desktop();
   const bad = [
@@ -595,7 +616,7 @@ test('quarantinedKeys is bounded, empty on the desktop, and survives a storage t
 test('platform.js logs error names only, and has no bridge message beyond the ones the host already knows', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'js', 'platform.js'), 'utf8');
   const types = new Set([...src.matchAll(/request\((?:relink \? 'relinkFile' : )?'([A-Za-z]+)'/g)].map((m) => m[1]));
-  assert.deepEqual([...types].sort(), ['checkFiles', 'exportFile', 'load', 'matchesLastWrite', 'openFile', 'pruneLinks', 'quarantine', 'readFile', 'revealFile', 'save', 'saveAsFile', 'theme', 'unlinkFile', 'writeFile'].sort());
+  assert.deepEqual([...types].sort(), ['checkFiles', 'exportFile', 'load', 'matchesLastWrite', 'openFile', 'openWorkspaceFile', 'pruneLinks', 'quarantine', 'readFile', 'revealFile', 'save', 'saveAsFile', 'theme', 'unlinkFile', 'workspace', 'writeFile'].sort());
   for (const [, args] of src.matchAll(/console\.[a-z]+\(([^\n]*)\);/g)) {
     assert.match(args, /^'[a-z ]+', err && err\.name$/, args);
   }

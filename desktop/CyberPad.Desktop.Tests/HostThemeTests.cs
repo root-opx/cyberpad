@@ -23,11 +23,11 @@ public class HostThemeTests
     public void TryParse_RejectsEverythingElse(string? name) => Assert.False(HostThemes.TryParse(name, out _));
 
     [Theory]
-    [InlineData(HostTheme.Neon, 0x381319, 0xFFE6EC, 0x722A36)]
+    [InlineData(HostTheme.Neon, 0x2B1A16, 0xF9EDEE, 0x49322B)]
     [InlineData(HostTheme.Amber, 0x08151F, 0x75CCFF, 0x15364F)]
     [InlineData(HostTheme.Terminal, 0x031203, 0x66FF33, 0x103D0D)]
-    [InlineData(HostTheme.Light, 0xEAF0F0, 0x1F1B1B, 0xB4BFBF)]
-    [InlineData(HostTheme.Dark, 0x261F1C, 0xECE6E3, 0x4C403A)]
+    [InlineData(HostTheme.Light, 0xFAF5F3, 0x36231D, 0xE7DBD6)]
+    [InlineData(HostTheme.Dark, 0x241D19, 0xF6F1EE, 0x443731)]
     public void ColorsFor_MatchTheCssTokens_AsColorRefs(HostTheme theme, int caption, int text, int border)
     {
         var c = HostThemes.ColorsFor(theme);
@@ -37,11 +37,11 @@ public class HostThemeTests
     }
 
     [Theory]
-    [InlineData(HostTheme.Neon, 0x2E0F14)]
+    [InlineData(HostTheme.Neon, 0x201310)]
     [InlineData(HostTheme.Amber, 0x06111A)]
     [InlineData(HostTheme.Terminal, 0x010801)]
-    [InlineData(HostTheme.Light, 0xF7FAFA)]
-    [InlineData(HostTheme.Dark, 0x1D1816)]
+    [InlineData(HostTheme.Light, 0xFEFCFC)]
+    [InlineData(HostTheme.Dark, 0x1C1714)]
     public void BackgroundFor_MatchesTheCssVoidToken_AsColorRefs(HostTheme theme, int expected) =>
         Assert.Equal(expected, HostThemes.ToColorRef(HostThemes.BackgroundFor(theme)));
 

@@ -146,7 +146,7 @@ test('Start from: the built-in colours are the stylesheet\'s own, and any other 
   for (const bad of ['system', 'custom', '__proto__', 'constructor', 'length', '0', 0, null, undefined]) assert.equal(theme.builtIn(bad), null, String(bad));
   const a = theme.builtIn('neon');
   a[0] = '#000000';
-  assert.equal(theme.builtIn('neon')[0], '#140f2e', 'a copy each time');
+  assert.equal(theme.builtIn('neon')[0], '#101320', 'a copy each time');
 });
 
 // ---------------------------------------------------------------- stored settings

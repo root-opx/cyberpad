@@ -20,11 +20,11 @@
   // The built-in themes' own nine colours, for "Start from". A test keeps them equal to css/style.css.
   const BUILT_IN_NAMES = Object.freeze(['neon', 'amber', 'terminal', 'light', 'dark']);
   const BUILT_IN_COLOURS = Object.freeze([
-    Object.freeze(['#140f2e', '#191338', '#231a4f', '#362a72', '#ece6ff', '#8f84c6', '#ff3ea5', '#3ff2e8', '#ffd23f']),
+    Object.freeze(['#101320', '#161a2b', '#1c2134', '#2b3249', '#eeedf9', '#a5afc6', '#ff78b9', '#65e8dc', '#ffbf78']),
     Object.freeze(['#1a1106', '#1f1508', '#2c1e0c', '#4f3615', '#ffcc75', '#a37b3e', '#ff7b1c', '#ffe0a3', '#ff5b3a']),
     Object.freeze(['#010801', '#031203', '#062006', '#0d3d10', '#33ff66', '#1c9a3d', '#c8ffd4', '#66ff8f', '#e0ff66']),
-    Object.freeze(['#fafaf7', '#f0f0ea', '#e4e4dc', '#bfbfb4', '#1b1b1f', '#5d5d66', '#b3005e', '#00635f', '#8a5a00']),
-    Object.freeze(['#16181d', '#1c1f26', '#272b34', '#3a404c', '#e3e6ec', '#9aa3b2', '#ff8f5a', '#6cb6ff', '#f2cc60']),
+    Object.freeze(['#fcfcfe', '#f3f5fa', '#edf0f7', '#d6dbe7', '#1d2336', '#56627a', '#ad215f', '#006d6d', '#a25608']),
+    Object.freeze(['#14171c', '#191d24', '#252a35', '#313744', '#eef1f6', '#a6b0c1', '#ff9c6d', '#80c8ff', '#ffbf78']),
   ]);
 
   const COLOUR_RE = /^#[0-9a-f]{6}$/;

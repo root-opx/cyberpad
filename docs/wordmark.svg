@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="154" viewBox="-12 -8 220 53" role="img" aria-label="CyberPad">
+<rect x="-12" y="-8" width="220" height="53" rx="6" fill="#101320"/>
+<path d="M31 6H10L3 13v13l5 5h23" stroke="#ff78b9" stroke-width="5" fill="none"/>
+<path d="M14 14h18m-18 9h12" stroke="#65e8dc" stroke-width="4"/>
+<g transform="translate(43 9) scale(.96 .91)">
+<g stroke="#eeedf9" stroke-width="3.3" stroke-linecap="square" stroke-linejoin="miter" fill="none" transform="translate(0 0)">
+<path d="M14 2H5L2 5V15L5 18H14" transform="translate(0 0)"/>
+<path d="M2 2V6L8 12L14 6V2M8 12V18" transform="translate(20 0)"/>
+<path d="M2 2H12L14 4V8L12 10H2M12 10L14 12V16L12 18H2M2 2V18" transform="translate(40 0)"/>
+<path d="M14 2H2V18H14M2 10H11" transform="translate(60 0)"/>
+<path d="M2 18V2H12L14 4V9L12 11H2M8 11L14 18" transform="translate(80 0)"/>
+<path d="M2 18V2H12L14 4V9L12 11H2" transform="translate(100 0)"/>
+<path d="M2 18V6L6 2H10L14 6V18M2 12H14" transform="translate(120 0)"/>
+<path d="M2 2H10L14 6V14L10 18H2Z" transform="translate(140 0)"/>
+</g>
+</g>
+</svg>

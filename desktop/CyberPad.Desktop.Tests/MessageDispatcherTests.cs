@@ -18,6 +18,33 @@ public class MessageDispatcherTests
     private static JsonElement Parse(string? json) => JsonDocument.Parse(json!).RootElement;
 
     [Fact]
+    public async Task Workspace_ValidatesTokensAndNames_AndRepliesInCamelCase()
+    {
+        var (dispatcher, fake, _) = Make();
+        const string token = "0123456789abcdef0123456789abcdef";
+        foreach (var request in new object[] {
+            new { type = "workspace", id = "1", action = "enter", token = "path", name = "" },
+            new { type = "workspace", id = "2", action = "folder", token, name = "../x" },
+            new { type = "workspace", id = "3", action = "note", token, name = "bad.exe" },
+            new { type = "workspace", id = "4", action = "choose", token = "", name = "somewhere" },
+            new { type = "workspace", id = "5", action = "refresh", token, name = "", path = "other" },
+            new { type = "openWorkspaceFile", id = "6", token = @"C:\foo.md" },
+        })
+        {
+            var bad = Parse(await dispatcher.HandleAsync(Src, JsonSerializer.Serialize(request)));
+            Assert.Equal("rejected", bad.GetProperty("type").GetString());
+        }
+        Assert.Equal(0, fake.Calls);
+        fake.WorkspaceResult = new(token, new[] { "My project" }, new[] { new Files.WorkspaceEntry(token, "File.md", false) }, false);
+        var result = Parse(await dispatcher.HandleAsync(Src, """{"type":"workspace","action":"choose","id":"7","token":"","name":""}"""));
+        Assert.Equal("workspaceListed", result.GetProperty("type").GetString());
+        var listing = result.GetProperty("listing");
+        Assert.Equal("File.md", listing.GetProperty("entries")[0].GetProperty("name").GetString());
+        Assert.False(listing.GetProperty("truncated").GetBoolean());
+    }
+
+
+    [Fact]
     public async Task Load_RepliesWithFilesVersionAndDataDir()
     {
         var (d, _, _) = Make();

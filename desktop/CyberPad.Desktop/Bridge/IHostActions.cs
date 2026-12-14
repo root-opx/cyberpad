@@ -31,6 +31,9 @@ public interface IHostActions
     /// <summary>Opens the next queued path, otherwise asks with the Open dialog. Null means the user cancelled.</summary>
     Task<FileOpenResult?> OpenFileAsync();
 
+    Task<WorkspaceListing?> WorkspaceAsync(string action, string token, string name);
+    Task<FileOpenResult?> OpenWorkspaceFileAsync(string token);
+
     Task<WriteOutcome> WriteFileAsync(string linkId, string text, bool force);
 
     /// <returns>The file's text, or null if the file is missing.</returns>
