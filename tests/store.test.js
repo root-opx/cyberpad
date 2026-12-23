@@ -174,6 +174,14 @@ test('import file checks: extension allow-list, double extensions, size', () => 
   assert.throws(() => store.checkImportFile('a.txt', -1), store.StoreError);
 });
 
+test('import file checks: an .xml file may be as large as an Nmap scan, any other text stays at 2 MB', () => {
+  assert.equal(store.checkImportFile('scan.xml', store.LIMITS.scanBytes), 'xml');
+  assert.throws(() => store.checkImportFile('scan.xml', store.LIMITS.scanBytes + 1), { message: 'That file is too large. The limit is 20 MB.' });
+  assert.throws(() => store.checkImportFile('page.html', store.LIMITS.importBytes + 1), { message: 'That file is too large. The limit is 2 MB.' });
+  assert.doesNotThrow(() => store.checkTextSize(store.LIMITS.importBytes));
+  for (const bad of [store.LIMITS.importBytes + 1, -1, NaN, undefined]) assert.throws(() => store.checkTextSize(bad), store.StoreError);
+});
+
 test('import decoding rejects non-UTF-8 and binary', () => {
   assert.equal(store.decodeImportBytes(new TextEncoder().encode('\ufeffhi\r\nthere')), 'hi\nthere');
   assert.throws(() => store.decodeImportBytes(new Uint8Array([0xff, 0xfe, 0x00])), store.StoreError);

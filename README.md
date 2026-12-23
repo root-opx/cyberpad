@@ -234,6 +234,13 @@ Encrypting notes one by one leaves the rest in plain text: the other notes, ever
 - `/ioc` inserts an IOC tracking table, `/timeline` an incident timeline table that starts with the current UTC time, and `/utc` a UTC timestamp such as `2026-11-23 14:05:12 UTC`.
 - The same templates are in the palette under Insert. Block templates always start on a new line.
 
+**Nmap import** (palette group "File")
+- Drop the XML file of a scan (`nmap -oX scan.xml …`) on the window, or use **Import Nmap scan…** or **Import a file**. One scan becomes one Markdown note: the command, a table with host, name, port, service and version, a section for each host with its script output, and the hosts that are up without listed ports.
+- A dialog first shows how many hosts and ports were found, and asks for the folder, the language of the headings (English or Italian), and whether to include script output, include ports in the state `open|filtered`, and encrypt the note. Closed and filtered ports are only counted.
+- A scan that was interrupted gives the hosts that are complete in the file, with a warning in the note. No finding is created: write those with `/finding`.
+- Names, banners and script output come from the scanned machines, so they are shown as plain words, inline code or code blocks: they cannot become links, images, headings or findings. A file with its own document type or entities is refused.
+- Limits: 20 MB for the file, 2,000 table rows, 20,000 characters for each script output and 950,000 for the note. The note says what was left out. Any other `.xml` file is imported as an XML note, up to 2 MB as before.
+
 **Pentest report** (palette group "Security")
 - **Build pentest report from this folder…** (for a note that is in a folder) collects every finding written with the `/finding` template in the Markdown notes of that folder — and its subfolders when **Include subfolders** is ticked (on by default) — and creates a report note in the same folder. Script notes and earlier reports are not read.
 - A finding starts at a heading of any level whose text starts with `Finding:` and ends before the next heading of the same or a higher level. A `Finding:` heading of any level, also a deeper one inside another finding, always starts a new finding and ends the one before it, so no text is copied twice. A note can hold several findings, and text outside a finding is not copied. Headings inside a fenced code block or a block quote do not start or end a finding. Headings, code blocks and quotes are recognised exactly as the preview recognises them.
@@ -646,6 +653,10 @@ Manual checks for the desktop app:
   - Find a pattern that lies across offset 4096 (0x1000): it is marked at the end of the first page and at the top of the second.
   - Both ways of giving a file work in the desktop app: **Choose a file…** opens the Windows file dialog, and a file dropped on the window while the dialog is open shows in the hex view and does not become a note.
   - With an encrypted note unlocked, lock (`Alt+L`) while the hex view is open: the dialog closes.
+- Nmap import:
+  - Drop a scan saved with `nmap -oX` on the window: the dialog shows the numbers, and the note has the table and the script output. **Import Nmap scan…** does the same with a file dialog.
+  - Turn on **Encrypt the note**: only the ciphertext is in the saved data. With another encrypted note unlocked, lock (`Alt+L`) while either dialog is open: it closes and no note is created.
+  - An ordinary `.xml` file still becomes an XML note, and one over 2 MB is refused.
 - Images in notes (none of this can be tested without a browser: decoding, the canvas and blob addresses do not exist in Node):
   - Paste a screenshot into a Markdown note: it shows in the preview; close and reopen the app: still there. Drop a PNG on the editor and use **Insert image…**: the same.
   - Encrypt the note and look at `notes.json`: no `data` field in plain form for that note, only `{ id, cipher }`; lock it: the picture disappears from the preview and from the reference pane; unlock: it is back.
@@ -713,13 +724,14 @@ js/core/            pure logic, also loaded by Node tests
   cvss4data.js      CVSS 4.0 score tables from FIRST's reference calculator (data only, BSD-2-Clause)
   pentest.js        pentest report: finding parser, severity, details check and report builder
   netcalc.js        IPv4/IPv6 subnet calculator
+  nmap.js           Nmap XML import: bounded reader for hostile files, summary, Markdown note
   refpane.js        reference pane decisions: layout, swap, what a delete leaves
   hexview.js        hex view: rows, file signatures, byte search, strings, offsets
   diff.js           bounded line-based Myers diff, inline word highlights, hunks and deterministic fallback
   codeedit.js       script-mode languages, indentation rules, comment toggle and line moves
   highlight.js      syntax-colouring tokenizer and bracket matching
   ctf.js            CTF codecs, decoding search, flag finder, templates and report
-js/ui/              DOM helpers: diff view (diffview.js), screenshot redaction (redact.js), MathML builder (mathml.js), renderer, caret position, sound
+js/ui/              DOM helpers: diff view (diffview.js), screenshot redaction (redact.js), Nmap import form (nmap.js), MathML builder (mathml.js), renderer, caret position, sound
 js/early-theme.js   applies the last theme (and a Custom theme's colours) before first paint
 js/platform.js      storage and file adapter (browser or desktop host)
 js/app.js           application controller
