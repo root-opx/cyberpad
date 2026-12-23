@@ -72,10 +72,15 @@
     return { text: `${header} | |\n`, caret: header.length, block: true };
   }
 
-  function isoWeek(d) {
+  /** The Thursday of the day's week: an ISO week belongs to the year its Thursday is in. */
+  function isoThursday(d) {
     const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-    const day = date.getUTCDay() || 7;
-    date.setUTCDate(date.getUTCDate() + 4 - day);
+    date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
+    return date;
+  }
+
+  function isoWeek(d) {
+    const date = isoThursday(d);
     const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
     return Math.ceil(((date - yearStart) / 86400000 + 1) / 7);
   }
@@ -442,7 +447,7 @@
     { name: 'now', desc: 'Date and time', expand: (c) => `${ymd(c.now)} ${hm(c.now)}` },
     { name: 'iso', desc: 'ISO 8601 timestamp', expand: (c) => c.now.toISOString() },
     { name: 'unix', desc: 'Unix timestamp', expand: (c) => String(Math.floor(c.now.getTime() / 1000)) },
-    { name: 'week', desc: 'ISO week number', expand: (c) => `Week ${isoWeek(c.now)}, ${c.now.getFullYear()}` },
+    { name: 'week', desc: 'ISO week number', expand: (c) => `Week ${isoWeek(c.now)}, ${isoThursday(c.now).getUTCFullYear()}` },
     { name: 'utc', desc: 'UTC timestamp for timelines', expand: (c) => utcStamp(c.now) },
     { name: 'finding', desc: 'Pentest finding template', expand: (c) => findingTemplate(c.now) },
     { name: 'ioc', desc: 'IOC tracking table', expand: (c) => iocTableTemplate(c.now) },

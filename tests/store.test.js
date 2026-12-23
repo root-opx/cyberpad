@@ -114,6 +114,56 @@ test('backup import validates and re-ids collisions', () => {
   assert.throws(() => store.parseBackup('nope'), store.StoreError);
 });
 
+test('splitKnown: a backup imported again brings only the notes that are not here yet', () => {
+  const nid = (n) => `1f8fad5b-d9cb-469f-a165-${String(n).padStart(12, '0')}`;
+  const read = (notes) => store.parseBackup(store.makeBackup(notes));
+  const old = { ...store.createNote('old', 5, nid(1)), history: [{ t: 1, body: 'older' }] };
+  const enc = { ...store.createNote('', 6, nid(2)), cipher: { ...ENV } };
+  const twin = store.createNote('old', 5, nid(3)); // same text and time as the first, in the same backup
+  const backup = read([old, enc, twin]);
+
+  const empty = store.splitKnown([], backup);
+  assert.deepEqual([empty.fresh.length, empty.known], [3, 0], 'nothing is dropped because of another note of the same backup');
+  let held = store.mergeNotes([], empty.fresh).notes;
+  assert.deepEqual([store.splitKnown(held, backup).fresh.length, store.splitKnown(held, backup).known], [0, 3]);
+
+  // Moved, pinned or kept as an earlier version changes nothing about the text: still known.
+  held = held.map((n) => ({ ...n, pinned: true, folder: 'work' }));
+  assert.equal(store.splitKnown(held, backup).known, 3);
+
+  // Changed since: the backup's text comes in once as a new note, and is known the next time.
+  held = [{ ...old, body: 'new', updated: 9 }, enc, twin].map((n) => ({ ...n }));
+  held[2].body = 'also changed';
+  const again = store.splitKnown(held, backup);
+  assert.deepEqual([again.fresh.map((n) => n.id), again.known], [[nid(1), nid(3)], 1]);
+  held = store.mergeNotes(held, again.fresh).notes;
+  assert.equal(held.length, 5);
+  assert.equal(store.splitKnown(held, backup).known, 3);
+
+  // An earlier version, another ciphertext or a picture that is not here is never lost.
+  assert.equal(store.splitKnown([{ ...old, history: [] }], read([old])).known, 0);
+  assert.equal(store.splitKnown([{ ...enc, cipher: { ...ENV, data: 'BBBB' } }], read([enc])).known, 0);
+  assert.equal(store.splitKnown([store.createNote('old', 7, nid(9))], read([twin])).known, 0, 'the same text written at another time is another note');
+  const pic = (id) => [{ id: id.repeat(32) }];
+  assert.equal(store.splitKnown([{ ...twin, images: pic('a') }], [{ ...twin, images: pic('a') }]).known, 1);
+  assert.equal(store.splitKnown([{ ...twin, images: pic('b') }], [{ ...twin, images: pic('a') }]).known, 0);
+});
+
+test('importing a backup leaves out the notes that are here, before any picture is checked, and says how many', () => {
+  const app = require('node:fs').readFileSync(require('node:path').join(__dirname, '../js/app.js'), 'utf8').replace(/\r\n/g, '\n');
+  const imp = app.slice(app.indexOf('async function importFiles(files) {'), app.indexOf('// --------------------------------------------------------- linked files'));
+  const at = imp.indexOf('store.splitKnown(S.notes, ');
+  assert.ok(at > 0 && at < imp.indexOf('imagesOf(n).length'));
+  assert.match(imp, /already here/);
+});
+
+test('auto-lock: the mouse wheel and a finger that scrolls count as activity, movement and scripted scrolling do not', () => {
+  const app = require('node:fs').readFileSync(require('node:path').join(__dirname, '../js/app.js'), 'utf8');
+  const m = /for \(const type of \[([^\]]*)\]\) \{?\s*document\.addEventListener\(type, \(\) => \{ S\.lastActive = Date\.now\(\); \}, \{ passive: true, capture: true \}\);/.exec(app);
+  assert.ok(m);
+  assert.deepEqual(m[1].split(',').map((s) => s.trim().slice(1, -1)), ['pointerdown', 'wheel', 'touchmove']);
+});
+
 test('import file checks: extension allow-list, double extensions, size', () => {
   assert.equal(store.checkImportFile('notes.md', 10), 'md');
   assert.equal(store.checkImportFile('my.meeting.notes.txt', 10), 'txt');

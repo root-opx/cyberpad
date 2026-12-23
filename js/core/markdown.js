@@ -113,11 +113,16 @@
     return re.exec(src);
   }
 
+  const MAX_LINK_ADDRESS = 2000;
+  const URL_TAIL = /[.,;:!?'"*_~]/;
+
   const INLINE = {
     code: /`([^`\n]+)`/y,
     wiki: /\[\[([^[\]\n|]{1,200})(?:\|([^[\]\n]{1,200}))?\]\]/y,
     fnref: /\[\^([A-Za-z0-9_-]{1,40})\](?!\()/y,
-    link: /\[([^\]\n]{1,500})\]\(([^()\s]{1,2000})\)/y,
+    // A link is read in three steps (see linkAt): the label, the address, and the end with an optional title.
+    linkLabel: /\[([^\]\n]{1,500})\]\(/y,
+    linkEnd: /(?:[ \t]{1,20}(?:"([^"\n]{0,500})"|'([^'\n]{0,500})'))?[ \t]{0,20}\)/y,
     // The one image form: a picture stored with the note, by its id (see where it is used).
     image: /!\[([^[\]\n]{0,200})\]\(cyberpad-image:([0-9a-f]{32})\)/y,
     strong: /\*\*(?=\S)([^\n]*?\S)\*\*/y,
@@ -127,13 +132,42 @@
     em: /\*(?=[^\s*])([^*\n]*?[^\s*])\*/y,
     emU: /_(?=[^\s_])([^_\n]*?[^\s_])_(?![\p{L}\p{N}])/uy,
     tag: /#([\p{L}][\p{L}\p{N}_-]{0,49})/uy,
-    url: /https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"*_~]/y,
+    // Parentheses belong to a bare address when they are closed in it, as in /wiki/Foo_(bar) (see urlAt).
+    url: /https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*/y,
     cve: /CVE-\d{4}-\d{4,7}(?![\p{L}\p{N}])/iuy,
     cwe: /CWE-\d{1,5}(?![\p{L}\p{N}])/iuy,
     attack: /T(A?)\d{4}(?:\.\d{3})?(?![\p{L}\p{N}])/uy,
     // As cvss.findVectors: the second branch is the 3.x shape; only 4.0 has a metric with word values (U:Clear to U:Red).
     cvss: /CVSS:(?:4\.0(?:\/U:(?:Clear|Green|Amber|Red)|\/[A-Z]{1,3}:[A-Z]){1,40}|\d{1,2}\.\d{1,2}(?:\/[A-Z]{1,3}:[A-Z]){1,40})(?![\p{L}\p{N}:/])/uy,
   };
+
+  /** `[label](address)` or `[label](address "title")` at `i`, or null. Parentheses in the address must match. */
+  function linkAt(src, i) {
+    const label = matchAt(INLINE.linkLabel, src, i);
+    if (!label) return null;
+    const start = i + label[0].length;
+    const limit = Math.min(src.length, start + MAX_LINK_ADDRESS + 1);
+    let p = start;
+    let depth = 0;
+    for (; p < limit && !WS.test(src[p]); p++) {
+      if (src[p] === '(') depth++;
+      else if (src[p] === ')' && --depth < 0) break;
+    }
+    if (p === start || p - start > MAX_LINK_ADDRESS || depth > 0) return null;
+    const end = matchAt(INLINE.linkEnd, src, p);
+    if (!end) return null;
+    return { label: label[1], address: src.slice(start, p), title: end[1] || end[2] || '', length: p + end[0].length - i };
+  }
+
+  /** The bare web address at `i` without the punctuation that ends the sentence around it, or ''. */
+  function urlAt(src, i) {
+    const m = matchAt(INLINE.url, src, i);
+    if (!m) return '';
+    let end = m[0].length;
+    while (end > 0 && URL_TAIL.test(m[0][end - 1])) end--;
+    const url = m[0].slice(0, end);
+    return /^https?:\/\/../.test(url) ? url : '';
+  }
 
   const ESCAPABLE = /[\\`*_~[\]()#=!|>-]/;
   const WORDY = /[\p{L}\p{N}]/u;
@@ -301,10 +335,12 @@
         push({ type: 'image', id: m[2], alt: m[1] }, m[0].length);
         continue;
       }
-      if (!noLinks && ch === '[' && (m = matchAt(INLINE.link, src, i))) {
-        const href = safeUrl(m[2]);
+      if (!noLinks && ch === '[' && (m = linkAt(src, i))) {
+        const href = safeUrl(m.address);
         if (href) {
-          push({ type: 'link', href, children: parseInline(m[1], depth + 1, true, math, fnState) }, m[0].length);
+          const node = { type: 'link', href, children: parseInline(m.label, depth + 1, true, math, fnState) };
+          if (m.title) node.title = m.title;
+          push(node, m.length);
           continue;
         }
       }
@@ -336,10 +372,10 @@
         push({ type: 'tag', name: m[1].toLowerCase() }, m[0].length);
         continue;
       }
-      if (!noLinks && ch === 'h' && !WORDY.test(prev) && (m = matchAt(INLINE.url, src, i))) {
-        const href = safeUrl(m[0]);
+      if (!noLinks && ch === 'h' && !WORDY.test(prev) && (m = urlAt(src, i))) {
+        const href = safeUrl(m);
         if (href) {
-          push({ type: 'link', href, children: [{ type: 'text', value: m[0] }] }, m[0].length);
+          push({ type: 'link', href, children: [{ type: 'text', value: m }] }, m.length);
           continue;
         }
       }
@@ -482,7 +518,7 @@
       if (ch === '-') dashes++;
       else if (ch !== '|' && ch !== ':' && ch !== ' ' && ch !== '\t' && ch !== '\r') return false;
     }
-    if (dashes < 2) return false;
+    if (dashes < 2 && !line.includes('|')) return false; // a dash alone is a list item
 
     if (line[s] === '|') s++;
     if (e > s && line[e - 1] === '|') e--;
@@ -494,7 +530,7 @@
       if (i < e && line[i] === ':') i++;
       let d = 0;
       while (i < e && line[i] === '-') { d++; i++; }
-      if (d < 2) return false;
+      if (d < 1) return false;
       if (i < e && line[i] === ':') i++;
       while (i < e && WS.test(line[i])) i++;
       if (i === e) return true;

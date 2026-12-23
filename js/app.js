@@ -7316,13 +7316,14 @@
       id: 'csv-input',
       class: 'csv-input',
       autocomplete: 'off',
-      placeholder: 'Paste comma-separated (CSV) or tab-separated (TSV) rows…',
+      placeholder: 'Paste rows separated by commas or semicolons (CSV) or tabs (TSV)…',
       maxlength: String(tables.LIMITS.maxInput),
     });
     input.spellcheck = false;
     const delimSel = h('select', { id: 'csv-delim' },
       h('option', { value: 'auto' }, 'Auto-detect (CSV or TSV)'),
       h('option', { value: ',' }, 'Comma (CSV)'),
+      h('option', { value: ';' }, 'Semicolon (CSV)'),
       h('option', { value: '\t' }, 'Tab (TSV)'),
     );
     const errEl = h('p', { class: 'form-error', role: 'alert' });
@@ -9963,7 +9964,9 @@
         const type = store.fileTypeOf(ext);
         if (ext === 'json') {
           // Resolves false when the page was locked or cleared while the backup's images were being re-encoded.
-          const mergeIn = async (all, invalid, theirTemplates) => {
+          const mergeIn = async (backup, invalid, theirTemplates) => {
+            // Notes that are here already stay as they are: importing a backup again adds only what is missing.
+            const { fresh: all, known } = store.splitKnown(S.notes, backup);
             // The backup's images were validated like stored ones. That is not enough to keep them: each image of
             // a plain note is decoded and encoded again, as an added image is (reencodeImported).
             const pictures = all.reduce((sum, n) => sum + (n.cipher ? 0 : imagesOf(n).length), 0);
@@ -9982,6 +9985,7 @@
             const tm = templates.merge(S.templates, theirTemplates, SLASH_NAMES);
             if (tm.added) { S.templates = tm.templates; templatesAdded += tm.added; }
             toast(`Imported ${merged.added} note${merged.added === 1 ? '' : 's'} from ${file.name}${merged.skipped ? `; ${merged.skipped} skipped because the note limit was reached` : ''}.`
+              + (known ? ` ${plural(known, 'note')} ${known === 1 ? 'was' : 'were'} already here and ${known === 1 ? 'was' : 'were'} not added again.` : '')
               + (tm.added ? ` ${plural(tm.added, 'template')} added.` : '')
               + (tm.skipped ? ` ${plural(tm.skipped, 'template')} skipped (a template or a quick insert with that name exists already, or the limit of ${templates.LIMITS.count} was reached).` : '')
               + (checked.kept ? ` ${plural(checked.kept, 'picture')} checked and re-encoded.` : '')
@@ -11475,7 +11479,11 @@
     });
 
     document.addEventListener('keydown', onGlobalKeydown);
-    document.addEventListener('pointerdown', () => { S.lastActive = Date.now(); }, { passive: true });
+    // Reading counts as activity: the wheel or a finger that scrolls. Mouse movement does not (a mouse that trembles on
+    // the desk would keep notes unlocked), nor does a scroll event, which the page can cause itself.
+    for (const type of ['pointerdown', 'wheel', 'touchmove']) {
+      document.addEventListener(type, () => { S.lastActive = Date.now(); }, { passive: true, capture: true });
+    }
 
     // The desktop host asks for a flush before closing instead.
     if (!platform.isDesktop) {

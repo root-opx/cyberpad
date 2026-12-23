@@ -1043,6 +1043,32 @@
     return { notes: [...existing, ...added], added: added.length, skipped: incoming.length - added.length };
   }
 
+  /**
+   * The notes of a backup that are not here yet, and how many are: { fresh, known }. A note is known when one that is
+   * here has its id or its creation time and holds everything it holds: the same text (or the same ciphertext), its
+   * earlier versions and its pictures, by id. Folder, pin and script language are not compared: they are how the user
+   * arranges a note now. Only the notes that were here before count, so two equal notes of one backup both come in.
+   */
+  function splitKnown(existing, incoming) {
+    const textOf = (n) => (n.cipher ? n.cipher.data : n.body);
+    const byText = new Map();
+    for (const n of existing) {
+      const list = byText.get(textOf(n));
+      if (list) list.push(n); else byText.set(textOf(n), [n]);
+    }
+    const holds = (held, n) => {
+      if (held.id !== n.id && held.created !== n.created) return false;
+      if (Boolean(held.cipher) !== Boolean(n.cipher)) return false;
+      if (n.cipher && ['iter', 'salt', 'iv', 'data'].some((k) => held.cipher[k] !== n.cipher[k])) return false;
+      const bodies = new Set(held.history.map((v) => v.body).concat(held.body));
+      if (!n.history.every((v) => bodies.has(v.body))) return false;
+      const pictures = new Set((held.images || []).map((e) => e.id));
+      return (n.images || []).every((e) => pictures.has(e.id));
+    };
+    const fresh = incoming.filter((n) => !(byText.get(textOf(n)) || []).some((held) => holds(held, n)));
+    return { fresh, known: incoming.length - fresh.length };
+  }
+
   /** Check a file name and size before reading it. Returns the extension. */
   function checkImportFile(name, size) {
     if (typeof name !== 'string' || name.length === 0 || name.length > 255) throw new StoreError('That file name is not supported.');
@@ -1079,6 +1105,6 @@
     validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,
     TEXT_WIDTH_MIN, TEXT_WIDTH_MAX, TEXT_WIDTH_DEFAULT, TEXT_WIDTH_FULL, TEXT_WIDTH_PRESETS, validTextWidth, clampTextWidth, nextTextWidth, textWidthLabel,
     SPLIT_RATIO_MIN, SPLIT_RATIO_MAX, SPLIT_RATIO_DEFAULT, validSplitRatio, clampSplitRatio, stepSplitRatio,
-    makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, mergeNotes, checkImportFile, decodeImportBytes,
+    makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, splitKnown, mergeNotes, checkImportFile, decodeImportBytes,
   };
 });
