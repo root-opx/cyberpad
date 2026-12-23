@@ -612,7 +612,7 @@
   const REF_FORM_RE = /!\[([^[\]\n]{0,200})\]\(cyberpad-image:([0-9a-f]{32})\)/g;
 
   const EXPORT_LINE_MAX = 5000; // a longer line is plain text in the preview, so nothing in it is a picture
-  const FENCE_OPEN_RE = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]{0,30})\s*$/; // as the Markdown parser's
+  const FENCE_OPEN_RE = /^\s{0,3}(`{3,}(?=[^`]*$)|~{3,})/; // as the Markdown parser's
   const QUOTE_MARKS_RE = /^(?:\s{0,3}>\s?){1,8}/;
   // In order: an escaped character, a code span, the image form. Only the last is ever rewritten.
   const EXPORT_RE = /\\[^\n]|`[^`\n]+`|!\[([^[\]\n]{0,200})\]\(cyberpad-image:([0-9a-f]{32})\)/g;

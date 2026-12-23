@@ -26,7 +26,9 @@
   });
 
   const RE = {
-    fence: /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]{0,30})\s*$/,
+    // Any text may follow the opening characters, but after backticks it cannot hold another one: that is inline code.
+    fence: /^\s{0,3}(`{3,}(?=[^`]*$)|~{3,})/,
+    fenceLang: /^\s*([\w+#.-]{1,30})(?=[\s{,:]|$)/,
     hr: /^\s{0,3}([-*_])(\s*\1){2,}\s*$/,
     quote: /^\s{0,3}>\s?(.*)$/,
     callout: /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i,
@@ -527,6 +529,8 @@
       if ((m = RE.fence.exec(line))) {
         const fenceChar = m[1][0];
         const fenceLen = m[1].length;
+        const word = RE.fenceLang.exec(line.slice(m[0].length));
+        const lang = word ? word[1] : '';
         const start = i;
         const body = [];
         i++;
@@ -536,8 +540,8 @@
           body.push(lines[i]);
           i++;
         }
-        if (math && m[2] === 'math') blocks.push({ type: 'math', display: true, source: body.join('\n') });
-        else blocks.push({ type: 'code', lang: m[2] || '', text: body.join('\n'), line: offset + start });
+        if (math && lang === 'math') blocks.push({ type: 'math', display: true, source: body.join('\n') });
+        else blocks.push({ type: 'code', lang, text: body.join('\n'), line: offset + start });
         i++; // skip closing fence (or move past the end)
         continue;
       }
