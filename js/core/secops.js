@@ -62,6 +62,35 @@
     'world news blog media group global finance money bank exchange crypto wiki page tools run one best life plus love').split(' '));
   const FILE_EXT_2 = new Set(['md', 'sh', 'py', 'rs', 'so', 'pl', 'ps', 'cs', 'ts', 'js', 'rb', 'gz', 'xz', 'db', 'hs', 'kt', 'vb', 'el', 'go', 'h', 'c']);
 
+  // Country endings that are also file types (evil.pl, script.pl). Alone the name does not tell which one it is.
+  const COUNTRY_OR_FILE = new Set(['md', 'sh', 'py', 'rs', 'so', 'pl', 'ps']);
+  // What stands before the ending in file names with two dots: jquery.min.js, README.en.md.
+  const FILE_PART = new Set(['min', 'test', 'spec', 'conf', 'config', 'bak', 'old', 'orig', 'tar', 'd', 'en', 'it', 'fr', 'de', 'es']);
+  const DOMAIN_WORD_RE = /\b(?:domains?|domini?o?|host(?:name)?|fqdn|c2|server)["']?\s{0,3}[:=]?\s{0,3}["']?$/i;
+  const DEFANGED_DOMAIN_RE = /(?<![\w-])[A-Za-z0-9-]{1,63}(?:(?:\[\.\]|\(\.\)|\{\.\}|\s?[[({]dot[\])}]\s?|\.)[A-Za-z0-9-]{1,63})+/gi;
+
+  /** Names the text itself shows to be hosts: written defanged, or used in a URL or an email address. */
+  function knownHosts(text) {
+    const hosts = new Set();
+    const add = (h) => { if (hosts.size < MAX_ITEMS) hosts.add(h.toLowerCase()); };
+    for (const [m] of text.matchAll(DEFANGED_DOMAIN_RE)) if (/[[({]/.test(m)) add(refang(m));
+    const plain = refang(text);
+    for (const [u] of plain.matchAll(RE.url)) add(u.replace(/^[a-z]+:\/\/(?:[^/?#@]*@)?/i, '').replace(/[/?#:].*$/s, ''));
+    for (const [m] of plain.matchAll(RE.email)) add(m.slice(m.indexOf('@') + 1));
+    return hosts;
+  }
+
+  /** Whether the name found at `at` in `text` is a domain. `hosts` is what knownHosts found. */
+  function isDomainAt(d, text, at, hosts) {
+    if (isLikelyDomain(d)) return true;
+    const labels = d.toLowerCase().split('.');
+    if (d.length > 253 || !COUNTRY_OR_FILE.has(labels[labels.length - 1])) return false;
+    return hosts.has(d.toLowerCase())
+      || (labels.length > 2 && !FILE_PART.has(labels[labels.length - 2]))
+      || text[at + d.length] === '/'
+      || DOMAIN_WORD_RE.test(text.slice(Math.max(0, at - 24), at));
+  }
+
   function isLikelyDomain(d) {
     if (d.length > 253) return false;
     const labels = d.split('.');
@@ -99,7 +128,7 @@
     const seen = new Set();
     re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
-      const v = map ? map(m[0]) : m[0];
+      const v = map ? map(m[0], m.index) : m[0];
       if (!v || seen.has(v)) continue;
       seen.add(v);
       out.push(v);
@@ -118,10 +147,12 @@
 
   /** Pull indicators of compromise out of text (defanged input is accepted). */
   function extractIocs(input) {
-    const text = refang(String(input).slice(0, MAX_INPUT));
+    const source = String(input).slice(0, MAX_INPUT);
+    const text = refang(source);
+    const hosts = knownHosts(source);
     return {
       urls: collect(text, RE.url, trimUrl),
-      domains: collect(text, RE.domain, (d) => (isLikelyDomain(d) ? d.toLowerCase() : null)),
+      domains: collect(text, RE.domain, (d, at) => (isDomainAt(d, text, at, hosts) ? d.toLowerCase() : null)),
       ipv4: collect(text, RE.ipv4),
       ipv6: collect(text, RE.ipv6, (s) => (isIpv6(s) ? s.toLowerCase() : null)),
       emails: collect(text, RE.email, lower),
@@ -159,18 +190,21 @@
     }
   }
 
-  const DEFANG_RE = new RegExp(`(${URL_SRC})|(${EMAIL_SRC})|(${IPV4_SRC})|(${DOMAIN_SRC})`, 'gi');
+  const DEFANG_RE = new RegExp(`(${URL_SRC})|(${EMAIL_SRC})|(${IPV4_SRC})|(${IPV6_SRC}(?!\\.\\d))|(${DOMAIN_SRC})`, 'gi');
 
   /** Make URLs, emails, IPs and domains in text safe to share (non-clickable). */
-  function defang(text) {
-    return String(text).replace(DEFANG_RE, (match, url, email, ip, domain) => {
+  function defang(input) {
+    const text = String(input);
+    const hosts = knownHosts(text);
+    return text.replace(DEFANG_RE, (match, url, email, ip, ip6, domain, at) => {
       if (url) {
         const clean = trimUrl(url);
         return defangUrl(clean) + url.slice(clean.length);
       }
       if (email) return defangValue('emails', email);
       if (ip) return dots(ip);
-      if (domain && isLikelyDomain(domain)) return dots(domain);
+      if (ip6) return isIpv6(ip6) ? defangValue('ipv6', ip6) : ip6;
+      if (domain && isDomainAt(domain, text, at, hosts)) return dots(domain);
       return match;
     });
   }

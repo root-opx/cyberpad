@@ -342,6 +342,8 @@
     return capped.dropped;
   }
 
+  const isHash = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+
   function validateNote(n, now = Date.now(), stats = null) {
     if (!isObj(n) || !isId(n.id)) return null;
     let cipher = null;
@@ -370,6 +372,7 @@
     // The images of an encrypted note that came from a backup have not been re-encoded yet (that needs the note's
     // key): exactly `true`, and only on an encrypted note that has images. Anything else is no flag.
     if (imgs.length && cipher !== null && n.imagesPending === true) note.imagesPending = true;
+    if (cipher === null && isHash(n.diskHash)) note.diskHash = n.diskHash;
     return note;
   }
 
@@ -485,6 +488,9 @@
       lang: cleanLang(n.lang),
     };
     if (imgs.length) out.images = imgs;
+    // The SHA-256 of the workspace file this note was last read from or written to (browser), to know the note again
+    // when the file is opened after a reload. Never for an encrypted note: it would tell something about its text.
+    if (!n.cipher && isHash(n.diskHash)) out.diskHash = n.diskHash;
     if (imgs.length && n.cipher && n.imagesPending === true) out.imagesPending = true;
     return out;
   }

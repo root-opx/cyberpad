@@ -80,22 +80,70 @@
     const bom = bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191;
     const crlf = bytes.some((b, i) => b === 13 && bytes[i + 1] === 10);
     const digest = await fingerprint(bytes);
-    return { handle, file, body, lang: store.fileTypeOf(ext).lang, bom, crlf, digest };
+    return { handle, file, body, conflict: null, missing: false, lang: store.fileTypeOf(ext).lang, bom, crlf, digest };
   }
 
   async function fingerprint(bytes) {
     const hash = await crypto.subtle.digest('SHA-256', bytes);
-    return new Uint8Array(hash).join('.');
+    return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // A link remembers the file as it was last read or written (file, digest, body). `conflict` is another version that
+  // was found on disk since ({ file, digest }), `missing` that the file was not there.
+
+  /** Looks at the file again. True when it is still the version the link remembers. */
+  async function checkBrowserFile(link) {
+    let file;
+    try { file = await link.handle.getFile(); } catch (e) {
+      if (e.name !== 'NotFoundError') throw e;
+      link.missing = true;
+      return false;
+    }
+    const digest = file.size > store.LIMITS.importBytes ? '' : await fingerprint(await file.arrayBuffer());
+    link.missing = false;
+    link.conflict = digest === link.digest ? null : { file, digest };
+    if (!link.conflict) link.file = file;
+    return !link.conflict;
+  }
+
+  /** 'saved' | 'unsaved' | 'changed' | 'missing', for a note with this text. */
+  function diskState(link, body) {
+    if (link.missing) return 'missing';
+    if (link.conflict) return 'changed';
+    return link.body === body ? 'saved' : 'unsaved';
+  }
+
+  /** The user keeps the note's text: the next write may replace the version that was found, and no later one. */
+  function keepMine(link) {
+    if (link.conflict) Object.assign(link, link.conflict, { conflict: null, body: null });
+  }
+
+  /** The user takes the version on disk, as readBrowserFile returned it. */
+  function takeDisk(link, read) {
+    const { file, body, bom, crlf, digest } = read;
+    Object.assign(link, { file, body, bom, crlf, digest, conflict: null, missing: false });
+  }
+
+  /**
+   * The note a file belongs to when its link is gone (unlinked, or the page was loaded again): { note, same }.
+   * `same` means the note holds the file's text; else the file is as the note last saw it (diskHash) and the note
+   * was changed since: the user decides, since two files may hold the same text.
+   * `free(note)` tells whether the note has no link.
+   */
+  function noteForFile(notes, file, free) {
+    if (!file.body.trim()) return null;
+    const own = notes.filter((n) => !n.cipher && !n.file && n.lang === file.lang && free(n)).sort((a, b) => b.updated - a.updated);
+    const same = own.find((n) => n.body === file.body);
+    const note = same || own.find((n) => n.diskHash === file.digest);
+    return note ? { note, same: note === same } : null;
   }
 
   async function writeBrowserFile(link, text, valid) {
-    const same = async () => {
-      const file = await link.handle.getFile();
-      return file.size === link.file.size && file.lastModified === link.file.lastModified &&
-        await fingerprint(await file.arrayBuffer()) === link.digest;
+    const check = async () => {
+      if (await checkBrowserFile(link)) return;
+      fail(link.missing ? 'The file can’t be found. It may have been moved, renamed or deleted.' : 'The file changed on disk. Choose which version to keep.');
     };
-    const conflict = 'The file changed on disk. Save a separate copy before reopening it.';
-    if (!await same()) fail(conflict);
+    await check();
     const data = (link.bom ? '\uFEFF' : '') + (link.crlf ? text.replace(/\n/g, '\r\n') : text);
     const bytes = new TextEncoder().encode(data);
     if (bytes.length > store.LIMITS.importBytes) fail('The workspace file would exceed 2 MB.');
@@ -104,7 +152,7 @@
     const writer = await link.handle.createWritable();
     try {
       await writer.write(data);
-      if (!await same()) fail(conflict);
+      await check();
       if (!valid()) { await writer.abort(); return false; }
       await writer.close();
     } catch (e) {
@@ -113,8 +161,9 @@
     }
     link.file = await link.handle.getFile();
     link.digest = digest;
+    link.body = text;
     return true;
   }
 
-  return { entryName, sortedEntries, browserWorkspace, readBrowserFile, writeBrowserFile };
+  return { entryName, sortedEntries, browserWorkspace, readBrowserFile, writeBrowserFile, checkBrowserFile, diskState, keepMine, takeDisk, noteForFile };
 });

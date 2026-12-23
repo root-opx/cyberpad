@@ -15,6 +15,7 @@
   const folders = window.NP.folders;
   const nav = window.NP.nav;
   const tables = window.NP.tables;
+  const finder = window.NP.find;
   const diff = window.NP.diff;
   const diffview = window.NP.diffview;
   const { PlatformError } = window.NP.platformFactory;
@@ -775,6 +776,7 @@
     if (ok) {
       persistNow();
       renderAll();
+      delete note.diskHash;
       if (browserLinks.delete(note.id)) {
         renderBrowserFile();
         toast('Note encrypted. The original file still contains plain text.');
@@ -5124,6 +5126,7 @@
     renderList();
     renderPreview();
     updateStatus();
+    checkBrowserLink();
     if (!els.findbar.hidden) computeMatches();
     runSecretScan();
     if (narrow.matches) setDrawer(false);
@@ -5754,6 +5757,7 @@
     scheduleSecretScan();
     updateSlash();
     updateWiki();
+    renderBrowserFile();
     if (!els.findbar.hidden) scheduleFind();
   }
 
@@ -6650,11 +6654,17 @@
 
   // ---------------------------------------------------------- find/replace
 
-  function findPattern(flagsExtra = '') {
-    const q = els.findInput.value;
-    if (!q) return null;
-    const src = S.find.regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(src, `${S.find.case ? '' : 'i'}${S.find.regex ? 'm' : ''}${flagsExtra}`);
+  /** The pattern in the find bar, or null: the reason is then in the bar. */
+  function findPattern() {
+    try {
+      const re = finder.compile(els.findInput.value, { regex: S.find.regex, matchCase: S.find.case });
+      els.findCount.textContent = '';
+      return re;
+    } catch (err) {
+      if (!(err instanceof finder.FindError)) throw err;
+      els.findCount.textContent = err.message;
+      return null;
+    }
   }
 
   function computeMatches() {
@@ -6662,22 +6672,9 @@
     f.matches = [];
     f.idx = -1;
     f.capped = false;
-    let re;
-    try {
-      re = findPattern('g');
-    } catch (err) {
-      if (!(err instanceof SyntaxError)) throw err;
-      els.findCount.textContent = 'Invalid pattern';
-      return;
-    }
-    if (!re) { els.findCount.textContent = ''; return; }
-    const text = els.editor.value;
-    let m;
-    while ((m = re.exec(text)) !== null) {
-      if (m[0].length === 0) { re.lastIndex++; continue; }
-      if (f.matches.length >= 10000) { f.capped = true; break; }
-      f.matches.push([m.index, m.index + m[0].length]);
-    }
+    const re = findPattern();
+    if (!re) return;
+    Object.assign(f, finder.findMatches(els.editor.value, re));
     const s = els.editor.selectionStart;
     const e = els.editor.selectionEnd;
     f.idx = f.matches.findIndex(([a, b]) => a === s && b === e);
@@ -6721,24 +6718,19 @@
     const f = S.find;
     if (!f.matches.length) return;
     const ed = els.editor;
-    let i;
-    if (dir > 0) {
-      i = f.matches.findIndex(([a]) => a >= ed.selectionEnd);
-      if (i < 0) i = 0;
-    } else {
-      i = -1;
-      for (let k = f.matches.length - 1; k >= 0; k--) if (f.matches[k][1] <= ed.selectionStart) { i = k; break; }
-      if (i < 0) i = f.matches.length - 1;
-    }
+    const i = finder.step(f.matches, f.idx, ed.selectionStart, ed.selectionEnd, dir);
     f.idx = i;
     selectRange(f.matches[i][0], f.matches[i][1], { keepFocusOn });
     updateFindCount();
   }
 
-  function replacementFor(matched) {
-    const repl = els.replaceInput.value;
-    if (!S.find.regex) return repl;
-    return matched.replace(findPattern(), repl);
+  /** Runs a replacement; a result that does not fit in a note changes nothing. */
+  function withinNoteLimit(fn) {
+    try { return fn(); } catch (err) {
+      if (!(err instanceof finder.FindError)) throw err;
+      toast(err.message, 'error');
+      return null;
+    }
   }
 
   function replaceOne() {
@@ -6746,22 +6738,28 @@
     const f = S.find;
     if (f.idx < 0) { findStep(1, els.replaceInput); return; }
     const [s, e] = f.matches[f.idx];
-    const repl = replacementFor(els.editor.value.slice(s, e));
+    const { value } = els.editor;
+    const room = store.LIMITS.body - (value.length - (e - s));
+    const repl = withinNoteLimit(() => {
+      const text = finder.replaceAt(value, findPattern(), els.replaceInput.value, s, f.regex, room);
+      if (text !== null && text.length > room) throw new finder.FindError('length');
+      return text;
+    });
+    if (repl === null) return;
     replaceRange(s, e, repl, s + repl.length);
     findStep(1, els.replaceInput);
   }
 
   function replaceAll() {
+    const re = findPattern();
+    if (!re) { toast(els.findCount.textContent || 'Nothing to replace.', els.findCount.textContent ? 'error' : 'info'); return; }
+    const { value } = els.editor;
+    const res = withinNoteLimit(() => finder.replaceAll(value, re, els.replaceInput.value, S.find.regex, store.LIMITS.body));
+    if (!res) return;
+    if (!res.count) { computeMatches(); toast('Nothing to replace.'); return; }
+    replaceRange(0, value.length, res.text, 0);
     computeMatches();
-    const count = S.find.matches.length;
-    if (!count) { toast('Nothing to replace.'); return; }
-    const re = findPattern('g');
-    const value = els.editor.value;
-    const repl = els.replaceInput.value;
-    const out = S.find.regex ? value.replace(re, repl) : value.replace(re, () => repl);
-    replaceRange(0, value.length, out, 0);
-    computeMatches();
-    toast(`Replaced ${count}${S.find.capped ? '+' : ''} match${count === 1 ? '' : 'es'}. Press Ctrl+Z to undo.`);
+    toast(`Replaced ${res.count} match${res.count === 1 ? '' : 'es'}. Press Ctrl+Z to undo.`);
   }
 
   // --------------------------------------------------------------- palette
@@ -10701,24 +10699,140 @@
       if (!live()) return;
       if (browserLinks.get(id) === link && noteById(id)) { openNote(id); return; }
     }
-    const { body, lang, ...link } = await directory.readBrowserFile(entry.handle);
+    const link = await directory.readBrowserFile(entry.handle);
     if (!live()) return;
+    const known = directory.noteForFile(S.notes, link, (n) => !browserLinks.has(n.id));
+    if (known) {
+      const { note } = known;
+      const choice = known.same ? 'link' : await showDialog({
+        title: `Open ${entry.name}`,
+        sensitive: true,
+        body: [h('p', null, `This file was last opened or saved with the note “${titleOf(note)}”, which has changed since. Continue with that note, whose text you can then save to the file, or open the file as a new note.`)],
+        actions: [
+          { label: 'Cancel', value: null },
+          { label: 'Open as a new note', value: 'new' },
+          { label: 'Continue with that note', value: 'link', className: 'btn-primary' },
+        ],
+      });
+      if (!choice || !live()) return;
+      if (choice === 'link') {
+        if (noteById(note.id) !== note || note.cipher || browserLinks.has(note.id)) return;
+        linkBrowserFile(note, link);
+        openNote(note.id);
+        toast(`${entry.name} is linked to this note again. Use Ctrl+S to write changes to the file.`);
+        return;
+      }
+    }
     S.tag = null;
-    const note = addNote(body, 0, '', lang);
+    const note = addNote(link.body, 0, '', link.lang);
     if (!note) return;
-    browserLinks.set(note.id, link);
+    linkBrowserFile(note, link);
+    renderBrowserFile();
     renderList();
     toast('Opened ' + entry.name + '. Use Ctrl+S to write changes to this file.');
   }
+
+  /** The hash is kept with the note, so that the file finds it again after a reload (the link itself is not kept). */
+  function linkBrowserFile(note, link) {
+    browserLinks.set(note.id, link);
+    rememberDisk(note, link);
+  }
+
+  function rememberDisk(note, link) {
+    if (note.diskHash === link.digest) return;
+    note.diskHash = link.digest;
+    persistNow();
+  }
+
+  const DISK_LABEL = {
+    saving: (name) => `${name} · Saving…`,
+    saved: (name) => `${name} · Saved to disk`,
+    unsaved: (name) => `${name} · Not saved to disk yet: Ctrl+S saves it`,
+    changed: (name) => `${name} was changed outside CyberPad. Choose which version to keep.`,
+    missing: (name) => `${name} can’t be found. It may have been moved, renamed or deleted. The note is safe in CyberPad.`,
+  };
 
   function renderBrowserFile() {
     if (platform.isDesktop) return;
     const bar = $('browser-file');
     const link = browserLinks.get(S.activeId);
-    bar.hidden = !link;
-    const label = link ? link.file.name + ' · Ctrl+S saves to disk' : '';
+    const note = active();
+    bar.hidden = !link || !note;
+    if (bar.hidden) { bar.firstElementChild.textContent = ''; return; }
+    const state = link.saving ? 'saving' : directory.diskState(link, note.body);
+    const label = DISK_LABEL[state](link.file.name);
     if (bar.firstElementChild.textContent !== label) bar.firstElementChild.textContent = label;
-    $('save-browser-file').disabled = !!link?.saving;
+    bar.dataset.state = state;
+    const changed = state === 'changed';
+    $('save-browser-file').hidden = changed;
+    $('save-browser-file').disabled = !!link.saving;
+    for (const id of ['keep-browser-file', 'use-browser-file', 'diff-browser-file']) $(id).hidden = !changed;
+  }
+
+  /** Looks at the open note's file on disk, so a change made elsewhere shows before the next save. */
+  async function checkBrowserLink() {
+    const link = browserLinks.get(S.activeId);
+    if (!link || link.saving || appLocked()) return;
+    try {
+      await directory.checkBrowserFile(link);
+    } catch (err) {
+      console.error('file check failed', errName(err)); // access not granted again yet: saving asks for it
+    }
+    renderBrowserFile();
+  }
+
+  /** What the conflict buttons act on: the open note and its link, as long as both stay as they are. */
+  function browserConflict() {
+    const note = active();
+    const link = browserLinks.get(S.activeId);
+    if (!link || link.saving || !isEditable(note) || note.cipher || appLocked()) return null;
+    const { body } = note;
+    return { note, link, live: () => !appLocked() && active() === note && !note.cipher && note.body === body && browserLinks.get(note.id) === link };
+  }
+
+  function keepBrowserVersion() {
+    const c = browserConflict();
+    if (!c) return;
+    directory.keepMine(c.link);
+    saveBrowserFile();
+  }
+
+  async function useDiskVersion() {
+    const c = browserConflict();
+    if (!c) return;
+    try {
+      const read = await directory.readBrowserFile(c.link.handle);
+      if (!c.live()) return;
+      replaceNoteBody(c.note, read.body);
+      directory.takeDisk(c.link, read);
+      rememberDisk(c.note, c.link);
+      toast('The note now holds the file’s version. The text it replaced is in the version history.');
+    } catch (err) {
+      if (c.live()) reportDiskError(err);
+    }
+    renderBrowserFile();
+  }
+
+  async function viewDiskDiff() {
+    const c = browserConflict();
+    if (!c) return;
+    let read;
+    try { read = await directory.readBrowserFile(c.link.handle); } catch (err) {
+      if (c.live()) reportDiskError(err);
+      return;
+    }
+    if (!c.live()) return;
+    const choice = await showDialog({
+      title: `Changes in ${c.link.file.name}`,
+      className: 'wide diff-modal',
+      sensitive: true,
+      body: [diffview.buildDiffView(diff.diffLines(c.note.body, read.body), { leftLabel: 'Current in CyberPad', rightLabel: 'File on disk' })],
+      actions: [
+        { label: 'Close', value: null },
+        { label: "Use the file's version", value: 'use-file', className: 'btn-primary' },
+      ],
+    });
+    if (choice === 'use-file' && c.live()) await useDiskVersion();
   }
 
   async function saveBrowserFile() {
@@ -10734,6 +10848,7 @@
       persistNow();
       const saved = await directory.writeBrowserFile(link, text, valid);
       if (!appLocked() && browserLinks.get(note.id) === link) {
+        if (saved) rememberDisk(note, link);
         if (saved) toast('Saved ' + link.file.name + '.' + (imagesOf(note).length ? ' Images stay in CyberPad.' : ''));
         else toast('The note changed. Save again to update the file.', 'error');
       }
@@ -11319,6 +11434,10 @@
     els.btnNew.addEventListener('click', newNote);
     $('btn-pdf').addEventListener('click', exportPdf);
     $('save-browser-file').addEventListener('click', saveBrowserFile);
+    $('keep-browser-file').addEventListener('click', keepBrowserVersion);
+    $('use-browser-file').addEventListener('click', useDiskVersion);
+    $('diff-browser-file').addEventListener('click', viewDiskDiff);
+    if (!platform.isDesktop) window.addEventListener('focus', checkBrowserLink);
     $('detach-browser-file').addEventListener('click', () => {
       browserLinks.delete(S.activeId);
       renderList();

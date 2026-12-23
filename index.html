@@ -133,8 +133,11 @@
         </div>
       </div>
       <div id="browser-file" class="alertbar filebar" hidden>
-        <span class="alert-text"></span>
+        <span class="alert-text" aria-live="polite"></span>
         <button type="button" class="chip" id="save-browser-file">Save to file</button>
+        <button type="button" class="chip" id="keep-browser-file" hidden>Keep mine</button>
+        <button type="button" class="chip" id="use-browser-file" hidden>Use the file's version</button>
+        <button type="button" class="chip" id="diff-browser-file" hidden>View diff</button>
         <button type="button" class="chip" id="detach-browser-file">Unlink</button>
       </div>
       <div class="findbar" id="findbar" hidden>
@@ -287,6 +290,7 @@
   <script src="js/core/markdown.js?v=1.5.0"></script>
   <script src="js/core/mathtex.js?v=1.5.0"></script>
   <script src="js/core/texttools.js?v=1.5.0"></script>
+  <script src="js/core/find.js?v=1.5.0"></script>
   <script src="js/core/tables.js?v=1.5.0"></script>
   <script src="js/core/nav.js?v=1.5.0"></script>
   <script src="js/core/codeedit.js?v=1.5.0"></script>

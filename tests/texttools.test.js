@@ -55,6 +55,30 @@ test('transforms', () => {
   assert.throws(() => X.urlDecode('%E0%A4%A'), T.TransformError);
 });
 
+test('JSON format and minify change white space only', () => {
+  const X = T.TRANSFORMS;
+  assert.equal(X.jsonMinify('{ "id": 12345678901234567890, "x": 1.0, "y": 1E400, "z": -0 }'), '{"id":12345678901234567890,"x":1.0,"y":1E400,"z":-0}');
+  assert.equal(X.jsonPretty('{"a":1,"a":2}'), '{\n  "a": 1,\n  "a": 2\n}', 'a key written twice stays twice');
+  assert.equal(X.jsonMinify('{ "2": "b", "1": "a" }'), '{"2":"b","1":"a"}', 'the order of the keys stays');
+  assert.equal(X.jsonMinify(String.raw`[ "a\"b, {c}: \\", "\u0041\/" ]`), String.raw`["a\"b, {c}: \\","\u0041\/"]`);
+  assert.equal(X.jsonPretty(' "text" '), '"text"');
+  for (const v of [{ a: [1, { b: [] }], c: {}, d: [[], [null, true, 'x: , y']] }, [], {}, [[1, 2], []], 5, null]) {
+    for (const src of [JSON.stringify(v), JSON.stringify(v, null, '\t'), JSON.stringify(v, null, 3).replace(/\n/g, '\r\n')]) {
+      assert.equal(X.jsonPretty(src), JSON.stringify(v, null, 2));
+      assert.equal(X.jsonMinify(src), JSON.stringify(v));
+    }
+  }
+  for (const bad of ['', '[1,]', '{a:1}', '[1] x', '01', '"a', "['a']"]) assert.throws(() => X.jsonPretty(bad), T.TransformError, bad);
+});
+
+test('JSON format refuses a result that would be far too long, and is quick on a large text', () => {
+  const t0 = performance.now();
+  assert.throws(() => T.TRANSFORMS.jsonPretty('['.repeat(5000) + ']'.repeat(5000)), T.TransformError);
+  const big = JSON.stringify(Array.from({ length: 40000 }, (_, i) => ({ id: i, s: 'abc' })));
+  assert.equal(T.TRANSFORMS.jsonMinify(T.TRANSFORMS.jsonPretty(big)), big);
+  assert.ok(performance.now() - t0 < 2000);
+});
+
 test('numberStats', () => {
   assert.deepEqual(T.numberStats('3 apples, 4.5 kg, -1.5'), { count: 3, sum: 6, avg: 2, min: -1.5, max: 4.5 });
   assert.equal(T.numberStats('none here v2'), null);
