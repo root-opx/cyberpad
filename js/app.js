@@ -6803,6 +6803,7 @@
       C('File', 'Export backup of all notes', exportBackup),
       C('File', 'Export encrypted backup of all notes', exportEncryptedBackup),
       C('File', 'Import a file', () => els.fileInput.click()),
+      C('File', 'Import Nmap scan…', pickScan),
       C('Edit', 'Find and replace', () => openFind(), 'Ctrl F', editable),
       C('Edit', 'Go to line…', gotoLineDialog, 'Ctrl G', editable),
       C('Edit', 'Comment or uncomment lines', () => applyLineEdit('comment'), 'Ctrl /', editable && isScript(note)),
@@ -9946,6 +9947,100 @@
     return raw !== null && typeof raw === 'object' && !Array.isArray(raw) && (raw.app === 'cyberpad' || raw.app === 'neonpad');
   }
 
+  /**
+   * One Nmap XML file becomes one note, after a dialog with what was found. Names, banners and script output come
+   * from the scanned machines: core/nmap.js reads and quotes them. The scan stays in local variables until then.
+   */
+  async function importScan(file) {
+    if (appLocked()) return;
+    const { nmap, nmapui } = window.NP;
+    const gen = M.gen;
+    const gone = () => gen !== M.gen || appLocked();
+    let scan;
+    try {
+      if (store.checkImportFile(file.name, file.size) !== 'xml') throw new store.StoreError('An Nmap scan is an .xml file, saved with nmap -oX.');
+      const text = store.decodeImportBytes(await file.arrayBuffer());
+      if (gone()) return;
+      const read = nmap.parse(text);
+      if (!read.ok) throw new store.StoreError(read.error);
+      scan = read.scan;
+    } catch (err) {
+      if (!(err instanceof store.StoreError)) throw err;
+      if (!gone()) toast(`${file.name}: ${err.message}`, 'error');
+      return;
+    }
+
+    const note = active();
+    const form = nmapui.buildForm(h, {
+      summary: nmap.summary(scan), folder: note ? note.folder : '', folderMax: store.LIMITS.folderPath, lang: S.settings.reportLanguage,
+    });
+    const err = h('p', { class: 'form-error', role: 'alert' });
+    const pending = showDialog({
+      title: 'Import Nmap scan',
+      sensitive: true, // it is about an engagement and names its folder: any lock closes it
+      initialFocus: '#nmap-folder',
+      body: [form.nodes, err],
+      actions: [{ label: 'Cancel', value: null }, { label: 'Create note', submit: true, className: 'btn-primary' }],
+      onSubmit: () => {
+        const values = form.values();
+        const typed = values.folder.trim() !== '';
+        const path = typed ? folders.cleanPath(values.folder) : '';
+        const room = typed ? folders.canAddFolder(S.notes, path) : { ok: true };
+        if (!room.ok) {
+          err.textContent = folderReasonMsg(room.reason);
+          form.folder.focus();
+          return undefined;
+        }
+        return { ...values, folder: path };
+      },
+    });
+    const res = await pending;
+    if (!res || gone()) return;
+    if (S.settings.reportLanguage !== res.lang) {
+      S.settings.reportLanguage = res.lang;
+      saveSettings();
+    }
+    const made = nmap.toMarkdown(scan, res);
+    const done = () => toast(`Imported ${plural(made.hosts, 'host')} and ${plural(made.ports, 'port')} from ${file.name}.`
+      + (made.leftOut ? ' Some of the scan did not fit: the note says what was left out.' : ''));
+
+    if (!res.encrypt) {
+      if (addNote(made.text, undefined, res.folder)) done();
+      return;
+    }
+    let sealed = null;
+    let over = false; // the dialog has gone: a seal that is still running must leave nothing behind
+    const ok = await sealWithNewPassphrase({
+      title: 'Encrypt the Nmap note',
+      intro: 'The note is encrypted before it is saved. A forgotten passphrase cannot be recovered.',
+      submitLabel: 'Create note',
+      failureText: 'The note was not created.',
+      idPrefix: 'nmapnote',
+      sensitive: true,
+      plain: () => (over ? null : made.text),
+      commit: (keyInfo, cipher, plain) => { if (!over) sealed = { keyInfo, cipher, plain }; },
+    });
+    over = true;
+    if (!ok || !sealed || gone()) return;
+    if (addSealedNote(sealed, res.folder)) done();
+  }
+
+  /** One after the other: each has its own dialog. importScan does nothing on a locked page. */
+  async function importScans(list) {
+    for (const file of list) await importScan(file);
+  }
+
+  function pickScan() {
+    if (appLocked()) return;
+    const input = h('input', { type: 'file', hidden: true });
+    input.accept = '.xml';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      if (file) importScan(file);
+    }, { once: true });
+    input.click();
+  }
+
   async function importFiles(files) {
     if (appLocked()) return;
     const gen = M.gen;
@@ -9954,12 +10049,17 @@
     let count = 0;
     let textNotes = 0;
     let templatesAdded = 0;
+    const scans = []; // Nmap files: each one asks its questions after the other files are in
     for (const file of files.slice(0, 20)) {
       try {
         const ext = store.checkImportFile(file.name, file.size);
         const text = store.decodeImportBytes(await file.arrayBuffer());
         if (gone()) return;
         const type = store.fileTypeOf(ext);
+        if (ext === 'xml') {
+          if (window.NP.nmap.isNmap(text)) { scans.push(file); continue; }
+          store.checkTextSize(file.size);
+        }
         if (ext === 'json') {
           // Resolves false when the page was locked or cleared while the backup's images were being re-encoded.
           const mergeIn = async (backup, invalid, theirTemplates) => {
@@ -10035,6 +10135,7 @@
         toast(`${file.name}: ${err.message}`, 'error');
       }
     }
+    importScans(scans); // it waits for a file first, so what follows here is done before a dialog opens
     if ((!count && !templatesAdded) || gone()) return;
     persistNow();
     S.meta.clear();
