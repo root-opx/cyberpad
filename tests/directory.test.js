@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { browserWorkspace, entryName, sortedEntries, readBrowserFile, writeBrowserFile } = require('../js/core/directory.js');
+const D = require('../js/core/directory.js');
+const { browserWorkspace, entryName, sortedEntries, readBrowserFile, writeBrowserFile } = D;
 
 function folder(name, files = []) {
   const members = new Map(files.map((item) => [item.name, item]));
@@ -80,6 +81,7 @@ test('browser disk writes keep the language, UTF-8 BOM and CRLF across repeated 
   const link = await readBrowserFile(file);
   assert.equal(link.body, 'uno\ndue');
   assert.equal(link.lang, 'javascript');
+  assert.equal(link.digest, require('node:crypto').createHash('sha256').update('\uFEFFuno\r\ndue').digest('hex'));
   assert.equal(await writeBrowserFile(link, 'tre\nquattro', () => true), true);
   assert.equal(file.current(), '\uFEFFtre\r\nquattro');
   assert.equal(await writeBrowserFile(link, 'done', () => true), true);
@@ -102,4 +104,71 @@ test('same-size edits with identical timestamps, mid-write changes and lock inte
   file.onWrite = () => { unlocked = false; };
   assert.equal(await writeBrowserFile(link, 'oops', () => unlocked), false);
   assert.equal(file.current(), 'old');
+});
+
+test('diskState tells saved, unsaved, changed and missing apart', async () => {
+  const file = memoryFile('a.md', 'uno\r\ndue');
+  const link = await D.readBrowserFile(file);
+  assert.equal(D.diskState(link, 'uno\ndue'), 'saved');
+  assert.equal(D.diskState(link, 'uno'), 'unsaved');
+  await D.writeBrowserFile(link, 'uno', () => true);
+  assert.equal(D.diskState(link, 'uno'), 'saved');
+  file.replace('ext');
+  await D.checkBrowserFile(link);
+  assert.equal(D.diskState(link, 'uno'), 'changed');
+  file.replace('uno');
+  await D.checkBrowserFile(link);
+  assert.equal(D.diskState(link, 'uno'), 'saved', 'the file is back as it was');
+  const get = file.getFile;
+  file.getFile = async () => { throw new DOMException('gone', 'NotFoundError'); };
+  await D.checkBrowserFile(link);
+  assert.equal(D.diskState(link, 'uno'), 'missing');
+  file.getFile = async () => { throw new DOMException('no', 'NotAllowedError'); };
+  await assert.rejects(D.checkBrowserFile(link), /no/);
+  file.getFile = get;
+  await D.checkBrowserFile(link);
+  assert.equal(D.diskState(link, 'uno'), 'saved');
+});
+
+test('a refused save marks the conflict, and keeping mine writes over the version that was seen only', async () => {
+  const file = memoryFile('a.md', 'old');
+  const link = await D.readBrowserFile(file);
+  file.replace('ext');
+  await assert.rejects(D.writeBrowserFile(link, 'mine', () => true), /changed on disk/);
+  assert.equal(D.diskState(link, 'mine'), 'changed');
+  file.replace('ext 2');
+  D.keepMine(link);
+  assert.equal(D.diskState(link, 'old'), 'unsaved', 'nothing counts as saved until the write is done');
+  await assert.rejects(D.writeBrowserFile(link, 'mine', () => true), /changed on disk/);
+  assert.equal(file.current(), 'ext 2');
+  D.keepMine(link);
+  assert.equal(await D.writeBrowserFile(link, 'mine', () => true), true);
+  assert.equal(file.current(), 'mine');
+  assert.equal(D.diskState(link, 'mine'), 'saved');
+});
+
+test('taking the version on disk keeps the link and its line endings up to date', async () => {
+  const file = memoryFile('a.md', 'old');
+  const link = await D.readBrowserFile(file);
+  file.replace('x\r\ny');
+  await D.checkBrowserFile(link);
+  D.takeDisk(link, await D.readBrowserFile(file));
+  assert.equal(D.diskState(link, 'x\ny'), 'saved');
+  await D.writeBrowserFile(link, 'z\ny', () => true);
+  assert.equal(file.current(), 'z\r\ny');
+});
+
+test('noteForFile finds the note a file was opened as before', () => {
+  const note = (over) => ({ id: 'n', body: '', cipher: null, file: null, lang: '', updated: 1, history: [], ...over });
+  const file = { body: 'text', lang: '', digest: 'd1' };
+  const same = note({ body: 'text' });
+  const edited = note({ body: 'text 2', updated: 9, diskHash: 'd1' });
+  const free = () => true;
+  assert.deepEqual(D.noteForFile([edited, same], file, free), { note: same, same: true });
+  assert.deepEqual(D.noteForFile([edited], file, free), { note: edited, same: false });
+  assert.equal(D.noteForFile([same, edited], file, () => false), null, 'a note with a link of its own is not taken');
+  for (const other of [note({ body: 'text', lang: 'python' }), note({ body: 'text', cipher: {} }), note({ body: 'text', file: {} }), note({ body: 'other' }), note({ body: 'other', diskHash: 'd2' }), note({ body: 'other', history: [{ t: 1, body: 'text' }] })]) {
+    assert.equal(D.noteForFile([other], file, free), null);
+  }
+  assert.equal(D.noteForFile([note({ body: ' ' })], { body: ' ', lang: '' }, free), null, 'an empty file matches nothing');
 });

@@ -272,11 +272,39 @@
     jsonMinify: (s) => jsonRoundTrip(s, 0),
   };
 
+  const MAX_JSON_OUT = 5000000;
+
+  /**
+   * Valid JSON with new white space between its parts. The parts are copied as they are written: through JSON.parse
+   * and back, a long number would be rounded and a key written twice would lose its first value.
+   */
   function jsonRoundTrip(s, indent) {
-    try { return JSON.stringify(JSON.parse(s), null, indent); } catch (err) {
+    try { JSON.parse(s); } catch (err) {
       if (err instanceof SyntaxError) throw new TransformError(`That is not valid JSON: ${err.message}`);
       throw err;
     }
+    const out = [];
+    let size = 0;
+    let depth = 0;
+    const put = (part) => {
+      size += part.length;
+      if (size > MAX_JSON_OUT) throw new TransformError('The result would be too long.');
+      out.push(part);
+    };
+    const newLine = () => { if (indent) put(`\n${' '.repeat(indent * depth)}`); };
+    const PART_RE = /"(?:[^"\\]|\\.)*"|[{}[\],:]|[^\s{}[\],:"]+/g;
+    let before = '';
+    for (const [part] of s.matchAll(PART_RE)) {
+      const closes = part === '}' || part === ']';
+      const opened = before === '{' || before === '[';
+      if (closes) depth--;
+      if (closes !== opened && (closes || opened)) newLine(); // {} and [] stay together
+      put(part === ':' && indent ? ': ' : part);
+      if (part === ',') newLine();
+      if (part === '{' || part === '[') depth++;
+      before = part;
+    }
+    return out.join('');
   }
 
   function numberStats(s) {

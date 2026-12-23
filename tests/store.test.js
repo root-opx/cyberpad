@@ -1929,3 +1929,20 @@ test('stepSplitRatio: moves by the step and stops at 20 and 80; an invalid curre
   for (let i = 0; i < 40; i++) { v = store.stepSplitRatio(v, 2); assert.equal(store.validSplitRatio(v), v); }
   assert.equal(v, 80);
 });
+
+test('diskHash: the hash of a workspace file is kept with a plain note only, and never leaves in a backup', () => {
+  const hash = 'a1'.repeat(32);
+  const plain = { ...store.createNote('text', 1000), diskHash: hash };
+  const roundTrip = (n) => store.validateState(JSON.parse(store.serialize({ notes: [n], settings: {}, activeId: null }))).notes[0];
+  assert.equal(roundTrip(plain).diskHash, hash);
+  assert.ok(!('diskHash' in roundTrip(store.createNote('text', 1000))));
+  for (const bad of ['', 'A1'.repeat(32), hash + '0', 'zz'.repeat(32), 5, null, { length: 64 }]) {
+    assert.ok(!('diskHash' in store.validateNote({ ...plain, diskHash: bad })), JSON.stringify(bad));
+    assert.ok(!store.serialize({ notes: [{ ...plain, diskHash: bad }], settings: {}, activeId: null }).includes('diskHash'));
+  }
+  // The hash of a plain text would say something about the text of an encrypted note.
+  const enc = { ...plain, body: '', cipher: { ...ENV } };
+  assert.ok(!store.serialize({ notes: [enc], settings: {}, activeId: null }).includes(hash));
+  assert.ok(!('diskHash' in store.validateNote(enc)));
+  assert.ok(!store.makeBackup([plain]).includes(hash));
+});

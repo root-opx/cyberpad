@@ -51,6 +51,40 @@ test('extractIocs finds and dedupes each type, including from defanged text', ()
   assert.equal(S.iocCount(r), 13);
 });
 
+test('a domain whose ending is also a file type is found when the text shows it is one', () => {
+  const found = {
+    'C2 at evil[.]pl now': ['evil.pl'], 'evil(dot)rs': ['evil.rs'], 'https://drop.md/x and later drop.md again': ['drop.md'], 'mail a@corp.sh': ['corp.sh'],
+    'cdn.evil.pl beacons': ['cdn.evil.pl'], 'www.bad.rs': ['www.bad.rs'], 'shop.com.pl': ['shop.com.pl'], 'domain: evil.py': ['evil.py'], 'Dominio evil.so': ['evil.so'],
+    'evil.pl/gate.php?x=1': ['evil.pl'],
+  };
+  for (const [text, want] of Object.entries(found)) assert.deepEqual(S.extractIocs(text).domains, want, text);
+  assert.equal(S.defang('cdn.evil.pl and domain evil.rs'), 'cdn[.]evil[.]pl and domain evil[.]rs');
+  assert.equal(S.defang('evil[.]pl resolves, block evil.pl'), 'evil[.]pl resolves, block evil[.]pl');
+});
+
+test('file names stay file names', () => {
+  const text = 'README.md, setup.py, run.sh app.js main.rs libc.so script.pl jquery.min.js foo.test.py README.en.md x.d.ts a.b.js conf.db';
+  assert.deepEqual(S.extractIocs(text).domains, []);
+  assert.equal(S.defang(text), text);
+});
+
+test('defang covers IPv6 addresses, and only those', () => {
+  const src = 'from fe80::1ff:fe23:4567:890a to 2001:db8:0:0:0:0:0:1, ::1';
+  const out = S.defang(src);
+  assert.equal(out, 'from fe80[:][:]1ff[:]fe23[:]4567[:]890a to 2001[:]db8[:]0[:]0[:]0[:]0[:]0[:]1, [:][:]1');
+  assert.equal(S.refang(out), src);
+  assert.equal(S.defang(out), out);
+  const other = 'at 12:30:45, mac 00:1a:2b:3c:4d:5e, std::vector, a: b, ratio 1:2';
+  assert.equal(S.defang(other), other);
+  assert.equal(S.defang('::ffff:1.2.3.4'), '::ffff:1[.]2[.]3[.]4');
+});
+
+test('performance: domains and addresses in 1,000,000 characters', () => {
+  const t0 = performance.now();
+  for (const s of ['evil.pl ', 'a.', 'a[.]', 'fe80::1 ', 'aaaaaaaa', '1:', 'x [dot] ', 'domain ']) { const t = s.repeat(Math.ceil(1000000 / s.length)); S.extractIocs(t); S.defang(t); }
+  assert.ok(performance.now() - t0 < 6000, String(performance.now() - t0));
+});
+
 test('URL trimming drops trailing prose punctuation but keeps balanced brackets', () => {
   assert.deepEqual(S.extractIocs('(see https://x.example.com/a).').urls, ['https://x.example.com/a']);
   assert.deepEqual(S.extractIocs('https://en.wikipedia.org/wiki/Foo_(bar)').urls, ['https://en.wikipedia.org/wiki/Foo_(bar)']);
