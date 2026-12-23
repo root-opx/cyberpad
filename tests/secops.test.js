@@ -86,6 +86,48 @@ test('scanSecrets detects common credential formats', () => {
   assert.deepEqual(ids, ['aws-access-key', 'github-token', 'slack-token', 'google-api-key', 'stripe-key', 'jwt', 'private-key', 'url-password', 'assignment']);
 });
 
+test('scanSecrets finds assignments whose name has a prefix or is written as one word', () => {
+  const value = 'S3cretValue99';
+  for (const line of [
+    `DB_PASSWORD=${value}`, `MYSQL_ROOT_PASSWORD: ${value}`, `JWT_SECRET=${value}`, `SECRET_KEY = '${value}'`, `DJANGO_SECRET_KEY=${value}`,
+    `"SecretAccessKey": "${value}"`, `userPassword: ${value}`, `dbpassword=${value}`, `DB_PASS=${value}`, `GITHUB_TOKEN=${value}`,
+    `STRIPE_API_KEY=${value}`, `refreshToken: "${value}"`, `password=${value}`,
+  ]) {
+    assert.deepEqual(S.scanSecrets(line).map((f) => [f.id, f.value]), [['assignment', value]], line);
+    assert.ok(!S.maskSecrets(line, S.scanSecrets(line)).includes(value), line);
+    assert.deepEqual(S.scanSecrets(S.maskSecrets(line, S.scanSecrets(line))), [], line);
+  }
+});
+
+test('scanSecrets finds the credentials of an Authorization header', () => {
+  const basic = Buffer.from('admin:hunter2').toString('base64');
+  for (const [line, value] of [
+    ['Authorization: Bearer abcDEF123456', 'abcDEF123456'],
+    [`authorization: basic ${basic}`, basic],
+    [`curl -H "Authorization: Basic ${basic}" https://app.example.test`, basic],
+    ['"Authorization": "Bearer abc.DEF-123_456"', 'abc.DEF-123_456'],
+    ['Proxy-Authorization: Token 0123456789abcdef', '0123456789abcdef'],
+  ]) {
+    assert.deepEqual(S.scanSecrets(line).map((f) => [f.id, f.value]), [['auth-header', value]], line);
+    assert.deepEqual(S.scanSecrets(S.maskSecrets(line, S.scanSecrets(line))), [], line);
+  }
+});
+
+test('scanSecrets: words that only contain a credential word, and placeholders in the new forms, are not findings', () => {
+  assert.deepEqual(S.scanSecrets([
+    'bypass: enabled1', 'compass=north-east', 'max_tokens: 1000000', 'tokenizer = byte-level', 'next_token = lexer.advance', 'cancellationToken: CancellationToken',
+    'secretary: Jane.Doe', 'password_hint: hometown', 'DB_PASSWORD=changeme', 'JWT_SECRET=${JWT_SECRET}', 'SECRET_KEY=<your-key>',
+    'Authorization: Bearer <token>', 'Authorization: Bearer $TOKEN', 'Authorization: Bearer YOUR_TOKEN', 'Authorization: Basic xxxxxxxxxxxx', 'Authorization: required for all',
+  ].join('\n')).map((f) => f.value), []);
+});
+
+test('scanning names with long prefixes stays fast', () => {
+  const t0 = performance.now();
+  for (const s of ['a_', 'password', 'secret_', 'PASSWORD ', 'Authorization: Basic ', '_token=']) S.scanSecrets(s.repeat(Math.ceil(1000000 / s.length)));
+  S.scanSecrets(`Authorization${' '.repeat(1000000)}`);
+  assert.ok(performance.now() - t0 < 3000);
+});
+
 test('scanSecrets ignores placeholders and masks previews', () => {
   const none = S.scanSecrets('password = ******** \napi_key: <your-key>\ntoken=${TOKEN}\nsecret: [REDACTED:jwt]\npassword: changeme');
   assert.deepEqual(none, []);

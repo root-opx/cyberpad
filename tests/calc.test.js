@@ -48,3 +48,34 @@ test('solveLine ignores lines without math', () => {
   assert.equal(solveLine('no equals sign 1+1'), null);
   assert.equal(solveLine('x'.repeat(5000) + '1+1 ='), null);
 });
+
+test('a comma inside a number: thousands in groups of three, else a decimal comma', () => {
+  const cases = {
+    '1,000 * 3 =': '3000', '1,500 + 250 =': '1750', 'Budget: 1,234,567.5 * 2 =': '2469135', '(1,000 + 2) * 3 =': '3006',
+    '12,50 * 3 =': '37.5', '0,500 * 2 =': '1', '1234,567 * 1 =': '1234.567', '1.234,50 * 2 =': '2469', '1.234.567,5 * 2 =': '2469135',
+    '2 * 1,000 =': '2000', '12,50 * 1.5 =': '18.75',
+  };
+  for (const [line, want] of Object.entries(cases)) assert.equal(solveLine(line)?.text, want, line);
+  assert.equal(evaluate('1,000 * 3'), 3000);
+});
+
+test('a comma between function arguments stays a separator', () => {
+  assert.equal(evaluate('max(1,200)'), 200);
+  assert.equal(evaluate('pow(2,10)'), 1024);
+  assert.equal(solveLine('max(1,23,4 + 5) =').text, '23');
+  assert.equal(evaluate('max((1,000), 2)'), 1000);
+  assert.equal(evaluate('max(2, (3)) + 1,000'), 1003);
+});
+
+test('solveLine gives nothing rather than part of a number or of the sum', () => {
+  for (const line of [
+    '1,23,4 * 2 =', '1,00,000 * 2 =', '1,23,4 + 5 * 2 =', '5 * 2 + 1,23,4 =', // not a number in either style
+    '12,50 + 1,500 =', '12,50 + 1,500 * 2 =', '12,50 * 1.500 =', // the same sum read in two styles
+  ]) assert.equal(solveLine(line), null, line);
+});
+
+test('solveLine still reads a sum that follows a list of numbers', () => {
+  assert.equal(solveLine('Sections 1,2,3: 4 * 2 =').text, '8');
+  assert.equal(solveLine('first, 4 * 2 =').text, '8');
+  assert.equal(solveLine('1, 2 + 3 =').text, '5');
+});

@@ -14,6 +14,31 @@ test('parses headings, paragraphs and code fences', () => {
   assert.deepEqual(ast[2], { type: 'code', lang: 'js', text: 'const a = 1;', line: 5 });
 });
 
+test('a code fence may have an info string of several words: the language is its first word', () => {
+  const cases = [
+    ['http request', 'http'], ['sh title=x', 'sh'], ['python {1,3}', 'python'], ['js{1,3}', 'js'], ['rust,ignore', 'rust'],
+    ['c++ -O2', 'c++'], ['{.python}', ''], ['title=x', ''], ['a'.repeat(30), 'a'.repeat(30)], ['a'.repeat(31), ''],
+  ];
+  for (const [info, lang] of cases) {
+    for (const fence of ['```', '~~~']) {
+      const ast = parse(`before\n${fence}${info}\n# code\n${fence}\n# After`);
+      assert.deepEqual(ast.map((b) => b.type), ['paragraph', 'code', 'heading'], fence + info);
+      assert.deepEqual(ast[1], { type: 'code', lang, text: '# code', line: 1 }, fence + info);
+    }
+  }
+});
+
+test('a line with a backtick after its opening backticks is not a code fence', () => {
+  assert.deepEqual(parse('```inline```\n# Title').map((b) => b.type), ['paragraph', 'heading']);
+  assert.deepEqual(parse('```js a`b\n# Title').map((b) => b.type), ['paragraph', 'heading']);
+});
+
+test('performance: long fence-like lines are read in linear time', () => {
+  const t0 = performance.now();
+  parse(['`'.repeat(200000) + 'x`', '~'.repeat(200000), 'x', '~'.repeat(200000), `\`\`\`${' a'.repeat(100000)}\``].join('\n'));
+  assert.ok(performance.now() - t0 < 1000);
+});
+
 test('parses task lists with source line numbers', () => {
   const ast = parse('intro\n\n- [ ] one\n- [x] two\n- plain');
   const list = ast[1];

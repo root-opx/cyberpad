@@ -222,8 +222,16 @@
     { id: 'jwt', label: 'JSON Web Token', re: /\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}/gd },
     { id: 'azure-account-key', label: 'Azure storage account key', re: /AccountKey=([A-Za-z0-9+/=]{40,200})/gd, group: 1 },
     { id: 'url-password', label: 'Password in a URL', re: /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s:/@]{1,64}:([^\s@/]{3,128})@/gid, group: 1 },
-    { id: 'assignment', label: 'Password or key assignment', re: /\b(?:password|passwd|pwd|pass|passphrase|secret|api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|token)\b["']?\s*[:=]\s*["']?([^\s"'`,;]{6,200})/gid, group: 1 },
+    { id: 'assignment', label: 'Password or key assignment', re: /\b(?:password|passwd|pwd|pass|passphrase|secret|secret[_-]?key|api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|token)\b["']?\s*[:=]\s*["']?([^\s"'`,;]{6,200})/gid, group: 1 },
+    // The same names after a prefix: DB_PASSWORD, userPassword, SecretAccessKey. The short words need an underscore
+    // (compass, bypass), and a value with a digit after _token (next_token = lexer.advance is code).
+    { id: 'assignment', label: 'Password or key assignment', re: /(?:[a-z0-9_](?:password|passwd|passphrase|secret|secret[_-]?key|api[_-]?key|access[_-]?key|(?:access|auth|refresh)[_-]?token|private[_-]?key)|_(?:pwd|pass))\b["']?\s*[:=]\s*["']?([^\s"'`,;]{6,200})/gid, group: 1 },
+    { id: 'assignment', label: 'Password or key assignment', re: /_token\b["']?\s*[:=]\s*["']?(?=[^\s"'`,;\d]{0,200}\d)([^\s"'`,;]{6,200})/gid, group: 1 },
+    { id: 'auth-header', label: 'Authorization header', re: /\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|apikey)\s+([a-z0-9+/=._~-]{8,4096})/gid, group: 1 },
   ]);
+
+  // Rules that match any value after a name, so a placeholder there is not a finding.
+  const BY_NAME = new Set(['assignment', 'auth-header']);
 
   const PLACEHOLDER = /^(?:\*+|x+|•+|\.+|-+|<[^>]*>|\$\{[^}]*\}|\{\{[^}]*\}\}|%[^%]+%|\[redacted[^\]]*\]?|changeme|example\w*|placeholder|your[\w-]*|null|none|undefined|true|false|redacted)$/i;
 
@@ -243,7 +251,7 @@
         const span = m.indices[g];
         if (!span) continue;
         const value = m[g];
-        if (rule.id === 'assignment' && PLACEHOLDER.test(value)) continue;
+        if (BY_NAME.has(rule.id) && PLACEHOLDER.test(value)) continue;
         found.push({ id: rule.id, label: rule.label, start: span[0], end: span[1], value });
         if (found.length >= MAX_FINDINGS * 4) break;
       }

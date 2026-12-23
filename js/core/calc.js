@@ -17,6 +17,9 @@
 
   class CalcError extends Error {}
 
+  /** A number that cannot be read for certain: no part of the sum it stands in may be solved on its own. */
+  class NumberError extends CalcError {}
+
   const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
   const CONSTANTS = Object.freeze({ pi: Math.PI, e: Math.E, tau: Math.PI * 2 });
@@ -43,8 +46,24 @@
   const IDENT_RE = /[A-Za-z_][A-Za-z0-9_]*/y;
   const OPERATORS = '+-*/%^(),';
 
+  // A number with a comma inside, and the two ways to read it: 1,234.5 and 1.234,5.
+  const COMMA_NUMBER_RE = /\d+(?:[.,]\d+)*/y;
+  const COMMA_THOUSANDS = /^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/;
+  const COMMA_DECIMAL = /^(?:\d+|[1-9]\d{0,2}(?:\.\d{3})+),\d+$/;
+  const POINT_THOUSANDS = /^[1-9]\d{0,2}\.\d{3}$/; // 1.500 next to 12,50 is one thousand five hundred, or one and a half
+  const OPERATOR_NEXT = /\s*[-+*/%^×÷]/y;
+
+  /**
+   * Between the arguments of a function a comma is a separator. Anywhere else, between two digits, it belongs to
+   * the number: it groups thousands when every group has three digits (1,500 is one thousand five hundred, since the
+   * decimal sign of this calculator is the point), else it is a decimal comma.
+   */
   function tokenize(src) {
     const tokens = [];
+    const calls = []; // for each open bracket: does it hold the arguments of a function?
+    let thousands = false;
+    let decimal = false;
+    let unclear = false;
     let i = 0;
     while (i < src.length) {
       const c = src[i];
@@ -53,6 +72,24 @@
         NUMBER_RE.lastIndex = i;
         const m = NUMBER_RE.exec(src);
         if (!m) throw new CalcError('malformed number');
+        COMMA_NUMBER_RE.lastIndex = i;
+        const run = calls[calls.length - 1] ? null : COMMA_NUMBER_RE.exec(src);
+        if (run && run[0].includes(',')) {
+          const s = run[0];
+          i += s.length;
+          if (COMMA_THOUSANDS.test(s)) {
+            thousands = true;
+            tokens.push({ t: 'num', v: Number(s.replace(/,/g, '')) });
+          } else if (COMMA_DECIMAL.test(s)) {
+            decimal = true;
+            tokens.push({ t: 'num', v: Number(s.replace(/\./g, '').replace(',', '.')) });
+          } else {
+            OPERATOR_NEXT.lastIndex = i;
+            throw new (OPERATOR_NEXT.test(src) ? NumberError : CalcError)(`"${s}" is not a number`);
+          }
+          continue;
+        }
+        if (POINT_THOUSANDS.test(m[0])) unclear = true;
         tokens.push({ t: 'num', v: Number(m[0]) });
         i += m[0].length;
         continue;
@@ -66,9 +103,12 @@
       }
       if (c === '×') { tokens.push({ t: 'op', v: '*' }); i++; continue; }
       if (c === '÷') { tokens.push({ t: 'op', v: '/' }); i++; continue; }
+      if (c === '(') calls.push(tokens.length > 0 && tokens[tokens.length - 1].t === 'id');
+      else if (c === ')') calls.pop();
       if (OPERATORS.includes(c)) { tokens.push({ t: 'op', v: c }); i++; continue; }
       throw new CalcError(`unexpected "${c}"`);
     }
+    if (decimal && (thousands || unclear)) throw new NumberError('commas and points are used in two ways');
     return tokens;
   }
 
@@ -189,6 +229,7 @@
   }
 
   const WORD_CHAR = /[A-Za-z0-9_.]/;
+  const DIGIT = /[0-9]/;
 
   /**
    * For a line ending in "=", find the longest trailing math expression and
@@ -201,6 +242,7 @@
     const before = m[1];
     for (let start = 0; start < before.length; start++) {
       if (start > 0 && WORD_CHAR.test(before[start - 1]) && WORD_CHAR.test(before[start])) continue;
+      if (start > 1 && before[start - 1] === ',' && DIGIT.test(before[start - 2]) && DIGIT.test(before[start])) continue; // inside 1,000
       const candidate = before.slice(start).trim();
       if (!candidate) break;
       if (candidate.length > MAX_INPUT) continue;
@@ -211,6 +253,7 @@
         return { expression: candidate, value, text: format(value) };
       } catch (err) {
         if (!(err instanceof CalcError)) throw err;
+        if (err instanceof NumberError) return null;
         // Not a valid expression from this start position; try a shorter suffix.
       }
     }
