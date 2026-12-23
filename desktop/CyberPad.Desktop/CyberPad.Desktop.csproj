@@ -11,7 +11,7 @@
     <!-- The two things the publish step needs, also for build and test: every restore then writes the same packages.lock.json. -->
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
     <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
-    <Version>1.5.0</Version>
+    <Version>1.5.1</Version>
     <AssemblyName>CyberPad</AssemblyName>
     <RootNamespace>CyberPad.Desktop</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
