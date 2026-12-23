@@ -8,6 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- The two things the publish step needs, also for build and test: every restore then writes the same packages.lock.json. -->
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
     <Version>1.5.0</Version>
     <AssemblyName>CyberPad</AssemblyName>
     <RootNamespace>CyberPad.Desktop</RootNamespace>

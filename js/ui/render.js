@@ -64,7 +64,8 @@
       case 'link':
         // Defense in depth: the parser already allow-lists schemes.
         if (!LINK_OK.test(n.href)) return h('span', null, inlines(n.children, ctx));
-        return h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer' }, inlines(n.children, ctx));
+        // A title is shown with the address, so it cannot pass for another one.
+        return h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer', title: n.title ? `${n.title}\n${n.href}` : null }, inlines(n.children, ctx));
       case 'ref':
         if (!/^https:\/\/(nvd\.nist\.gov|cwe\.mitre\.org|attack\.mitre\.org)\//.test(n.href)) return h('span', null, inlines(n.children, ctx));
         return h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer', class: `ref ref-${n.kind}`, title: n.title }, inlines(n.children, ctx));

@@ -89,6 +89,12 @@ test('slash expansions', () => {
   assert.deepEqual(T.expandSlash('date', ctx), { text: '2026-11-23', caret: 10, block: false });
   assert.deepEqual(T.expandSlash('time', ctx), { text: '09:05', caret: 5, block: false });
   assert.equal(T.expandSlash('week', ctx).text, 'Week 48, 2026');
+  // The year is the one the ISO week belongs to, not the year of the day.
+  const week = (y, m, d) => T.expandSlash('week', { ...ctx, now: new Date(y, m - 1, d, 12) }).text;
+  assert.equal(week(2027, 1, 1), 'Week 53, 2026');
+  assert.equal(week(2027, 1, 4), 'Week 1, 2027');
+  assert.equal(week(2024, 12, 30), 'Week 1, 2025');
+  assert.equal(week(2024, 12, 29), 'Week 52, 2024');
   const table = T.expandSlash('table', ctx);
   assert.equal(table.text.slice(table.caret - 2, table.caret + 2), '|  |'); // caret inside first body cell
   assert.equal(T.expandSlash('nope', ctx), null);

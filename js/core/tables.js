@@ -146,7 +146,7 @@
       if (ch === '-') dashes++;
       else if (ch !== '|' && ch !== ':' && ch !== ' ' && ch !== '\t' && ch !== '\r') return false;
     }
-    if (dashes < 2) return false;
+    if (dashes < 2 && !line.includes('|')) return false; // a dash alone is a list item
 
     if (line[s] === '|') s++;
     if (e > s && line[e - 1] === '|') e--;
@@ -158,7 +158,7 @@
       if (i < e && line[i] === ':') i++;
       let d = 0;
       while (i < e && line[i] === '-') { d++; i++; }
-      if (d < 2) return false;
+      if (d < 1) return false;
       if (i < e && line[i] === ':') i++;
       while (i < e && isSpace(line[i])) i++;
       if (i === e) return true;
@@ -577,14 +577,28 @@
 
   // ---- RFC 4180 CSV / TSV parser -----------------------------------------
 
-  /** Auto-detects tab vs comma from the first logical record (ignoring quoted delimiters). */
+  const DELIMITERS = ['\t', ',', ';']; // the first one wins a tie
+  const DETECT_CHARS = 8192;
+  const DETECT_RECORDS = 20;
+
+  /**
+   * Finds the delimiter from the first records, ignoring quoted ones: first the sign that every record has the same
+   * number of times, then the one the first record has most. Where there are semicolons, a comma between two digits
+   * is a decimal sign (Excel writes `Apple;1,50` where the comma is the decimal sign).
+   */
   function detectDelimiter(raw) {
-    const limit = Math.min(raw.length, 8192);
+    const limit = Math.min(raw.length, DETECT_CHARS);
+    const isDigit = (c) => c >= '0' && c <= '9';
+    const records = [];
     let inQuotes = false;
     let fieldStarted = false;
-    let tabs = 0;
-    let commas = 0;
-    for (let i = 0; i < limit; i++) {
+    let rec = { '\t': 0, ',': 0, ';': 0, decimals: 0 };
+    const endRecord = () => {
+      if (rec['\t'] || rec[','] || rec[';']) records.push(rec); // lines without any delimiter say nothing
+      rec = { '\t': 0, ',': 0, ';': 0, decimals: 0 };
+      fieldStarted = false;
+    };
+    for (let i = 0; i < limit && records.length < DETECT_RECORDS; i++) {
       const ch = raw[i];
       if (inQuotes) {
         if (ch === '"') {
@@ -598,16 +612,28 @@
         fieldStarted = true;
         continue;
       }
-      if (ch === '\n' || ch === '\r') {
-        if (tabs > 0 || commas > 0) break;
+      if (ch === '\n' || ch === '\r') { endRecord(); continue; }
+      if (ch === '\t' || ch === ',' || ch === ';') {
+        rec[ch]++;
+        if (ch === ',' && i > 0 && i + 1 < raw.length && isDigit(raw[i - 1]) && isDigit(raw[i + 1])) rec.decimals++;
         fieldStarted = false;
         continue;
       }
-      if (ch === '\t') { tabs++; fieldStarted = false; continue; }
-      if (ch === ',') { commas++; fieldStarted = false; continue; }
       fieldStarted = true;
     }
-    return tabs > 0 && tabs >= commas ? '\t' : ',';
+    // The last record counts when it is whole, or when it is the only one.
+    if (limit === raw.length || !records.length) endRecord();
+
+    for (const r of records) if (r[';']) r[','] -= r.decimals;
+    let best = ',';
+    let bestScore = 0;
+    for (const d of DELIMITERS) {
+      const count = records.length ? records[0][d] : 0;
+      if (!count) continue;
+      const score = count + (records.every((r) => r[d] === count) ? DETECT_CHARS : 0);
+      if (score > bestScore) { best = d; bestScore = score; }
+    }
+    return best;
   }
 
   /**
@@ -624,8 +650,8 @@
 
     let delim;
     if (opts && Object.prototype.hasOwnProperty.call(opts, 'delimiter') && opts.delimiter !== undefined) {
-      if (opts.delimiter !== ',' && opts.delimiter !== '\t') {
-        return { ok: false, error: 'Only comma (CSV) and tab (TSV) delimiters are supported.' };
+      if (!DELIMITERS.includes(opts.delimiter)) {
+        return { ok: false, error: 'Only comma or semicolon (CSV) and tab (TSV) delimiters are supported.' };
       }
       delim = opts.delimiter;
     } else {

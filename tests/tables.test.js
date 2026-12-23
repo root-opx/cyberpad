@@ -397,7 +397,7 @@ test('fromDelimited: enforces limits and rejects bad inputs cleanly', () => {
   for (const bad of [null, undefined, 42, {}, [], '', '   \n\t  ']) {
     assert.equal(tables.fromDelimited(bad).ok, false);
   }
-  assert.equal(tables.fromDelimited('a,b', { delimiter: ';' }).ok, false);
+  assert.equal(tables.fromDelimited('a,b', { delimiter: '|' }).ok, false);
 
   // Over maxInput (500,000)
   const huge = 'a'.repeat(tables.LIMITS.maxInput + 1);
@@ -519,4 +519,27 @@ test('app.js registers all table & CSV/TSV palette commands via arrow functions 
   const jCode = app.slice(jStart, jEnd);
   assert.match(jCode, /reducedMotion\.matches \? 'auto' : 'smooth'/);
   assert.match(jCode, /focus\(\{ preventScroll: true \}\)/);
+});
+
+test('fromDelimited: semicolon CSV, as Excel writes it where the comma is the decimal sign', () => {
+  const first = (src, opts) => { const r = tables.fromDelimited(src, opts); assert.equal(r.ok, true, src); return [r.cols, r.text.split('\n')[0]]; };
+  const r = tables.fromDelimited('Nome;Prezzo;Note\r\nMela;1,50;"rossa; dolce"\r\nPera;2,00;\r\n');
+  assert.deepEqual([r.ok, r.cols, r.rows], [true, 3, 3]);
+  assert.match(r.text, /\| Mela \| 1,50 +\| rossa; dolce \|/);
+  assert.deepEqual(first('1,5;2,3'), [2, '| 1,5 | 2,3 |']);
+  assert.deepEqual(first('Rossi, Mario;Roma\nVerdi;Milano'), [2, '| Rossi, Mario | Roma   |'], 'the sign every row has the same number of times');
+  assert.deepEqual(first('a;b', { delimiter: ';' }), [2, '| a   | b   |']);
+  // Commas and tabs are still found as before.
+  assert.equal(first('a,b;c,d')[0], 3);
+  assert.equal(first('name,note\nx,one; two')[0], 2);
+  assert.equal(first('1,2,3\n4,5,6')[0], 3);
+  assert.equal(first('a\tb;c\n1\t2')[0], 2);
+  assert.equal(first('a,b;c')[0], 2);
+});
+
+test('one dash in a separator cell: the table is found and formatted', () => {
+  const src = '| a | b |\n|-|:-:|\n| - | - |\n| 1 | 2 |';
+  const res = tables.formatAt(src, src.length - 3);
+  assert.equal(res.text, '| a   | b     |\n| --- | :---: |\n| -   | -     |\n| 1   | 2     |');
+  assert.equal(tables.findTableAt('a | b\n-', 1), null);
 });

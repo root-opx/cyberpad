@@ -815,3 +815,52 @@ test('tables: separator check stays linear time on adversarial ReDoS lines', () 
     assert.ok(!ast.some((b) => b.type === 'table'));
   }
 });
+
+test('links: an address with balanced parentheses, and an optional title', () => {
+  const link = (src) => parseInline(src).find((n) => n.type === 'link');
+  const wiki = 'https://en.wikipedia.org/wiki/Foo_(bar)';
+  assert.deepEqual(parseInline(`[Foo](${wiki})`), [{ type: 'link', href: wiki, children: [{ type: 'text', value: 'Foo' }] }]);
+  assert.equal(link('[a](https://x.example/a(b(c))d) e').href, 'https://x.example/a(b(c))d');
+  assert.deepEqual(parseInline(`([Foo](${wiki}))`).map((n) => n.type), ['text', 'link', 'text']);
+  assert.equal(link('[a](https://x.example/ "The title")').title, 'The title');
+  assert.equal(link("[a](https://x.example/ 'It is (one)' )").title, 'It is (one)');
+  assert.equal(link('[a](https://x.example/ "")').href, 'https://x.example/');
+  assert.ok(!('title' in link('[a](https://x.example/)')));
+  // Still no link: a scheme off the list, text after the address, a title that does not end, parentheses that do not match.
+  for (const src of ['[a](javascript:alert(1))', '[a](javascript:alert(1) "t")', '[a](data:text/html,(x))', '[a](mail to)', '[a]()', '[a](ftp://x.example/ "t")']) {
+    assert.equal(link(src), undefined, src);
+  }
+  assert.equal(link('[a](https://x.example/ "open)').children[0].value, 'https://x.example/', 'only the bare address is a link');
+  assert.equal(link(`[a](https://x.example/${'a'.repeat(2000)})`).children[0].value.length, 2018, 'an address over the limit is not a labelled link');
+});
+
+test('bare web addresses keep balanced parentheses and leave out the text around them', () => {
+  const run = (src) => parseInline(src).map((n) => (n.type === 'link' ? `<${textOf(n.children)}>` : n.value)).join('');
+  assert.equal(run('see https://en.wikipedia.org/wiki/Foo_(bar).'), 'see <https://en.wikipedia.org/wiki/Foo_(bar)>.');
+  assert.equal(run('(https://x.example/a)'), '(<https://x.example/a>)');
+  assert.equal(run('(https://x.example/a_(b))'), '(<https://x.example/a_(b)>)');
+  assert.equal(run('https://x.example/foo(bar'), '<https://x.example/foo>(bar');
+  assert.equal(run('https://x.example/a(b)/c?d=1!'), '<https://x.example/a(b)/c?d=1>!');
+  assert.equal(run('https://...'), 'https://...');
+});
+
+test('links: hostile lines stay fast', () => {
+  for (const src of ['https://a('.repeat(20000), 'https://a(b)'.repeat(20000), '['.repeat(100000) + 'a](https://x.example/' + '(a)'.repeat(50000),
+    '[a](https://x.example/ '.repeat(8000), '['.repeat(500) + 'a](https://x.example/' + ' '.repeat(200000), '[a]('.repeat(50000), 'https://' + '.'.repeat(200000)]) {
+    const t0 = performance.now();
+    parseInline(src);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 1500, `${src.slice(0, 30)} took ${ms} ms`);
+  }
+});
+
+test('tables: one dash in a separator cell is enough', () => {
+  for (const sep of ['|-|-|', '| - | - |', '-|-', '|:-|-:|', '|-|---|']) {
+    const [t] = parse(`| a | b |\n${sep}\n| 1 | 2 |`);
+    assert.equal(t.type, 'table', sep);
+    assert.equal(t.rows.length, 1, sep);
+  }
+  assert.equal(parse('| a |\n|-|\n| 1 |')[0].type, 'table');
+  // Not a separator: a dash alone (a list item) or cells without a dash.
+  for (const sep of ['-', '|:|:|', '| |-|', '|-|x|']) assert.ok(!parse(`a | b\n${sep}`).some((b) => b.type === 'table'), sep);
+});
