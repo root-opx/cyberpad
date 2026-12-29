@@ -1,0 +1,112 @@
+# Checks for every pull request and every push to main. The commands are the ones desktop/build.ps1 runs locally.
+# Read-only token, no secrets, and every action pinned to a full commit SHA (the comment names its release).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A new push to a pull request replaces its running checks; on main every commit is checked to the end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The .NET SDK decides the version of Microsoft.NET.ILLink.Tasks written in packages.lock.json, and the runner
+  # image also has newer SDKs that would be picked by default. Raise it together with the lock files.
+  DOTNET_SDK: '10.0.405'
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
+jobs:
+  js:
+    name: JS tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm test
+
+  dotnet:
+    name: .NET tests
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &targeting-pack
+        name: Check the .NET Framework 4.7.1 targeting pack
+        shell: powershell
+        run: |
+          # Part of Visual Studio on the runner image. Setup and Uninstall (net471) do not build without it.
+          $pack = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.1\mscorlib.dll'
+          if (-not (Test-Path -LiteralPath $pack -PathType Leaf)) {
+            throw "The runner image no longer has the .NET Framework 4.7.1 targeting pack ($pack)."
+          }
+      - &setup-dotnet
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK }}
+      - &select-sdk
+        name: Use exactly this SDK
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Written for this run only: without a global.json, dotnet uses the newest SDK on the image.
+          $json = @{ sdk = @{ version = $env:DOTNET_SDK; rollForward = 'disable' } } | ConvertTo-Json
+          [IO.File]::WriteAllText((Join-Path (Get-Location).Path 'global.json'), $json)
+          $used = & dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $used -ne $env:DOTNET_SDK) { throw "Expected SDK $env:DOTNET_SDK, got '$used'." }
+      - run: dotnet test desktop/CyberPad.sln -c Release
+      - name: Check that no packages.lock.json changed
+        shell: powershell
+        run: |
+          # status, not diff: it also lists a lock file that is new.
+          $changed = @(& git status --porcelain --untracked-files=all -- ':(glob)**/packages.lock.json')
+          if ($LASTEXITCODE -ne 0) { throw 'git status failed.' }
+          if ($changed.Count -gt 0) {
+            & git --no-pager diff -- ':(glob)**/packages.lock.json'
+            throw ("The restore changed the lock files; commit them if the change is intended:`n" + ($changed -join "`n"))
+          }
+
+  audit:
+    name: NuGet audit
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *targeting-pack
+      - *setup-dotnet
+      - *select-sdk
+      - run: dotnet restore desktop/CyberPad.sln
+      - name: Audit for known vulnerabilities
+        shell: powershell
+        run: ./desktop/audit-packages.ps1
+
+  page:
+    name: Page smoke test
+    # Edge is the engine WebView2 uses in the desktop app, and it is on the image: nothing is downloaded.
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm run test:page

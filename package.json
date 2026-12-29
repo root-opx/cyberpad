@@ -4,6 +4,7 @@
   "private": true,
   "description": "CyberPad: an offline cyberpunk retro notepad with encryption, slash commands and an inline calculator.",
   "scripts": {
-    "test": "node --test \"tests/*.test.js\""
+    "test": "node --test \"tests/*.test.js\"",
+    "test:page": "node tests/page-smoke.js"
   }
 }
