@@ -28,6 +28,7 @@
     history: 20,
     historyIntervalMs: 60000,
     importBytes: 2 * 1024 * 1024,
+    scanBytes: 20 * 1024 * 1024, // an .xml file, until its content shows whether it is an Nmap scan
     backupBytes: 50 * 1024 * 1024,
     folderName: folders.LIMITS.segment,
     folderDepth: folders.LIMITS.depth,
@@ -1083,12 +1084,18 @@
     const ext = parts.pop();
     if (!IMPORT_EXTENSIONS.includes(ext)) throw new StoreError('CyberPad cannot import that file type.');
     if (parts.slice(1).some((p) => RISKY_INNER_EXTENSIONS.has(p))) throw new StoreError('That file has a suspicious double extension and was not imported.');
-    const max = ext === 'json' ? LIMITS.backupBytes : LIMITS.importBytes;
+    checkSize(size, ext === 'json' ? LIMITS.backupBytes : ext === 'xml' ? LIMITS.scanBytes : LIMITS.importBytes);
+    return ext;
+  }
+
+  function checkSize(size, max) {
     if (!Number.isSafeInteger(size) || size < 0 || size > max) {
       throw new StoreError(`That file is too large. The limit is ${Math.round(max / 1024 / 1024)} MB.`);
     }
-    return ext;
   }
+
+  /** The limit of a file that becomes a note as it is: for an .xml file that turned out not to be an Nmap scan. */
+  function checkTextSize(size) { checkSize(size, LIMITS.importBytes); }
 
   /** Decode file bytes as strict UTF-8 text; reject binary content. */
   function decodeImportBytes(buffer) {
@@ -1111,6 +1118,6 @@
     validateTrash, addToTrash, capTrash, trashDaysLeft, clockLooksWrong, purgeStep, fitTrash, maxSealedBytes, planRoom, settleRoom, HISTORY_WHEN_FULL,
     TEXT_WIDTH_MIN, TEXT_WIDTH_MAX, TEXT_WIDTH_DEFAULT, TEXT_WIDTH_FULL, TEXT_WIDTH_PRESETS, validTextWidth, clampTextWidth, nextTextWidth, textWidthLabel,
     SPLIT_RATIO_MIN, SPLIT_RATIO_MAX, SPLIT_RATIO_DEFAULT, validSplitRatio, clampSplitRatio, stepSplitRatio,
-    makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, splitKnown, mergeNotes, checkImportFile, decodeImportBytes,
+    makeBackup, parseBackup, makeEncryptedBackup, parseEncryptedBackup, splitKnown, mergeNotes, checkImportFile, checkTextSize, decodeImportBytes,
   };
 });
